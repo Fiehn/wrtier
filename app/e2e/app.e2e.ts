@@ -1403,6 +1403,49 @@ test("the Dialogue checker marks dialogue, and a Suggestion is accepted as typin
   await expect(app.locator(".cm-mark")).toHaveCount(0);
 });
 
+test("Prose stats list the words used most and their Echoes, worked out in a worker, and a word is hidden", async ({ app }) => {
+  const workerTrouble: string[] = [];
+  app.on("console", (m) => {
+    if (m.type() === "error" && m.text().includes("Prose stats")) workerTrouble.push(m.text());
+  });
+  // No tab until the Work has the Mod.
+  await app.locator("#panel-toggle").click();
+  await expect(app.locator("#panel-tab-comments")).toBeVisible();
+  await expect(app.locator("#panel-tab-prose")).toBeHidden();
+  const rain = app.locator("#works li.work-entry", { hasText: "Rain" });
+  await rain.locator(".entry-name").click({ button: "right" });
+  await app.locator("#menu button", { hasText: "Mods…" }).click();
+  await app.locator("#mods-list label", { hasText: "Prose stats" }).locator("input").check();
+  await expect.poll(() => app.evaluate(() => (window as any).__fake.mods.Rain)).toContain("prose");
+  await app.locator("#mods button[value=done]").click();
+  await expect(app.locator("#panel-tab-prose")).toBeVisible();
+
+  await endOf(app, "She walked home.");
+  await app.keyboard.type(" She walked on. Then she walked back.");
+  await app.locator("#panel-tab-prose").click();
+  const pane = app.locator("#prose-pane");
+  // The fake's families take -ed off; "she" and "the" are common words, left out.
+  const walk = pane.locator(".prose-row", { hasText: "walk" });
+  await expect(walk.locator(".prose-num")).toHaveText("3", { timeout: 5000 });
+  await expect(pane.locator(".prose-row .prose-label", { hasText: /^she$/ })).toHaveCount(0);
+  await expect(pane.locator(".prose-echo", { hasText: "walked" }).first()).toBeVisible();
+
+  // Picked: every place highlighted in the text, the first more strongly, and › goes on.
+  await walk.click();
+  await expect(pane.locator(".prose-where")).toHaveText("1 of 3");
+  await expect(app.locator(".cm-prose-hit")).toHaveCount(3);
+  await expect(app.locator(".cm-prose-current")).toHaveCount(1);
+  await pane.locator(".prose-step", { hasText: "›" }).click();
+  await expect(pane.locator(".prose-where")).toHaveText("2 of 3");
+
+  // Hidden in this Work: kept in its Mod settings, gone from the list, and shown under it.
+  await pane.locator(".prose-hide").click();
+  await expect.poll(() => app.evaluate(() => (window as any).__fake.modSettings.work.Rain?.["prose.hide.walk"])).toBe("on");
+  await expect(pane.locator(".prose-row", { hasText: "walk" })).toHaveCount(0);
+  await expect(pane.locator(".prose-hidden")).toContainText("walk");
+  expect(workerTrouble, "the worker started and kept working").toEqual([]);
+});
+
 test("a click on a Mark that's also hovered long enough shows one card, not two (issue #3)", async ({ app }) => {
   const rain = app.locator("#works li.work-entry", { hasText: "Rain" });
   await rain.locator(".entry-name").click({ button: "right" });

@@ -15,6 +15,8 @@ import { SidePanel, type PanelTab } from "./sidepanel";
 import { CommentsPanel } from "./commentspanel";
 import { FootnotesPanel, type DetachedRow } from "./footnotespanel";
 import { MarksPanel } from "./markspanel";
+import { ProsePanel } from "./prosepanel";
+import { analyst as proseAnalyst } from "./prosemod";
 import { ImagesPanel, sizeText, type ImageRow, type ImagesView, type PastPicture } from "./imagespanel";
 import { imageLine } from "./images";
 import { findAnnotation, insertFootnote } from "./footnotes";
@@ -84,6 +86,7 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
     historyPanel.workChanged();
     showModViews(true);
     marksPanel.workChanged();
+    prosePanel.workChanged();
     rememberSoon();
     browser.highlightOpen();
     // The Work being read got a tab: the Reading panel mirrors it from now on.
@@ -97,12 +100,14 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
     countLine.edited(id);
     findInVault.edited(id);
     footnotesPanel.edited(id);
+    if (id === tabs.active) prosePanel.edited();
   },
   committed: (id) => preview.committed(id),
   cursor: (id, at) => {
     preview.cursor(id);
     chapterList.cursor(id, at);
     countLine.selected(id);
+    if (id === tabs.active) prosePanel.cursorMoved();
   },
   closed: (id) => {
     preview.forget(id);
@@ -582,10 +587,22 @@ const marksPanel = new MarksPanel($("marks-list"), {
   marking: () => tabs.activeIsWork && marking(tabs.active!),
 });
 
+// How the Work in front uses its words (the Prose stats Mod, prosepanel.ts): offered while it has the Mod.
+const prosePanel = new ProsePanel($("prose-pane"), {
+  view: () => (tabs.activeIsWork ? tabs.viewOf(tabs.active!) : null),
+  work: () => (tabs.activeIsWork ? tabs.active : null),
+  language: () => (tabs.activeIsWork ? languageOf.get(tabs.active!) ?? "" : ""),
+  settings: () => (tabs.activeIsWork ? modSettingsOf.get(tabs.active!) ?? noSettings() : noSettings()),
+  setSetting: (key, value) => {
+    if (tabs.activeIsWork) modContext(tabs.active!).setSetting("work", key, value);
+  },
+  includedOf: () => (tabs.activeIsWork ? tabs.includedOf(tabs.active!) : []),
+});
+
 const panel = new SidePanel(
   $("side-panel"),
-  [$("panel-tab-pages"), $("panel-tab-comments"), $("panel-tab-marks"), $("panel-tab-footnotes"), $("panel-tab-images"), $("panel-tab-history")],
-  { pages: $("preview"), comments: $("comments-pane"), marks: $("marks-pane"), footnotes: $("footnotes-pane"), images: $("images-pane"), history: $("history-pane") },
+  [$("panel-tab-pages"), $("panel-tab-comments"), $("panel-tab-marks"), $("panel-tab-prose"), $("panel-tab-footnotes"), $("panel-tab-images"), $("panel-tab-history")],
+  { pages: $("preview"), comments: $("comments-pane"), marks: $("marks-pane"), prose: $("prose-pane"), footnotes: $("footnotes-pane"), images: $("images-pane"), history: $("history-pane") },
   $("panel-toggle"),
   (pagesInView, inView) => {
     preview.setOpen(pagesInView);
@@ -595,6 +612,7 @@ const panel = new SidePanel(
       footnotesPanel.setVisible(inView === "footnotes");
       imagesPanel.setVisible(inView === "images");
       marksPanel.setVisible(inView === "marks");
+      prosePanel.setVisible(inView === "prose");
     });
   },
 );
@@ -932,9 +950,12 @@ async function refreshMods(only?: string) {
         invoke<ModSettings>("get_mod_settings", { id }),
         invoke<{ preamble: Preamble }>("get_preamble", { id }),
       ]);
+      // Prose stats are worked out again only if what they're worked out with changed.
+      const was = JSON.stringify([modSettingsOf.get(id)?.work, languageOf.get(id)]);
       modSettingsOf.set(id, settings);
       languageOf.set(id, preamble.language);
       setModsOf(id, mods);
+      if (id === tabs.active && was !== JSON.stringify([settings.work, preamble.language])) prosePanel.settingsChanged();
     } catch {
       // renamed or gone meanwhile: its tab says so, and the next refresh finds it
     }
@@ -981,7 +1002,9 @@ function showMarkCounts() {
 // A Dictionary was downloaded, updated or removed (spellmod.ts): every Spellchecker looks again.
 window.addEventListener("wrtier-dictionaries-changed", () => {
   tabs.forgetMods();
+  proseAnalyst.forgetCommon(); // a Dictionary brings its common words
   void refreshMods();
+  prosePanel.settingsChanged();
 });
 
 async function editMods(id: string) {
@@ -1050,6 +1073,7 @@ function showModViews(now = false) {
   chapterList.show(id && modInUse(id, "chapters") ? id : null);
   countLine.show(id && modInUse(id, "counts") ? id : null);
   panel.setAvailable("marks", id !== null && marking(id), now);
+  panel.setAvailable("prose", id !== null && modInUse(id, "prose"), now);
   if (!now) marksPanel.workChanged(); // a Mod that makes Marks added or taken away
   showMarkCounts();
 }

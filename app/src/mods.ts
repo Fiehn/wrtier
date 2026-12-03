@@ -9,6 +9,7 @@
 import type { Extension } from "@codemirror/state";
 import { dialogueChecker, dialogueSettings } from "./dialoguemod";
 import { grammarChecker, grammarSettings } from "./grammarmod";
+import { proseSettings, proseStats } from "./prosemod";
 import { spellcheckSettings, spellchecker } from "./spellmod";
 import { syntaxHighlighting, syntaxSettings } from "./syntaxmod";
 
@@ -96,6 +97,16 @@ export const MODS: Mod[] = [
     caveat: "It isn't perfect: it can take a word for the wrong type, and a word it doesn't know isn't coloured, unless it starts with a capital, when it's taken for a name. It reads with the Grammar checker's English, which loads the first time a Work with either opens, taking a moment and most of the Grammar checker's 80 MB of memory (once, when a Work has both).",
     editor: (ctx) => syntaxHighlighting(ctx),
     settings: syntaxSettings,
+  },
+  {
+    id: "prose",
+    name: "Prose stats",
+    beta: true,
+    about: "Shows, in a tab of its own beside the editor, how the Work uses its words: the words it uses most, its Echoes (the same word again within a few words), its Repeated phrases, and how long its sentences run, for the whole Work, the Chapter you're in or the selection. Pick one to see each place in the text. In English a word's forms count together (look, looked, looking), and common words such as “the” and “she” are left out unless you ask for them; hide any other word in a Work from its tab. Echoes can be marked in the editor too.",
+    caveat: "It isn't perfect: a word's forms come from Harper's English dictionary, which can lump two words together or keep forms apart, and other languages count each spelling on its own, leaving out the common words on the list that comes with their Dictionary. In an English Work it loads Harper's dictionary the first time (most of the Grammar checker's 80 MB, shared with it and Syntax highlighting), and reading a long Work the first time takes a few seconds. Not on the phone.",
+    editor: (ctx) => proseStats(ctx),
+    marks: true,
+    settings: proseSettings,
   },
 ];
 

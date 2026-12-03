@@ -6,12 +6,12 @@
 // The Footnotes tab is offered only while the Work in front has a Footnote or an Annotation
 // (CONTEXT.md). Open when its last one goes, it stays until another tab is picked, so writing a
 // Footnote and deleting it again doesn't make it come and go. The Marks tab is offered while the
-// Work in front has a Mod that makes Marks.
+// Work in front has a Mod that makes Marks, and the Prose stats tab while it has that Mod.
 
 import { withKey } from "./keys";
 
-export type PanelTab = "pages" | "comments" | "marks" | "footnotes" | "images" | "history";
-const TABS: PanelTab[] = ["pages", "comments", "marks", "footnotes", "images", "history"];
+export type PanelTab = "pages" | "comments" | "marks" | "prose" | "footnotes" | "images" | "history";
+const TABS: PanelTab[] = ["pages", "comments", "marks", "prose", "footnotes", "images", "history"];
 
 export type PanelState = { shown: boolean; tab: PanelTab };
 
@@ -29,7 +29,7 @@ export class SidePanel {
   shown = false;
   tab: PanelTab = "pages";
   /** Tabs not offered just now (the Footnotes tab, in a Work without any). */
-  private unavailable = new Set<PanelTab>(["marks", "footnotes", "images"]);
+  private unavailable = new Set<PanelTab>(["marks", "prose", "footnotes", "images"]);
 
   /**
    * `changed` runs after every change, with whether the Page preview is in view (it only

@@ -5,6 +5,7 @@ pub mod colouring;
 pub mod comma_splice;
 pub mod device;
 pub mod docx;
+pub mod families;
 pub mod folders;
 pub mod grammar;
 pub mod harper;
@@ -122,6 +123,23 @@ struct HarperState(harper::HarperThread);
 async fn grammar_check(handle: AppHandle, language: String, paragraphs: Vec<String>, off: Vec<String>) -> Result<Option<Vec<Vec<grammar::Found>>>, String> {
     let answer = handle.state::<HarperState>().0.run(harper::Queue::Later, move |g| g.check(&language, &paragraphs, &off));
     answer.await
+}
+
+/// The common words of a Work in `language`, from beside its Dictionary in the Vault (the Prose
+/// stats Mod); None if there are none there.
+#[tauri::command]
+fn common_words(handle: AppHandle, language: String) -> Result<Option<Vec<String>>, String> {
+    Ok(spelling::common_words(&vault_root(&handle)?, &language))
+}
+
+/// The Word family of each of `words` (lowercase) in an English Work (the Prose stats Mod,
+/// families.rs); None if the Work isn't in English. Only Harper's dictionary is read, so not on
+/// Harper's thread.
+#[tauri::command]
+async fn word_families(language: String, words: Vec<String>) -> Result<Option<Vec<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || families::word_families(&language, &words))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The type of each word in each of `paragraphs`, as the text reads (the Syntax highlighting
@@ -1825,6 +1843,8 @@ pub fn run() {
             remove_dictionary,
             grammar_check,
             word_types,
+            word_families,
+            common_words,
             set_shortcuts,
             reset_shortcuts,
             set_shortcuts_here,

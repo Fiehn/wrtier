@@ -61,6 +61,9 @@
     --mark-mistake: #c42b2b;
     --mark-rule: #c99a00;
     --mark-query: #2f6fd0;
+    /* Prose stats (prosepanel.ts): every place of what's picked in its tab, and the one it's at. */
+    --prose-hit: rgb(47 111 208 / 0.14);
+    --prose-current: rgb(47 111 208 / 0.34);
     /* Syntax highlighting (syntaxmod.ts): each word type's colour in the editor. */
     --word-noun: #b03a2e;
     --word-verb: #2a62b0;
@@ -132,6 +135,8 @@
       --mark-mistake: #f07a7a;
       --mark-rule: #e8c04a;
       --mark-query: #7aa8f0;
+      --prose-hit: rgb(122 168 240 / 0.18);
+      --prose-current: rgb(122 168 240 / 0.42);
       --word-noun: #f08c7c;
       --word-verb: #84aef0;
       --word-adjective: #dcb85c;
@@ -200,6 +205,8 @@
     --mark-mistake: #f07a7a;
     --mark-rule: #e8c04a;
     --mark-query: #7aa8f0;
+    --prose-hit: rgb(122 168 240 / 0.18);
+    --prose-current: rgb(122 168 240 / 0.42);
     --word-noun: #f08c7c;
     --word-verb: #84aef0;
     --word-adjective: #dcb85c;
@@ -4914,6 +4921,324 @@ body.window-maximized #window-maximize .when-maximized {
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--line);
+}
+
+/* ---- The Prose stats tab (prosepanel.ts): the words used most, Echoes, phrases, sentences ---- */
+
+#prose-pane {
+  padding: 12px 16px;
+  overflow-y: auto;
+  font-size: 13px;
+}
+
+#prose-pane > p.muted {
+  margin: 0 0 8px;
+}
+
+.prose-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prose-scopes {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.prose-scope {
+  padding: 3px 10px;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+
+.prose-scope + .prose-scope {
+  border-left: 1px solid var(--line);
+}
+
+.prose-scope:hover {
+  color: var(--text);
+  background: var(--chip);
+}
+
+.prose-scope[aria-checked="true"] {
+  color: var(--text);
+  background: var(--chip-open);
+  font-weight: 600;
+}
+
+.prose-common {
+  color: var(--muted);
+}
+
+.prose-covers {
+  margin: 8px 0 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.prose-note {
+  margin: 4px 0 8px;
+}
+
+.prose-section {
+  margin-top: 10px;
+}
+
+.prose-section > summary {
+  cursor: pointer;
+  padding: 4px 0;
+  font-weight: 600;
+}
+
+.prose-count {
+  margin-left: 4px;
+  font-weight: normal;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.prose-explain {
+  margin: 2px 0 6px;
+}
+
+.prose-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.prose-item + .prose-item {
+  margin-top: 1px;
+}
+
+/* A row: a bar behind it as long as its count is against the top one's, the word, its count. */
+.prose-row,
+.prose-echo,
+.prose-sentence {
+  all: unset;
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 3px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.prose-row:hover,
+.prose-echo:hover,
+.prose-sentence:hover,
+.prose-row:focus-visible,
+.prose-echo:focus-visible,
+.prose-sentence:focus-visible {
+  background: var(--chip);
+}
+
+.prose-row.picked,
+.prose-echo.picked {
+  background: var(--chip-open);
+}
+
+.prose-row:focus-visible,
+.prose-echo:focus-visible,
+.prose-sentence:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.prose-row-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--prose-hit);
+  pointer-events: none;
+}
+
+.prose-label {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  font-family: var(--editor-font-family);
+  overflow-wrap: anywhere;
+}
+
+.prose-num,
+.prose-times {
+  position: relative;
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.prose-echo .prose-context {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--editor-font-family);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.prose-hit {
+  color: inherit;
+  background: var(--prose-current);
+  border-radius: 2px;
+}
+
+.prose-sentence {
+  display: block;
+  font-family: var(--editor-font-family);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.prose-sentence .prose-times {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* What's picked: its forms, ‹ n of N ›, and Hide. */
+.prose-detail {
+  margin: 2px 0 8px;
+  padding: 4px 6px 6px 12px;
+  border-left: 2px solid var(--accent);
+}
+
+.prose-forms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 6px;
+}
+
+.prose-form {
+  padding: 1px 7px;
+  font: inherit;
+  font-family: var(--editor-font-family);
+  color: var(--text);
+  background: var(--chip);
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+
+.prose-form:hover {
+  background: var(--chip-hover);
+}
+
+.prose-form.on {
+  border-color: var(--accent);
+}
+
+.prose-stepper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.prose-step,
+.prose-where,
+.prose-hide,
+.prose-more {
+  padding: 2px 8px;
+  font: inherit;
+  color: var(--text);
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.prose-step:hover,
+.prose-where:hover,
+.prose-hide:hover,
+.prose-more:hover {
+  background: var(--chip);
+}
+
+.prose-where {
+  font-variant-numeric: tabular-nums;
+}
+
+.prose-in {
+  margin-left: 4px;
+}
+
+.prose-hide {
+  margin-top: 6px;
+  color: var(--muted);
+}
+
+.prose-more {
+  margin-top: 6px;
+  color: var(--muted);
+}
+
+.prose-sub {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* How many sentences are how many words long. */
+.prose-chart {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.prose-chart th {
+  width: 6.5em;
+  padding: 1px 8px 1px 0;
+  font-weight: normal;
+  text-align: left;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.prose-bar-cell {
+  width: 100%;
+  padding: 2px 0;
+}
+
+.prose-bar {
+  display: block;
+  min-width: 1px;
+  height: 10px;
+  background: var(--accent);
+  border-radius: 0 2px 2px 0;
+  opacity: 0.7;
+}
+
+.prose-chart .prose-num {
+  padding-left: 8px;
+  text-align: right;
+}
+
+.prose-hidden {
+  margin-top: 14px;
+}
+
+/* In the editor: every place of what's picked, and the one it's at. */
+.cm-prose-hit {
+  background: var(--prose-hit);
+  border-radius: 2px;
+}
+
+.cm-prose-current {
+  background: var(--prose-current);
+}
+
+.mod-number input {
+  width: 4.5em;
+  margin: 0 4px;
 }
 
 /* ---- Manage Vaults (vaultsdialog.ts): the Known Vaults on the left, a new one on the right ---- */

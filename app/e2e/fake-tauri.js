@@ -261,6 +261,12 @@
     }),
     download_dictionary: () => null,
     remove_dictionary: () => null,
+    // Prose stats (families.rs, grammar.rs `word_types`, spelling.rs `common_words`): every word its own family, a few common.
+    word_families: ({ words }) => words.map((w) => w.replace(/(ed|ing|s)$/, "")),
+    word_types: ({ paragraphs }) => paragraphs.map((p) => [...p.matchAll(/[\p{L}']+/gu)].map((m) => ({
+      from: m.index, to: m.index + m[0].length, tag: ["the", "a", "she", "he", "it", "was", "of", "and"].includes(m[0].toLowerCase()) ? "DET" : "NOUN",
+    }))),
+    common_words: () => null,
     set_vault_mod: ({ name, on }) => {
       fake.vaultMods = on ? [...new Set([...fake.vaultMods, name])] : fake.vaultMods.filter((m) => m !== name);
       return { work: [], newWorks: [], vault: fake.vaultMods, hidden: [] };
@@ -462,6 +468,11 @@
     open_release_page: () => null,
     "plugin:event|listen": () => 0,
     "plugin:event|unlisten": () => null,
+    // The window (windowframe.ts) and the Vault's name as its folder's (vaultbrowser.ts).
+    "plugin:window|is_decorated": () => true,
+    "plugin:window|is_maximized": () => false,
+    "plugin:window|set_title": () => null,
+    follow_vault_name: () => null,
   };
 
   let nextCallback = 1;

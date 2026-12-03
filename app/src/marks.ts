@@ -185,6 +185,10 @@ const LOOK: Record<MarkLevel, Decoration> = {
   query: Decoration.mark({ class: "cm-mark cm-mark-query" }),
 };
 
+/** Where Marks kept under `key` ("<mod>/<rule>") are dismissed now (Prose stats leaves dismissed Echoes out of its tab). */
+export const dismissedRanges = (state: EditorState, key: string): [number, number][] =>
+  (state.field(dismissedField, false) ?? []).filter((d) => d.key === key).flatMap((d) => d.ranges);
+
 /** The Marks shown in an editor, in reading order. */
 export const marksOf = (state: EditorState): Mark[] => state.field(shownField, false) ?? [];
 

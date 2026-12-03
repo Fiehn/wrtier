@@ -10,6 +10,7 @@
     "patch": "node scripts/patch.mjs",
     "licenses": "node scripts/patch.mjs && node scripts/licenses.mjs",
     "dictionaries": "node scripts/dictionaries.mjs",
+    "commonwords": "node scripts/commonwords.mjs",
     "release": "node scripts/release.mjs",
     "preview": "vite preview",
     "test": "vitest run",

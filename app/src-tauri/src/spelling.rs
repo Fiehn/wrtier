@@ -13,6 +13,12 @@
 //! by `scripts/dictionaries.mjs`: every dictionary in wooorm/dictionaries at one pinned commit,
 //! with the SHA-256 of each file. The app never asks GitHub what's there, and keeps nothing it
 //! downloaded that doesn't match.
+//!
+//! A Dictionary brings its language's common words with it ("the", "og", "und"), for the Prose
+//! stats Mod, kept beside it as `common-words.txt`: one word a line, from stopwords-iso's one file
+//! of every language's lists, at the commit `dictionaries/common-words.json` pins (written by
+//! `scripts/commonwords.mjs`). English needs none: Harper knows each word's type. A Dictionary
+//! downloaded before the lists came is offered an update, which brings its list.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -72,6 +78,31 @@ struct Catalogue {
 fn catalogue() -> &'static Catalogue {
     static CATALOGUE: OnceLock<Catalogue> = OnceLock::new();
     CATALOGUE.get_or_init(|| serde_json::from_str(include_str!("../dictionaries/catalogue.json")).expect("the catalogue is written by scripts/dictionaries.mjs"))
+}
+
+/// Where the common words come from: one file of every language's lists, at a pinned commit.
+#[derive(Deserialize)]
+struct CommonWords {
+    repo: String,
+    commit: String,
+    file: String,
+    sha256: String,
+    /// Our language code ("da", "nb"), and the list's name in the file ("da", "no").
+    languages: HashMap<String, String>,
+}
+
+fn common_catalogue() -> &'static CommonWords {
+    static COMMON: OnceLock<CommonWords> = OnceLock::new();
+    COMMON.get_or_init(|| serde_json::from_str(include_str!("../dictionaries/common-words.json")).expect("the list is written by scripts/commonwords.mjs"))
+}
+
+/// The common words beside a Dictionary, and their licence.
+const COMMON_WORDS: &str = "common-words.txt";
+const COMMON_LICENSE: &str = "common-words-license";
+
+/// The name of the list of common words for the Dictionary `code`'s language, if there's one.
+fn common_list(code: &str) -> Option<&'static str> {
+    common_catalogue().languages.get(&split(code).0).map(String::as_str)
 }
 
 fn offered(code: &str) -> Option<&'static Offered> {
@@ -233,6 +264,15 @@ impl Spelling {
     }
 }
 
+/// The common words of a Work in `language`: those beside the Dictionary it's checked with, in
+/// lowercase. None if there are none there (a Dictionary built into the app, or one downloaded
+/// before the lists came, or a language without a list).
+pub fn common_words(root: &Path, language: &str) -> Option<Vec<String>> {
+    let (_, Source::Vault(dir), _) = resolve(root, language)? else { return None };
+    let text = std::fs::read_to_string(dir.join(COMMON_WORDS)).ok()?;
+    Some(text.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect())
+}
+
 // ---- Downloading, listing and removing ----
 
 /// A Dictionary in the Vault.
@@ -261,6 +301,9 @@ struct Downloaded {
     commit: String,
     aff: String,
     dic: String,
+    /// The SHA-256 of the file its common words came from, if they came with it.
+    #[serde(default)]
+    common: Option<String>,
 }
 
 pub fn list(root: &Path) -> Dictionaries {
@@ -272,10 +315,14 @@ pub fn list(root: &Path) -> Dictionaries {
             let source: Option<Downloaded> = std::fs::read_to_string(root.join(FOLDER).join(&code).join(SOURCE)).ok()
                 .and_then(|t| serde_json::from_str(&t).ok());
             let offer = offered(&code);
+            // Downloaded before the common words came with it, or with an older list.
+            let common_due = common_list(&code).is_some()
+                && (source.as_ref().is_some_and(|s| s.common.as_deref() != Some(common_catalogue().sha256.as_str()))
+                    || !root.join(FOLDER).join(&code).join(COMMON_WORDS).is_file());
             Kept {
                 name: name_of(&code),
                 license: offer.map(|o| o.license.clone()),
-                update: matches!((&source, offer), (Some(s), Some(o)) if s.aff != o.aff || s.dic != o.dic),
+                update: matches!((&source, offer), (Some(s), Some(o)) if s.aff != o.aff || s.dic != o.dic || common_due),
                 code,
             }
         })
@@ -330,17 +377,51 @@ pub fn download(root: &Path, code: &str) -> Result<(), String> {
         return Err(format!("The {} Dictionary downloaded isn't the one the app expects, so it wasn't kept.", offer.name));
     }
     let license = fetch(&url("license")).unwrap_or_default();
-    let source = serde_json::to_vec_pretty(&Downloaded { commit: catalogue.commit.clone(), aff: offer.aff.clone(), dic: offer.dic.clone() })
-        .map_err(|e| e.to_string())?;
+    let common = match common_list(code) {
+        Some(list) => Some(download_common(list).map_err(|e| format!("{e} ({} Dictionary)", offer.name))?),
+        None => None,
+    };
+    let source = serde_json::to_vec_pretty(&Downloaded {
+        commit: catalogue.commit.clone(),
+        aff: offer.aff.clone(),
+        dic: offer.dic.clone(),
+        common: common.as_ref().map(|_| common_catalogue().sha256.clone()),
+    })
+    .map_err(|e| e.to_string())?;
     let dir = root.join(FOLDER).join(code);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make the folder for it: {e}"))?;
+    let mut files: Vec<(&str, Vec<u8>)> = vec![("license", license), ("index.aff", aff), ("index.dic", dic)];
+    if let Some((words, license)) = common {
+        files.push((COMMON_LICENSE, license));
+        files.push((COMMON_WORDS, words));
+    }
+    files.push((SOURCE, source));
     // Each file goes in whole: written beside it, then renamed over it.
-    for (name, bytes) in [("license", &license), ("index.aff", &aff), ("index.dic", &dic), (SOURCE, &source)] {
+    for (name, bytes) in &files {
         let part = dir.join(format!("{name}.part"));
         std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, dir.join(name)))
             .map_err(|e| format!("Couldn't save the {} Dictionary: {e}", offer.name))?;
     }
     Ok(())
+}
+
+/// The common words of the list called `list`, one a line, and their licence: from the file the
+/// app pins, checked before anything is kept.
+fn download_common(list: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let c = common_catalogue();
+    let url = |file: &str| format!("https://raw.githubusercontent.com/{}/{}/{file}", c.repo, c.commit);
+    let bytes = fetch(&url(&c.file))?;
+    if sha256(&bytes) != c.sha256 {
+        return Err("The list of common words downloaded isn't the one the app expects, so nothing was kept".to_string());
+    }
+    Ok((common_words_of(&bytes, list)?, fetch(&url("LICENSE")).unwrap_or_default()))
+}
+
+/// One list out of stopwords-iso's file of every language's lists, one word a line.
+fn common_words_of(file: &[u8], list: &str) -> Result<Vec<u8>, String> {
+    let lists: HashMap<String, Vec<String>> = serde_json::from_slice(file).map_err(|e| format!("The list of common words can't be read: {e}"))?;
+    let words = lists.get(list).ok_or_else(|| format!("The list of common words has no list for {list}"))?;
+    Ok(words.iter().map(|w| format!("{}\n", w.trim())).collect::<String>().into_bytes())
 }
 
 /// Removes a Dictionary from the Vault (for every Device). One that ships with the app stays.
@@ -448,6 +529,34 @@ mod tests {
         assert!(!da.join("index.sync-conflict-20261117-101500-ABCDEFG.dic").exists());
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].0, "dictionaries/da/index.sync-conflict-20261117-101500-ABCDEFG.aff");
+    }
+
+    #[test]
+    fn common_words_are_those_beside_the_dictionary_used_and_english_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        // English: built in, and Harper knows each word's type.
+        assert_eq!(common_words(dir.path(), "en-GB"), None);
+        let da = dir.path().join(FOLDER).join("da");
+        std::fs::create_dir_all(&da).unwrap();
+        std::fs::write(da.join("index.aff"), "SET UTF-8\n").unwrap();
+        std::fs::write(da.join("index.dic"), "1\nhej\n").unwrap();
+        // Downloaded before the lists came: none, and an update is offered, which brings them.
+        std::fs::write(da.join(SOURCE), r#"{"commit":"x","aff":"a","dic":"d"}"#).unwrap();
+        assert_eq!(common_words(dir.path(), "da"), None);
+        assert!(list(dir.path()).in_vault.iter().any(|k| k.code == "da" && k.update));
+        std::fs::write(da.join(COMMON_WORDS), "og\nI\n\n").unwrap();
+        assert_eq!(common_words(dir.path(), "da-DK"), Some(words(&["og", "i"])));
+    }
+
+    #[test]
+    fn a_language_s_common_words_are_taken_out_of_the_file_of_every_list() {
+        let file = br#"{"da": ["og", " i "], "de": ["und"]}"#;
+        assert_eq!(common_words_of(file, "da").unwrap(), b"og\ni\n");
+        assert!(common_words_of(file, "sv").is_err());
+        // Pinned, and found by our codes, Norwegian under stopwords-iso's.
+        let c = common_catalogue();
+        assert_eq!((c.commit.len(), c.sha256.len()), (40, 64));
+        assert_eq!((common_list("da-DK"), common_list("nb"), common_list("en-GB")), (Some("da"), Some("no"), None));
     }
 
     #[test]

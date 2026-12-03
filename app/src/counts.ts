@@ -1,6 +1,8 @@
 // Counting a Work's words, sentences and characters, as a reader would see them: Typst's markup
 // (function names, brackets, emphasis marks, heading marks, escapes) and comments aren't counted,
-// and neither are line breaks. Used by the word count Mod and the Chapter list.
+// and neither are line breaks. Used by the word count Mod and the Chapter list, and by Prose
+// stats, which reads the same words and sentences (`mappedProse`, `wordSpans`, `sentenceSpans`)
+// so the two always agree.
 
 /**
  * A run of word characters: letters, digits and apostrophes, exactly as the History engine
@@ -18,16 +20,81 @@ function wordsOfProse(prose: string): number {
   return count;
 }
 
+/** Where each word is in some text with its markup taken out: what `wordsIn` counts. */
+export function wordSpans(prose: string): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  for (const m of prose.matchAll(WORD)) if (WORD_CHAR.test(m[0])) out.push({ from: m.index, to: m.index + m[0].length });
+  return out;
+}
+
+type Step = [RegExp, (match: string, ...rest: unknown[]) => string];
+
+/** What's taken out of the text, in order. */
+const PROSE_STEPS: Step[] = [
+  [/\/\*[\s\S]*?\*\//g, () => " "],
+  [/\/\/[^\n]*/g, () => ""],
+  [/#[A-Za-z][\w-]*(\(\))?/g, () => ""],
+  [/^[ \t]*=+[ \t]+/gm, () => ""],
+  // Emphasis marks and brackets go; an escaped character (`\*`) is text and stays.
+  [/\\(.)|[*_[\]]/g, (_, escaped) => (typeof escaped === "string" ? escaped : "")],
+  [/[ \t]+$/gm, () => ""], // spaces left at a line's end (before a comment, say) aren't seen
+];
+
+/** Heading lines, which aren't sentences (a Chapter's title). */
+const HEADINGS: Step = [/^[ \t]*=+[ \t]+[^\n]*/gm, () => ""];
+
 /** The text with its markup and comments taken out (line breaks kept, so lines stay apart). */
 export function proseOf(text: string): string {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\/\/[^\n]*/g, "")
-    .replace(/#[A-Za-z][\w-]*(\(\))?/g, "")
-    .replace(/^[ \t]*=+[ \t]+/gm, "")
-    // Emphasis marks and brackets go; an escaped character (`\*`) is text and stays.
-    .replace(/\\(.)|[*_[\]]/g, (_, escaped: string | undefined) => escaped ?? "")
-    .replace(/[ \t]+$/gm, ""); // spaces left at a line's end (before a comment, say) aren't seen
+  return PROSE_STEPS.reduce((t, [re, f]) => t.replace(re, f), text);
+}
+
+/** Text taken out of some text, with where each of its characters was there. */
+export type Mapped = { text: string; at: Int32Array };
+
+/**
+ * `String.replace` with a function, keeping where each character came from: one kept from the
+ * match keeps its place, one made up takes the match's start. No step makes the text longer.
+ */
+function replaceMapped(m: Mapped, [re, f]: Step): Mapped {
+  const parts: string[] = [];
+  const at = new Int32Array(m.text.length);
+  let n = 0;
+  let last = 0;
+  let found = false;
+  for (const match of m.text.matchAll(re)) {
+    found = true;
+    const i = match.index;
+    parts.push(m.text.slice(last, i));
+    at.set(m.at.subarray(last, i), n);
+    n += i - last;
+    const out = f(match[0], ...match.slice(1), i, m.text);
+    let from = 0;
+    for (let k = 0; k < out.length; k++) {
+      const j = match[0].indexOf(out[k], from);
+      if (j >= 0) from = j + 1;
+      at[n++] = m.at[i + (j >= 0 ? j : 0)];
+    }
+    parts.push(out);
+    last = i + match[0].length;
+  }
+  if (!found) return m;
+  parts.push(m.text.slice(last));
+  at.set(m.at.subarray(last), n);
+  n += m.text.length - last;
+  return { text: parts.join(""), at: at.subarray(0, n) };
+}
+
+/**
+ * `proseOf` (or, `withoutHeadings`, what sentences are found in), with where each character of
+ * it is in `text`: the same steps, so the same text.
+ */
+export function mappedProse(text: string, withoutHeadings = false): Mapped {
+  const at = new Int32Array(text.length);
+  for (let i = 0; i < at.length; i++) at[i] = i;
+  let m: Mapped = { text, at };
+  if (withoutHeadings) m = replaceMapped(m, HEADINGS);
+  for (const step of PROSE_STEPS) m = replaceMapped(m, step);
+  return m;
 }
 
 /** The words in some Typst text. */
@@ -52,34 +119,47 @@ const SENTENCE_START = /^[\p{Lu}\p{Lt}\p{N}"'“‘«„(\[¿¡—–-]/u;
  * either. Words left at a paragraph's end without a mark are a sentence too.
  */
 export function sentencesOfProse(prose: string): number {
-  let count = 0;
-  for (const paragraph of prose.split(/\n[ \t]*\n/)) {
-    const text = paragraph.replace(/\s+/g, " ").trim();
+  return sentenceSpans(prose).length;
+}
+
+/** Where each sentence `sentencesOfProse` counts is in `prose`, without the spaces around it. */
+export function sentenceSpans(prose: string): [number, number][] {
+  const spans: [number, number][] = [];
+  const add = (from: number, to: number) => {
+    while (from < to && /\s/.test(prose[from])) from++;
+    while (to > from && /\s/.test(prose[to - 1])) to--;
+    spans.push([from, to]);
+  };
+  const breaks = /\n[ \t]*\n/g;
+  let start = 0;
+  for (;;) {
+    const b = breaks.exec(prose);
+    const end = b ? b.index : prose.length;
+    const text = prose.slice(start, end);
     let from = 0;
     for (const m of text.matchAll(SENTENCE_END)) {
-      const end = m.index + m[0].length;
-      const rest = text.slice(end);
-      if (rest !== "" && !rest.startsWith(" ")) continue; // inside a word or a number: "U.S." "3.5"
+      const stop = m.index + m[0].length;
+      const rest = text.slice(stop);
+      if (rest.trim() !== "" && !/^\s/.test(rest)) continue; // inside a word or a number: "U.S." "3.5"
       const next = rest.trimStart();
       if (next !== "" && !SENTENCE_START.test(next)) continue;
       if (m[0] === ".") {
         const before = text.slice(from, m.index).match(/(\p{L}+)$/u)?.[1] ?? "";
         if (TITLES.has(before.toLowerCase()) || /^\p{Lu}$/u.test(before)) continue;
       }
-      if (WORD_CHAR.test(text.slice(from, end))) count++;
-      from = end;
+      if (WORD_CHAR.test(text.slice(from, stop))) add(start + from, start + stop);
+      from = stop;
     }
-    if (WORD_CHAR.test(text.slice(from))) count++;
+    if (WORD_CHAR.test(text.slice(from))) add(start + from, end);
+    if (!b) break;
+    start = b.index + b[0].length;
   }
-  return count;
+  return spans;
 }
-
-/** The text without its headings, which aren't sentences (a Chapter's title). */
-const withoutHeadings = (text: string) => text.replace(/^[ \t]*=+[ \t]+[^\n]*/gm, "");
 
 /** The sentences in some Typst text; headings aren't. */
 export function sentencesIn(text: string): number {
-  return sentencesOfProse(proseOf(withoutHeadings(text)));
+  return sentencesOfProse(proseOf(text.replace(HEADINGS[0], HEADINGS[1])));
 }
 
 export type Counts = { words: number; sentences: number; characters: number; charactersNoSpaces: number };

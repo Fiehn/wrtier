@@ -82,6 +82,13 @@ Each Reviewer gets one of eight colour slots. Each slot has a colour for names a
 | `--mark-rule` | A Rule break: it breaks a known rule, maybe on purpose. Yellow. |
 | `--mark-query` | A Query: worth a look, depending on what was meant. Blue. |
 
+**Prose stats** (the Mod's tab beside the editor: what's picked there is highlighted in the text)
+
+| Variable | |
+|---|---|
+| `--prose-hit` | Every place of the word, Echo or phrase picked, and the bars behind its tab's lists. See-through, so Comment highlights show under it. |
+| `--prose-current` | The place it's at now (‹ › go from one to the next). |
+
 **Syntax highlighting** (the Mod that colours each word by its type, in the editor only; on the editor's background)
 
 | Variable | |

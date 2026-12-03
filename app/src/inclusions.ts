@@ -603,6 +603,50 @@ export function readerText(state: EditorState, from = 0, to = state.doc.length):
 }
 
 /**
+ * A stretch of the reader text (`readerOf`): the Work's own text, starting at `at` in the editor,
+ * or text an Inclusion shows (`inclusion`), whose character is at `at`.
+ */
+export type ReaderPiece = { from: number; to: number; at: number; inclusion: { work: string | null; label: string } | null };
+
+/** The text `readerText` gives, with where each stretch of it is in the editor. */
+export type Reader = { text: string; pieces: ReaderPiece[] };
+
+/** `readerText`'s text (the same, piece by piece), saying where each piece of it is in the editor (Prose stats). */
+export function readerOf(state: EditorState, from = 0, to = state.doc.length): Reader {
+  const views = inclusionsOf(state).filter((v) => v.at >= from && v.at < to && !v.missing).sort((a, b) => a.at - b.at);
+  let text = "";
+  const pieces: ReaderPiece[] = [];
+  const own = (a: number, b: number) => {
+    // An Inclusion's character not shown (missing, or not yet known) is left out, as in `readerText`.
+    let at = a;
+    for (const part of state.doc.sliceString(a, b).split(INCLUSION)) {
+      if (part) pieces.push({ from: text.length, to: text.length + part.length, at, inclusion: null });
+      text += part;
+      at += part.length + 1;
+    }
+  };
+  const shown = (s: string, v: InclusionView) => {
+    if (s) pieces.push({ from: text.length, to: text.length + s.length, at: v.at, inclusion: { work: v.work, label: v.label } });
+    text += s;
+  };
+  let at = from;
+  for (const v of views) {
+    own(at, v.at);
+    shown(v.text, v);
+    const walk = (list: AnnotationShown[]) => {
+      for (const n of list) {
+        shown(`\n#footnote[${n.body}]`, v);
+        walk(n.notes);
+      }
+    };
+    walk(v.annotations ?? []);
+    at = v.at + 1;
+  }
+  own(at, to);
+  return { text, pieces };
+}
+
+/**
  * Where to put a new Inclusion so it's on a line of its own, near `pos`: the text to insert, where
  * to insert it, and where its character ends up.
  */
