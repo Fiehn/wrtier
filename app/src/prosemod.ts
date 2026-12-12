@@ -1,4 +1,4 @@
-// The Prose stats Mod (CONTEXT.md): its tab in the side panel (prosepanel.ts) shows how the Work
+// The Prose stats Mod (GLOSSARY.md): its tab in the side panel (prosepanel.ts) shows how the Work
 // uses its words and builds its sentences (prosestats.ts). Here: what it asks Rust, its part in
 // the Work's editor, and its part of the Mods dialog.
 //

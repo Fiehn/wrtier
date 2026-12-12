@@ -1,4 +1,4 @@
-// The Spellchecker Mod (CONTEXT.md, ADR 0019): words the Dictionary for the Work's language
+// The Spellchecker Mod (GLOSSARY.md, ADR 0019): words the Dictionary for the Work's language
 // doesn't know, as Marks. An unknown word is a Mistake (red), or a Query (blue) when it looks like
 // a name: capitalised where no sentence starts, there or anywhere else in the Work. Its card
 // offers the words it may have meant (asked of the Dictionary only when the card opens), "Allow

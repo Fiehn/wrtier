@@ -1,4 +1,4 @@
-// Writes where the common words of each language come from, for the Prose stats Mod (CONTEXT.md):
+// Writes where the common words of each language come from, for the Prose stats Mod (GLOSSARY.md):
 // src-tauri/dictionaries/common-words.json, naming stopwords-iso's one file of every language's
 // lists at a pinned commit, with its SHA-256, and which of the app's Dictionaries have a list
 // there (our language code, and the list's). A Dictionary downloaded into the Vault brings its

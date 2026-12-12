@@ -12,7 +12,7 @@ const FILE: &str = "device.json";
 pub struct DeviceState {
     dir: PathBuf,
     pub device: DeviceId,
-    /// The Vaults this Device has opened, the most recently opened first (CONTEXT.md, Known
+    /// The Vaults this Device has opened, the most recently opened first (GLOSSARY.md, Known
     /// Vaults). The first is opened at startup.
     pub known_vaults: Vec<KnownVault>,
     /// The tabs open in each Vault (by its folder), to open again next time.

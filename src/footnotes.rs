@@ -1,4 +1,4 @@
-//! Footnotes (CONTEXT.md): `#footnote[…]` written in a Work's own text. The History engine only
+//! Footnotes (GLOSSARY.md): `#footnote[…]` written in a Work's own text. The History engine only
 //! needs to see past them where it names things after the text: a Chapter's title is its
 //! heading without any Footnote written in it.
 

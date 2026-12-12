@@ -1,4 +1,4 @@
-//! The Grammar checker (CONTEXT.md, ADR 0023): Harper's grammar and punctuation rules, run over
+//! The Grammar checker (GLOSSARY.md, ADR 0023): Harper's grammar and punctuation rules, run over
 //! the paragraphs the interface sends, as the text reads. The interface reads the text
 //! (grammarmod.ts) and makes the Marks; this side only says what Harper found in each paragraph.
 //! The same parse gives each word's type, for the Syntax highlighting Mod (`word_types`).

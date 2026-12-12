@@ -1,4 +1,4 @@
-// Footnotes (CONTEXT.md): `#footnote[…]` written in a Work's own text, Typst's own function, not
+// Footnotes (GLOSSARY.md): `#footnote[…]` written in a Work's own text, Typst's own function, not
 // a Story element. What the editor, the Footnotes tab and the counts need to know about them:
 // where each one is, the number the editor gives it, and its text as it reads.
 //

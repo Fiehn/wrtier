@@ -4,7 +4,7 @@
 // storage.
 //
 // The Footnotes tab is offered only while the Work in front has a Footnote or an Annotation
-// (CONTEXT.md). Open when its last one goes, it stays until another tab is picked, so writing a
+// (GLOSSARY.md). Open when its last one goes, it stays until another tab is picked, so writing a
 // Footnote and deleting it again doesn't make it come and go. The Marks tab is offered while the
 // Work in front has a Mod that makes Marks, and the Prose stats tab while it has that Mod.
 

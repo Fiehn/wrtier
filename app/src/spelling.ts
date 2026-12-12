@@ -1,4 +1,4 @@
-// The Spellchecker's reading of a Work (CONTEXT.md, ADR 0019): the words to check, which look
+// The Spellchecker's reading of a Work (GLOSSARY.md, ADR 0019): the words to check, which look
 // like names, which the Author's own words cover, and the edits a Suggestion makes. Pure: the
 // Dictionary itself is Rust's (spelling.rs), asked by spellmod.ts.
 //

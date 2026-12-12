@@ -18,7 +18,48 @@ export type Preamble = {
 };
 type PreambleView = { preamble: Preamble; rawOther: string | null };
 
+/** What spelling.rs's list_dictionaries says, as much of it as the Language list needs. */
+type Language = { code: string; name: string };
+type Dictionaries = { inVault: Language[]; builtIn: Language[] };
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+type Choice = { code: string; text: string };
+type ChoiceGroup = { label: string | null; choices: Choice[] };
+
+/**
+ * The Language list: not set, the languages built into the app, those downloaded to the Vault,
+ * and the Work's own if it's none of them (so opening and saving never changes it).
+ */
+export function languageChoices(current: string, d: Dictionaries): ChoiceGroup[] {
+  const sorted = (languages: Language[]) => [...languages]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((l) => ({ code: l.code, text: `${l.name} (${l.code})` }));
+  const groups: ChoiceGroup[] = [
+    { label: null, choices: [{ code: "", text: "Not set (Typst's default: English)" }] },
+    { label: "Built in", choices: sorted(d.builtIn) },
+    { label: "Downloaded", choices: sorted(d.inVault.filter((v) => !d.builtIn.some((b) => b.code === v.code))) },
+  ].filter((g) => g.choices.length > 0);
+  if (!groups.some((g) => g.choices.some((c) => c.code === current))) {
+    groups.push({ label: null, choices: [{ code: current, text: `${current} (no Dictionary for it)` }] });
+  }
+  return groups;
+}
+
+function fillLanguages(select: HTMLSelectElement, current: string, d: Dictionaries): void {
+  select.replaceChildren();
+  for (const group of languageChoices(current, d)) {
+    const parent = group.label === null ? select : select.appendChild(document.createElement("optgroup"));
+    if (parent instanceof HTMLOptGroupElement) parent.label = group.label ?? "";
+    for (const c of group.choices) {
+      const o = document.createElement("option");
+      o.value = c.code;
+      o.textContent = c.text;
+      parent.append(o);
+    }
+  }
+  select.value = current;
+}
 
 /** One list in the dialog: Looks, extra Styles or Story elements. */
 class NameList {
@@ -134,7 +175,10 @@ export class PreambleDialog {
   async open(id: string, name: string, library: LibraryItem[], builtIn: string[]): Promise<WorkState | null | undefined> {
     this.library = library;
     this.builtIn = builtIn;
-    const view = await invoke<PreambleView>("get_preamble", { id });
+    const [view, dictionaries] = await Promise.all([
+      invoke<PreambleView>("get_preamble", { id }),
+      invoke<Dictionaries>("list_dictionaries").catch((): Dictionaries => ({ inVault: [], builtIn: [] })),
+    ]);
     const p = view.preamble;
     $("preamble-heading").textContent = `Preamble of ${name}`;
     const titles = builtIn.map((n) => library.find((i) => i.name === n)?.title ?? n);
@@ -144,7 +188,7 @@ export class PreambleDialog {
     this.elements.set(p.elements);
     $<HTMLInputElement>("preamble-title").value = p.title;
     $<HTMLInputElement>("preamble-author").value = p.author;
-    $<HTMLInputElement>("preamble-language").value = p.language;
+    fillLanguages($<HTMLSelectElement>("preamble-language"), p.language, dictionaries);
     $<HTMLTextAreaElement>("preamble-raw").value = p.raw;
     $("preamble-raw-other").hidden = view.rawOther === null;
     $<HTMLTextAreaElement>("preamble-raw-other-text").value = view.rawOther ?? "";
@@ -156,7 +200,7 @@ export class PreambleDialog {
         elements: this.elements.names,
         title: $<HTMLInputElement>("preamble-title").value,
         author: $<HTMLInputElement>("preamble-author").value,
-        language: $<HTMLInputElement>("preamble-language").value.trim(), // Rust keeps it as "en-GB"
+        language: $<HTMLSelectElement>("preamble-language").value, // Rust keeps it as "en-GB"
         raw: $<HTMLTextAreaElement>("preamble-raw").value,
       };
       try {

@@ -1,4 +1,4 @@
-// The Grammar checker Mod (CONTEXT.md, ADR 0023): what Harper's rules find in the Work's text, as
+// The Grammar checker Mod (GLOSSARY.md, ADR 0023): what Harper's rules find in the Work's text, as
 // Marks. English Works only. The interface reads the text (grammar.ts); Rust runs Harper
 // (grammar.rs), which loads the first time a Work with this Mod asks, and never before.
 //

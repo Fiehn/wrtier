@@ -1,4 +1,4 @@
-//! The Grammar checker's own rule `CommaSplice` (CONTEXT.md "Comma splice", docs/v3-plan.md): two
+//! The Grammar checker's own rule `CommaSplice` (GLOSSARY.md "Comma splice", docs/v3-plan.md): two
 //! sentences joined by only a comma ("She reached the door, it was locked."). Harper has nothing
 //! for these, so it's ours, added to Harper's rules (grammar.rs) and read from the same parse:
 //! Harper's word types in context, and its verb forms.

@@ -24,7 +24,7 @@ type VaultOpened =
   | { status: "notAVault" }
   | { status: "opened"; root: string; name: string; deviceName: string | null; suggestedName: string };
 
-/** One of this Device's Known Vaults (CONTEXT.md), as the Rust core lists them. */
+/** One of this Device's Known Vaults (GLOSSARY.md), as the Rust core lists them. */
 export type KnownVault = { path: string; name: string; found: boolean; open: boolean };
 
 type EntryKind =

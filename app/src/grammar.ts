@@ -1,4 +1,4 @@
-// The Grammar checker's reading of a Work (CONTEXT.md, ADR 0023): each passage as Harper is sent
+// The Grammar checker's reading of a Work (GLOSSARY.md, ADR 0023): each passage as Harper is sent
 // it, and what Harper found as Marks whose Suggestions edit the real source. Pure: Harper itself
 // is Rust's (grammar.rs), asked by grammarmod.ts.
 //
@@ -43,7 +43,7 @@ export function toSend(para: Para): Sent {
   return { para, text, at };
 }
 
-/** Harper's kinds of finding, as the three kinds of Mark (CONTEXT.md). */
+/** Harper's kinds of finding, as the three kinds of Mark (GLOSSARY.md). */
 const MISTAKES = new Set(["Typo", "Spelling", "Repetition", "BoundaryError", "Eggcorn", "Malapropism"]);
 const RULE_BREAKS = new Set(["Grammar", "Agreement", "Punctuation", "Capitalization", "WordOrder", "Usage", "Nonstandard", "Formatting"]);
 

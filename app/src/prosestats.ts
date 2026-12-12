@@ -1,4 +1,4 @@
-// Prose stats (CONTEXT.md): how a Work uses its words and builds its sentences. Pure: what Harper
+// Prose stats (GLOSSARY.md): how a Work uses its words and builds its sentences. Pure: what Harper
 // says (each word's type, each word's Word family) is asked for by prosemod.ts and handed in.
 //
 // The text is read as the word count reads it (counts.ts): the reader text, with Inclusions

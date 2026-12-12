@@ -17,7 +17,7 @@ spikes/*/vendor/
 /app/playwright-report
 
 # Context and Agent helper files
-CONTEXT.md
+GLOSSARY.md
 docs/adr/*
 docs/adr
 docs/v1-plan.md
@@ -25,3 +25,5 @@ docs/v*-plan.md
 CLAUDE.md
 docs/dialogue_fixer_mod.md
 docs/*-review.md
+docs/agents/
+.scratch/

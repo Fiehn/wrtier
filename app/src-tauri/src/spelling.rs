@@ -1,4 +1,4 @@
-//! The Spellchecker's Dictionaries (CONTEXT.md, ADR 0019). The interface reads the text and
+//! The Spellchecker's Dictionaries (GLOSSARY.md, ADR 0019). The interface reads the text and
 //! collects its words; this side only says which words a Dictionary doesn't know, and what it
 //! suggests for one.
 //!

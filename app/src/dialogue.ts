@@ -14,7 +14,7 @@
 
 import { BREAK, passagesOf, preview, readPara, toSource, type Para, type ReadEdit } from "./prose";
 
-/** How sure a Mark is (CONTEXT.md): a Mistake (red), a Rule break (yellow) or a Query (blue). */
+/** How sure a Mark is (GLOSSARY.md): a Mistake (red), a Rule break (yellow) or a Query (blue). */
 export type Level = "mistake" | "rule" | "query";
 
 /** One edit to the text as typed. */

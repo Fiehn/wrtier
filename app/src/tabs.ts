@@ -368,7 +368,7 @@ class Tab {
     this.sync.setTinting(tabs.tinting);
 
     // Right-click is always the app's, never the system's (spelling is the Spellchecker's Marks,
-    // CONTEXT.md). Inside a selection: what can be done with it (Add Comment, Cut, Copy, Paste).
+    // GLOSSARY.md). Inside a selection: what can be done with it (Add Comment, Cut, Copy, Paste).
     // Anywhere else the cursor goes there first; then on a Mark its card opens, as a click opens
     // it, and elsewhere a menu of what can be put there (Insert Image, Paste, Undo…).
     // Where a long press selects text (Android), with nothing selected and no Mark it's left to

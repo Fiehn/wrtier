@@ -1,4 +1,4 @@
-// Marks (CONTEXT.md, the v2 plan): wavy underlines under text where a Mod found something, in
+// Marks (GLOSSARY.md, the v2 plan): wavy underlines under text where a Mod found something, in
 // three kinds shared by every Mod: a Mistake (red), a Rule break (yellow) and a Query (blue).
 // They're the app's, not the Mods': a Mod only says where a Mark goes, its kind, why, its
 // Suggestions and any actions of its own (`markSources`). Everything else is here, the same

@@ -4,11 +4,11 @@
 // Every character keeps its place in the text as typed, so a Suggestion edits the real source.
 //
 // The two Mods differ in what else they read. The Dialogue checker skips headings and Story
-// elements whole, text and all, since neither is dialogue. The Spellchecker reads both (CONTEXT.md):
+// elements whole, text and all, since neither is dialogue. The Spellchecker reads both (GLOSSARY.md):
 // a heading without its `=`s, and a Story element's text without its `#name(…)[` and `]`, which
 // are code; a word never runs across either edge.
 //
-// A Footnote (CONTEXT.md) is a passage of its own: the sentence it sits in reads as if it weren't
+// A Footnote (GLOSSARY.md) is a passage of its own: the sentence it sits in reads as if it weren't
 // there (so `"Wait,"#footnote[…] she said.` is still a Dialogue tag), and its own text is read as
 // a paragraph by itself (`passagesOf`). A word never runs across its edge: where one was, the
 // paragraph has a seam.

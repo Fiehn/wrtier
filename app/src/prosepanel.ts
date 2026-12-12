@@ -1,4 +1,4 @@
-// The Prose stats tab (CONTEXT.md): offered in the side panel while the Work in front has the
+// The Prose stats tab (GLOSSARY.md): offered in the side panel while the Work in front has the
 // Prose stats Mod. It shows, for the whole Work, the Chapter the cursor is in, or the selection:
 // the words used most, the Echoes, the Repeated phrases and the sentences (prosestats.ts).
 //

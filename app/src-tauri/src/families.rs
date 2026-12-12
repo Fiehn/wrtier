@@ -1,4 +1,4 @@
-//! Word families for the Prose stats Mod (CONTEXT.md): which word each word of an English Work
+//! Word families for the Prose stats Mod (GLOSSARY.md): which word each word of an English Work
 //! is a form of, so "looked", "looks" and "looking" count as "look", and "saw" and "seen" as
 //! "see". English only, from Harper's dictionary (ADR 0023); any other language has none, and the
 //! interface counts each spelling on its own.

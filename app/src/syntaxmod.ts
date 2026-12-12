@@ -1,4 +1,4 @@
-// The Syntax highlighting Mod (CONTEXT.md, ADR 0023): nouns, verbs, adjectives, adverbs and
+// The Syntax highlighting Mod (GLOSSARY.md, ADR 0023): nouns, verbs, adjectives, adverbs and
 // conjunctions each in a colour of their own, so the Author sees how their sentences are built
 // (a run of adverbs, a page of "and"s). English Works only. It only colours the text in the
 // editor: never the Page preview or an Export.

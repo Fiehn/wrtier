@@ -1,4 +1,4 @@
-// The Footnotes tab (CONTEXT.md): every Footnote and Annotation that prints in the Work in front,
+// The Footnotes tab (GLOSSARY.md): every Footnote and Annotation that prints in the Work in front,
 // in the order they print, with the editor's numbers, and its Detached annotations last. The
 // Work's own Footnotes go to their place in the text, and its own Annotations open to change;
 // what its Inclusions print belongs to the Works it includes, and is listed to read. The tab is
