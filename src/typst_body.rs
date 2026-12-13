@@ -6,6 +6,7 @@
 //! `TypstBody` of its own, built by that Work's own setting: places in it map through the
 //! Inclusion (`included`) into the body around it, and back (`Place::inside`).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 use crate::change::INCLUSION;
@@ -86,6 +87,11 @@ impl Spliced {
         self.start + byte + self.prefix * self.body.names.partition_point(|&n| n < byte)
     }
 
+    /// `to_outer`, but on an Image name, the name itself (after its folder).
+    fn to_outer_after(&self, byte: usize) -> usize {
+        self.start + byte + self.prefix * self.body.names.partition_point(|&n| n <= byte)
+    }
+
     /// A byte in the body around it (`contains`) as a byte of the included body. In an Image
     /// name's folder, the name's start.
     fn to_inner(&self, byte: usize) -> usize {
@@ -147,6 +153,15 @@ impl<'a> Nested<'a> {
     /// `TypstBody::to_body`). On an Image name, the start of its folder.
     pub fn to_body(&self, at: usize) -> usize {
         self.through.iter().rev().fold(self.body().to_body(at), |byte, spliced| spliced.to_outer(byte))
+    }
+
+    /// A range of the included Work's text as bytes in the outer body (see
+    /// `TypstBody::to_body_range`): an Image name's folder is left out at either end.
+    pub fn to_body_range(&self, range: Range<usize>) -> Range<usize> {
+        let inner = self.body().to_body_range(range);
+        let start = self.through.iter().rev().fold(inner.start, |byte, spliced| spliced.to_outer_after(byte));
+        let end = self.through.iter().rev().fold(inner.end, |byte, spliced| spliced.to_outer(byte));
+        start..end.max(start)
     }
 
     /// An Inclusion inside this one, as seen from the outer body.
@@ -230,6 +245,7 @@ impl TypstBody {
 
     /// Every other case: a Milestone, an Export, the Text file, an included Work's body.
     pub fn build(text: Text, inclusions: &Inclusions, how: &How) -> TypstBody {
+        BUILT.with(|built| built.set(built.get() + 1));
         let written = if text.at_every_line { paragraphs::written(&text.text) } else { Vec::new() };
         let mut rewritten = written.into_iter().peekable();
         let mut names = crate::images::named_in(&text.text).into_iter()
@@ -295,6 +311,31 @@ impl TypstBody {
         step.byte
     }
 
+    /// A range of the Work's text (UTF-16) as bytes in the body: from where its first character
+    /// is written (see `to_body`) to right after its last character itself, leaving out what's
+    /// written after that character (Footnotes, the rest of a line ending written twice or as a
+    /// Gap). An Inclusion's character is its whole block. A range ending before it starts is
+    /// empty.
+    pub fn to_body_range(&self, range: Range<usize>) -> Range<usize> {
+        let start = self.to_body(range.start);
+        start..self.end_to_body(range.end).max(start)
+    }
+
+    /// A place in the Work's text as the end of a range (see `to_body_range`).
+    fn end_to_body(&self, at: usize) -> usize {
+        let from = self.checkpoints.partition_point(|c| c.at < at).saturating_sub(1);
+        // The character that ends at `at`.
+        let (step, _) = self.walk(from, |s| s.at + s.units < at);
+        if step.units == 0 || step.at + step.units != at {
+            return step.byte; // the end; the text's start; the middle of a character
+        }
+        match self.rewritten.binary_search_by_key(&step.at, |r| r.at) {
+            // Written as itself and then more: a line ending is written first, a Footnote after.
+            Ok(k) if self.rewritten[k].c != INCLUSION => step.byte + self.rewritten[k].c.len_utf8(),
+            _ => step.byte + step.len,
+        }
+    }
+
     /// A byte in the body as a place in the Work's text. Past the end, the end; in the middle of
     /// a character, that character.
     pub fn to_text(&self, byte: usize) -> Place {
@@ -349,6 +390,16 @@ impl TypstBody {
             lines += usize::from(newline);
         }
     }
+}
+
+thread_local! {
+    static BUILT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many bodies this thread has written from a Work's text (`of` and `build`, not `plain`),
+/// so a test can show that an Export writes its text once.
+pub fn built() -> usize {
+    BUILT.with(Cell::get)
 }
 
 /// An Inclusion's block (see `text_file::inclusion_block`), and the included body in it, with
@@ -598,6 +649,10 @@ mod test {
             let line = text[..byte].matches('\n').count() + 1;
             let back = body.to_text(body.to_body(at));
             assert_eq!(back, Place { at, line, inside: None }, "{text:?} at {at}, written as {:?}", body.text());
+            // Each character's own range is the character itself.
+            if byte < text.len() {
+                assert_eq!(&body.text()[body.to_body_range(at..at + c.len_utf16())], c.to_string(), "{text:?} at {at}");
+            }
             at += c.len_utf16();
         }
         for byte in 0..=body.text().len() {
@@ -626,6 +681,32 @@ mod test {
         assert_eq!(body.to_text("One.\n\n#wrtier".len()), Place { at: 4, line: 1, inside: None });
         // Inside a line ending written twice: that line ending.
         assert_eq!(body.to_text("One.\n\n#wrtier-gap()\n\n\nTwo.\n".len()), Place { at: 10, line: 3, inside: None });
+    }
+
+    #[test]
+    fn a_range_ends_after_its_last_character_not_after_what_is_written_after_it() {
+        // Footnotes printed after its last character.
+        let how = How { notes: vec![(12, "Truant.".into()), (21, "Last.".into())] };
+        let body = TypstBody::build(Text::committed(&work("The rain had stopped.", false)), &Inclusions::new(), &how);
+        assert_eq!(body.text(), "The rain had#footnote[Truant.] stopped.#footnote[Last.]");
+        assert_eq!(&body.text()[body.to_body_range(4..12)], "rain had");
+        assert_eq!(&body.text()[body.to_body_range(12..21)], " stopped.");
+        // A line ending written twice, or as a Gap: only the line ending itself.
+        let body = TypstBody::of(&work("One.\n\nTwo.\nThree.", true), &Inclusions::new());
+        assert_eq!(body.text(), "One.\n\n#wrtier-gap()\n\n\nTwo.\n\nThree.");
+        assert_eq!(&body.text()[body.to_body_range(0..5)], "One.\n");
+        assert_eq!(&body.text()[body.to_body_range(6..11)], "Two.\n");
+        assert_eq!(&body.text()[body.to_body_range(6..10)], "Two.");
+        // An Inclusion's character: its whole block.
+        let case = cases().remove(0);
+        let body = TypstBody::of(&case.outer, &case.inclusions);
+        assert_eq!(&body.text()[body.to_body_range(5..6)], &case.body["One.\n".len()..case.body.len() - "\nTwo.".len()]);
+        // Empty, back to front, in the middle of a character, past the end.
+        let body = TypstBody::plain("a😊b");
+        assert_eq!(body.to_body_range(1..1), 1..1);
+        assert_eq!(body.to_body_range(Range { start: 3, end: 1 }), 5..5);
+        assert_eq!(body.to_body_range(0..2), 0..1);
+        assert_eq!(body.to_body_range(2..9), 1..6);
     }
 
     #[test]
@@ -686,6 +767,16 @@ mod test {
             let text = lines.join("\n");
             round_trips(&text, &TypstBody::of(&work(&text, at_every_line), &Inclusions::new()));
         }
+    }
+
+    #[test]
+    fn each_body_written_from_a_works_text_is_counted() {
+        let before = built();
+        let doc = work("One.\nTwo.", true);
+        TypstBody::of(&doc, &Inclusions::new());
+        TypstBody::build(Text::committed(&doc), &Inclusions::new(), &How::default());
+        TypstBody::plain("No Work.");
+        assert_eq!(built() - before, 2);
     }
 
     #[test]
@@ -897,6 +988,33 @@ mod test {
         };
         let through = body.included(in_book).unwrap().included(in_story).expect("shown in it");
         maps_through(&body, &through, &rain, inside, "two deep");
+    }
+
+    #[test]
+    fn an_included_range_is_its_own_text_without_footnotes_after_it_or_a_folder_before_it() {
+        let case = |name: &str| cases().into_iter().find(|c| c.name.starts_with(name)).expect(name);
+        let in_body = |case: &Case, range: Range<usize>| {
+            let body = TypstBody::of(&case.outer, &case.inclusions);
+            let nested = body.included(*case.inclusions.keys().next().unwrap()).expect("shown");
+            body.text()[nested.to_body_range(range)].to_string()
+        };
+        // "The rain had#footnote[…]#footnote[…] stopped.#footnote[Last.]"
+        let footnotes = case("Annotations");
+        assert_eq!(in_body(&footnotes, 4..12), "rain had");
+        assert_eq!(in_body(&footnotes, 13..21), "stopped.");
+        // "#image(\"/.included/rain/map.png\")"
+        let names = case("Image names");
+        assert_eq!(in_body(&names, 0..8), "#image(\"");
+        assert_eq!(in_body(&names, 8..15), "map.png");
+        assert_eq!(in_body(&names, 0..17), "#image(\"/.included/rain/map.png\")");
+        // Both at every line ending: "A.\n\nB."
+        assert_eq!(in_body(&case("both at every line ending"), 0..3), "A.\n");
+        // Two deep: "Rain #image(\"/.included/rain/g.png\")." in Story in Book.
+        let (case, in_story, _, _) = two_deep();
+        let body = TypstBody::of(&case.outer, &case.inclusions);
+        let through = body.included(*case.inclusions.keys().next().unwrap()).unwrap().included(in_story).unwrap();
+        assert_eq!(&body.text()[through.to_body_range(0..4)], "Rain");
+        assert_eq!(&body.text()[through.to_body_range(13..18)], "g.png");
     }
 
     #[test]

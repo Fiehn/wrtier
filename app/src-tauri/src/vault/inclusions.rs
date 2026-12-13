@@ -624,22 +624,24 @@ pub fn expansions(shown: &[Shown]) -> storage::Expansions {
 /// Where Comments are in the Work's Typst body, as byte ranges: `own`, the Work's own, with
 /// ranges in its text (UTF-16), and each Inclusion's Comments on its included text
 /// (`Shown::comments`), wherever that text came out. A Work comment has no ranges; a Comment on
-/// text that isn't in the body (a missing Inclusion's) has none either, and is left out.
+/// text that isn't in the body (a missing Inclusion's) has none either, and is left out. Each
+/// lands on its words only, never on what's written after them (see `TypstBody::to_body_range`).
 pub fn comments_in_body(body: &TypstBody, shown: &[Shown], own: Vec<CommentHighlight>) -> Vec<(CommentHighlight, Vec<std::ops::Range<usize>>)> {
     let mut out = Vec::new();
     for highlight in own {
-        let ranges = highlight.ranges.iter().map(|&(from, to)| body.to_body(from)..body.to_body(to)).collect();
+        let ranges = highlight.ranges.iter().map(|&(from, to)| body.to_body_range(from..to)).collect();
         out.push((highlight, ranges));
     }
     for s in shown {
         let Some(nested) = body.included(s.at) else { continue };
-        // A place in the included text as shown (`plain`), as one in its Work's text, in the body.
-        let place = |p: usize, end: bool| s.runs_utf16.iter()
-            .find(|&&(from, _, len)| if end { p > from && p <= from + len } else { p >= from && p < from + len })
-            .map(|&(from, at, _)| nested.to_body(at + p - from));
+        // A range in the included text as shown (`plain`) lies in one run of its Work's own
+        // text: as a range in that Work's text.
+        let in_text = |from: usize, to: usize| s.runs_utf16.iter()
+            .find(|&&(start, _, len)| from >= start && to <= start + len)
+            .map(|&(start, at, _)| at + from - start..at + to - start);
         for highlight in &s.comments {
             let ranges: Vec<_> = highlight.ranges.iter()
-                .filter_map(|&(from, to)| Some(place(from, false)?..place(to, true)?))
+                .filter_map(|&(from, to)| Some(nested.to_body_range(in_text(from, to)?)))
                 .collect();
             if !ranges.is_empty() {
                 out.push((highlight.clone(), ranges));
@@ -1722,6 +1724,125 @@ mod tests {
         ]);
         // Without being asked, or from a Milestone, none.
         assert!(v.export_input("Collected", Export::default(), 22_000).unwrap().comments.is_empty());
+    }
+
+    /// Each Comment's text, and the text of the body it lands on in an Export, sorted.
+    fn comments_in_export(input: &crate::vault::ExportInput) -> Vec<(String, Vec<String>)> {
+        let mut found: Vec<(String, Vec<String>)> = input.comments.iter()
+            .map(|(m, ranges)| (m.body.clone(), ranges.iter().map(|r| input.body.text()[r.clone()].to_string()).collect()))
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn an_export_with_comments_writes_the_works_text_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        let comment = |from: usize, to: usize| Op::Comment { from, to, sender: "author".into(), body: "Hm.".into(), sender_name: None };
+        v.edit("Collected", vec![comment(3, 15)], 12_000).unwrap();
+        v.open_work("Rain", 13_000).unwrap();
+        v.edit("Rain", vec![comment(7, 15)], 13_100).unwrap();
+        v.tick(20_000);
+        let mut built = |comments: bool, now_ms: u64| {
+            let before = wrtier::typst_body::built();
+            let input = v.export_input("Collected", Export { comments, ..Export::default() }, now_ms).unwrap();
+            (wrtier::typst_body::built() - before, input.comments.len())
+        };
+        built(false, 21_000); // (the first records the version of "Rain" it shows)
+        let (without, _) = built(false, 22_000);
+        let (with, comments) = built(true, 23_000);
+        assert_eq!(comments, 2);
+        assert_eq!(with, without, "Comments are placed in the body the Export typesets, not in one built for them");
+    }
+
+    #[test]
+    fn a_comment_on_included_text_at_every_line_ending_lands_on_its_words_not_on_what_is_written_after_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = open(dir.path());
+        // "Verse" is new, so its Paragraphs end at every line ending: one line ending is
+        // written twice, another as a Gap.
+        let verse = "The rain had stopped.\nShe went home.\n\nThe end.";
+        v.create_work("Verse", 1000).unwrap();
+        v.edit("Verse", vec![typing(0, verse)], 1100).unwrap();
+        let comment = |text: &str, body: &str| {
+            let from = verse.find(text).unwrap();
+            Op::Comment { from, to: from + text.len(), sender: "author".into(), body: body.into(), sender_name: None }
+        };
+        v.edit("Verse", vec![comment("rain had", "Under its Footnote."), comment("stopped.\n", "Twice."), comment("home.\n", "A Gap.")], 1200).unwrap();
+        v.close_work("Verse", 1300);
+        // (At every line ending too: a Work at blank lines doesn't define the Gap its
+        // Inclusion's text calls.)
+        v.create_work("Book", 2000).unwrap();
+        v.edit("Book", vec![typing(0, "Book.\n\n")], 2100).unwrap();
+        v.tick(10_000);
+        include(&mut v, "Book", 7, "Verse", None, 11_000);
+        let from = verse.find("rain had").unwrap();
+        v.annotate("Book", 7, from, from + 8, "Truant.", 12_000).unwrap();
+        v.tick(20_000);
+
+        let input = v.export_input("Book", Export { comments: true, ..Export::default() }, 21_000).unwrap();
+        assert!(input.body.text().contains("The rain had#footnote[Truant.] stopped.\n\nShe went home.\n\n#wrtier-gap()"), "{}", input.body.text());
+        assert_eq!(comments_in_export(&input), [
+            ("A Gap.".to_string(), vec!["home.\n".to_string()]),
+            ("Twice.".to_string(), vec!["stopped.\n".to_string()]),
+            ("Under its Footnote.".to_string(), vec!["rain had".to_string()]),
+        ]);
+        let (header, options) = crate::docx::prepare(&input, "Book", false, false);
+        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.body, &options).unwrap().docx;
+        assert!(!made.report.iter().any(|n| matches!(n.what, typst_docx::What::CommentNotPlaced { .. })), "{:?}", made.report);
+    }
+
+    #[test]
+    fn a_comment_on_included_text_around_an_inclusion_of_its_own_lands_on_its_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        v.close_work("Collected", 11_500);
+        // "Story" includes Rain's second Chapter on a line of its own, and "Book" includes "Story".
+        v.create_work("Story", 12_000).unwrap();
+        v.set_preamble("Story", &Preamble::default(), 12_050).unwrap();
+        v.edit("Story", vec![typing(0, "Before it.\n\n\nAfter it.")], 12_100).unwrap();
+        v.tick(20_000);
+        include(&mut v, "Story", 12, "Rain", Some(RAIN.find("= Two").unwrap()), 21_000);
+        let comment = |from: usize, to: usize, body: &str| Op::Comment { from, to, sender: "author".into(), body: body.into(), sender_name: None };
+        // "Before it.\n\n￼\nAfter it."
+        v.edit("Story", vec![comment(0, 6, "Before."), comment(14, 19, "After."), comment(7, 16, "Across.")], 22_000).unwrap();
+        v.tick(30_000);
+        v.close_work("Story", 31_000);
+        v.create_work("Book", 32_000).unwrap();
+        v.set_preamble("Book", &Preamble::default(), 32_050).unwrap();
+        v.edit("Book", vec![typing(0, "Book.\n\n")], 32_100).unwrap();
+        v.tick(40_000);
+        include(&mut v, "Book", 7, "Story", None, 41_000);
+        v.tick(50_000);
+
+        let input = v.export_input("Book", Export { comments: true, ..Export::default() }, 51_000).unwrap();
+        assert!(input.body.text().contains("She went home."), "{}", input.body.text());
+        assert_eq!(comments_in_export(&input), [
+            ("Across.".to_string(), vec!["it.\n\n".to_string(), "\nAf".to_string()]),
+            ("After.".to_string(), vec!["After".to_string()]),
+            ("Before.".to_string(), vec!["Before".to_string()]),
+        ], "{}", input.body.text());
+    }
+
+    #[test]
+    fn a_docx_report_names_the_lines_of_a_work_and_its_inclusion_both_at_every_line_ending() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = open(dir.path());
+        // Both new, so both end their Paragraphs at every line ending, and each has a Gap.
+        v.create_work("Verse", 1000).unwrap();
+        v.edit("Verse", vec![typing(0, "One.\nTwo $x$.\n\nThree $w$.")], 1100).unwrap();
+        v.close_work("Verse", 1200);
+        v.create_work("Book", 2000).unwrap();
+        v.edit("Book", vec![typing(0, "Book.\nIt $y$.\n\n\nAfter.\n\nLast $z$.\n#line(length: 1cm)")], 2100).unwrap();
+        v.tick(10_000);
+        include(&mut v, "Book", 15, "Verse", None, 11_000); // line 4
+        v.tick(20_000);
+        let input = v.export_input("Book", Export::default(), 21_000).unwrap();
+        let (header, options) = crate::docx::prepare(&input, "Book", false, false);
+        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.body, &options).unwrap();
+        let line = |line: usize, included: bool| Some(crate::typeset::TextLine { line, included });
+        assert_eq!(made.lines, [None, line(2, false), line(4, true), line(4, true), line(7, false), line(8, false)]);
     }
 
     #[test]
