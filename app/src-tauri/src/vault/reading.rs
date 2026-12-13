@@ -196,7 +196,7 @@ impl Vault {
         let identity = identity.or_else(|| doc.field(storage::WORK_RECORD, storage::WORK_ID_FIELD).map(str::to_string));
         Ok(Reading::Text {
             id: located.id.clone(), name, identity, stamp: String::new(),
-            inclusions: views(&text, &shown),
+            inclusions: views(&text, &doc.inclusions().into_iter().map(|(id, _)| Some(id)).collect::<Vec<_>>(), &shown),
             highlights,
             elements: Preamble::of(doc).elements,
             text,

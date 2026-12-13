@@ -15,8 +15,7 @@ use wrtier::ids::DeviceId;
 use wrtier::storage::{self, Probe};
 use crate::library;
 use crate::preamble::{self, Preamble, Shelf, Version};
-use crate::typeset::{Block, Body};
-use wrtier::typst_body::{self, TypstBody};
+use wrtier::typst_body::{How, Text, TypstBody};
 use crate::recovery::{self, Recovery};
 use crate::err;
 use crate::stamps::{file_stamp, Stamp};
@@ -131,13 +130,10 @@ pub struct Made {
 
 /// What an Export needs (see `Vault::export_input`).
 pub struct ExportInput {
-    /// Its text, with its Inclusions written out as Typst (and at every line ending, each line
-    /// ending that ends a Paragraph written twice, ADR 0024).
-    pub text: String,
-    /// What in `text` was written out as more than itself (see `typeset::Block::all`).
-    pub places: Vec<crate::typeset::Place>,
+    /// Its text as Typst, its Inclusions written out.
+    pub body: TypstBody,
     /// Its open Comments (and Work comments), and those on the text it includes, each with
-    /// where its text is in `text` (byte ranges; none for a Work comment), with names filled
+    /// where its text is in `body` (byte ranges; none for a Work comment), with names filled
     /// in: when asked for (see `Export`).
     pub comments: Vec<(crate::work::CommentHighlight, Vec<std::ops::Range<usize>>)>,
     /// Inclusions that couldn't be shown, and why: an Export says so.
@@ -195,7 +191,7 @@ pub use colours::Colours;
 pub use marks::ModSettings;
 pub use find::TextForFinding;
 pub use reading::{Reading, ReadingSource};
-pub use inclusions::{ChapterChoice, InclusionView, Target, SCOPE_END, SCOPE_START};
+pub use inclusions::{ChapterChoice, InclusionView, Target};
 pub use annotations::{note_with_body, DetachedView, NoteShown};
 pub use images::{ImagesView, ImageRow, KeptPicture};
 pub use history::{ComparisonView, HistoryView, RestorePreview, ReturnPreview, RevertPreview, SnippetsView};
@@ -321,14 +317,6 @@ pub fn panic_message(panic: &(dyn Any + Send)) -> String {
 
 /// Records this Device's current name in a Work it just saved Changes to, if the Work has no
 /// name for it yet or an older one. That keeps the `.db` readable on its own.
-/// TEMPORARY, remove with typst-body issue 02: a Work with Inclusions still writes its body here,
-/// its Inclusions matched to `shown` in order, and maps it through `Block`s.
-fn blocks_body(text: &str, shown: &[inclusions::Shown], doc: &Doc) -> Body {
-    let (body, places) = inclusions::typst_body(text, shown, wrtier::paragraphs::at_every_line(doc));
-    let blocks = Block::all(&body, &places);
-    Body::Blocks(body, blocks)
-}
-
 fn record_name(db: &Path, doc: &mut Doc, name: Option<&str>, now_ms: u64) -> Result<(), String> {
     let Some(name) = name else { return Ok(()) };
     if doc.device_name(doc.device()) == Some(name) {
@@ -1147,21 +1135,16 @@ impl Vault {
     /// What a compile of an open Work needs: its text as it is now, and the Preamble's Typst
     /// with the Style library's current versions. `look`: the one to render (else its first).
     /// Its Inclusions are written out as the included Works are now.
-    pub fn typeset_input(&mut self, id: &str, look: Option<&str>, now_ms: u64) -> Result<(Body, preamble::Header), String> {
+    pub fn typeset_input(&mut self, id: &str, look: Option<&str>, now_ms: u64) -> Result<(TypstBody, preamble::Header), String> {
         let shelf = self.shelf();
         let shown = self.shown_in(id, false)?;
-        let (body, mut header) = self.with_work(id, now_ms, |w, _| {
+        let mut header = self.with_work(id, now_ms, |w, _| {
             let uses = preamble::uses_plus(&w.doc, &shelf, Version::Library, &inclusions::elements_of(&shown));
-            let body = match w.doc.inclusions().is_empty() {
-                true => Body::Typst(TypstBody::of(&w.doc, &typst_body::Inclusions::new())),
-                // TEMPORARY, remove with typst-body issue 02: a Work with Inclusions.
-                false => blocks_body(&w.text(), &shown, &w.doc),
-            };
-            Ok((body, preamble::header(&w.doc, uses, look)))
+            Ok(preamble::header(&w.doc, uses, look))
         })?;
         let work = self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?;
         header.images = images::image_files(&mut self.pictures, self.device, &work.db, &work.doc, None, &shown);
-        Ok((body, header))
+        Ok((TypstBody::of(&work.doc, &inclusions::into_inclusions(shown)), header))
     }
 
     /// The pictures a compile of `doc` (the Work `id` at a Milestone, or not open) can use:
@@ -1248,17 +1231,13 @@ impl Vault {
     /// What a compile of a Work as it was at a Milestone needs: its text then, and a header
     /// from the copies it had recorded then (never today's Style library).
     /// Its Inclusions show the versions it had recorded then (ADR 0015).
-    pub fn typeset_input_at(&mut self, id: &str, milestone: &str, look: Option<&str>, now_ms: u64) -> Result<(Body, preamble::Header), String> {
+    pub fn typeset_input_at(&mut self, id: &str, milestone: &str, look: Option<&str>, now_ms: u64) -> Result<(TypstBody, preamble::Header), String> {
         let doc = self.at_milestone(id, milestone, now_ms)?;
         let uses = preamble::uses(&doc, &self.shelf(), Version::Recorded);
         let shown = self.shown_in_doc(&doc);
-        let body = match doc.inclusions().is_empty() {
-            true => Body::Typst(TypstBody::build(typst_body::Text::committed(&doc), &typst_body::Inclusions::new(), &typst_body::How::default())),
-            // TEMPORARY, remove with typst-body issue 02: a Work with Inclusions.
-            false => blocks_body(&doc.committed_text(), &shown, &doc),
-        };
         let mut header = preamble::header(&doc, uses, look);
         header.images = self.image_files_of(id, &doc, &shown);
+        let body = TypstBody::build(Text::committed(&doc), &inclusions::into_inclusions(shown), &How::default());
         Ok((body, header))
     }
 
@@ -1273,11 +1252,10 @@ impl Vault {
         let shown = self.shown_in_doc(&doc);
         header.images = self.image_files_of(id, &doc, &shown);
         let missing: Vec<String> = shown.iter().filter_map(|s| s.missing.as_ref().map(|m| format!("{}: {m}", s.label))).collect();
-        let committed = doc.committed_text();
-        let (text, places) = inclusions::typst_body(&committed, &shown, wrtier::paragraphs::at_every_line(&doc));
+        let body = TypstBody::build(Text::committed(&doc), &inclusions::into_inclusions(shown), &How::default());
         let (db, _) = self.paths(id)?;
         let ident = storage::identity(&db).map_err(err)?.unwrap_or_else(|| id.to_string());
-        Ok(ExportInput { text, places, comments: Vec::new(), header, preamble: Preamble::of(&doc), made, date_ms, ident, missing })
+        Ok(ExportInput { body, comments: Vec::new(), header, preamble: Preamble::of(&doc), made, date_ms, ident, missing })
     }
 
     /// When a Milestone was named.
@@ -1298,7 +1276,7 @@ impl Vault {
     pub fn export_input(&mut self, id: &str, look: Export, now_ms: u64) -> Result<ExportInput, String> {
         let shelf = self.shelf();
         let generation = self.library_generation;
-        let typeset = |doc: &Doc| (doc.committed_text(), look.header(doc, &shelf), Preamble::of(doc));
+        let typeset = |doc: &Doc| (Text::committed(doc), look.header(doc, &shelf), Preamble::of(doc));
         let (db, (text, (mut header, made), preamble), shown, own) = if self.works.contains_key(&self.current_id(id)) {
             // The versions of the included Works it shows now go in first (ADR 0015).
             self.with_work(id, now_ms, |w, _| {
@@ -1343,12 +1321,11 @@ impl Vault {
             }
         };
         let missing: Vec<String> = shown.iter().filter_map(|s| s.missing.as_ref().map(|m| format!("{}: {m}", s.label))).collect();
-        let at_every_line = preamble.paragraphs.at_every_line();
-        let comments = if look.comments { self.comments_for_export(&text, shown.clone(), at_every_line, own) } else { Vec::new() };
-        let (text, places) = inclusions::typst_body(&text, &shown, at_every_line);
+        let body = TypstBody::build(text, &inclusions::inclusions(&shown), &How::default());
+        let comments = if look.comments { self.comments_for_export(&body, shown, own) } else { Vec::new() };
         let date_ms = storage::read_all(&db).map_err(err)?.iter().map(|c| c.hlc.0).max().unwrap_or(0);
         let ident = storage::identity(&db).map_err(err)?.unwrap_or_else(|| id.to_string());
-        Ok(ExportInput { text, places, comments, header, preamble, made, date_ms, ident, missing })
+        Ok(ExportInput { body, comments, header, preamble, made, date_ms, ident, missing })
     }
 
     /// A Work's Comments that go into a `.docx`: open ones on its text, and Work comments,
@@ -1368,9 +1345,9 @@ impl Vault {
         highlights
     }
 
-    /// The Work's own Comments (`own`, in `text`) and the open ones on the text it includes,
+    /// The Work's own Comments (`own`, in its text) and the open ones on the text it includes,
     /// placed in its Typst body (see `inclusions::comments_in_body`).
-    fn comments_for_export(&self, text: &str, mut shown: Vec<inclusions::Shown>, at_every_line: bool, own: Vec<crate::work::CommentHighlight>) -> Vec<(crate::work::CommentHighlight, Vec<std::ops::Range<usize>>)> {
+    fn comments_for_export(&self, body: &TypstBody, mut shown: Vec<inclusions::Shown>, own: Vec<crate::work::CommentHighlight>) -> Vec<(crate::work::CommentHighlight, Vec<std::ops::Range<usize>>)> {
         for s in &mut shown {
             let author = s.author.clone();
             // A Work comment belongs to its own Work only.
@@ -1382,7 +1359,7 @@ impl Vault {
                 }
             }
         }
-        inclusions::comments_in_body(text, &shown, at_every_line, own)
+        inclusions::comments_in_body(body, &shown, own)
     }
 
     /// The Style update notice of every open Work, as the library is now.
@@ -1699,7 +1676,6 @@ mod tests {
         // It compiles with the Preamble in front of its text.
         let (body, header) = vault.typeset_input("Rain", None, 3000).unwrap();
         assert_eq!(body.text(), "The rain had stopped.");
-        assert!(matches!(body, Body::Typst(_)), "a Work without Inclusions is written by TypstBody");
         assert!(header.text.contains("#show: wrtier-look-1"));
     }
 
@@ -1803,7 +1779,7 @@ mod tests {
     }
 
     /// Every page of a compile, as SVG.
-    fn pictures(t: &mut crate::typeset::Typesetter, key: &str, header: &preamble::Header, body: Body) -> Vec<String> {
+    fn pictures(t: &mut crate::typeset::Typesetter, key: &str, header: &preamble::Header, body: TypstBody) -> Vec<String> {
         let c = t.compile(key, Path::new("no-fonts"), header, body);
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         (0..c.pages.len()).map(|i| t.page(key, i, None).unwrap().svg.unwrap()).collect()
@@ -1837,7 +1813,6 @@ mod tests {
         let (body, header) = vault.typeset_input_at("Rain", &milestone.id, None, 52_000).unwrap();
         // (A new Work's Paragraphs end at every line ending: each line ending is written twice.)
         assert_eq!(body.text(), "= The Long Night\n\n\n\nThe rain had stopped.");
-        assert!(matches!(body, Body::Typst(_)), "at a Milestone too");
         assert!(!header.text.contains("16pt"));
         assert_eq!(pictures(&mut t, "then", &header, body), before);
 
@@ -1852,7 +1827,7 @@ mod tests {
     fn export(vault: &mut Vault, look: Option<&str>, now_ms: u64) -> Result<Vec<u8>, String> {
         let input = vault.export_input("Rain", Export { look, ..Export::default() }, now_ms)?;
         crate::typeset::Typesetter::new(false)
-            .export_pdf(Path::new("no-fonts"), &input.header, input.text, &input.places, input.date_ms, &input.ident)
+            .export_pdf(Path::new("no-fonts"), &input.header, input.body, input.date_ms, &input.ident)
             .map(|pdf| pdf.bytes)
     }
 
@@ -1946,9 +1921,9 @@ mod tests {
             for look in ["Paperback", "Manuscript"] {
                 let input = vault.export_input("Rain", Export { look: Some(look), ..Export::default() }, 4000).unwrap();
                 let pdf = crate::typeset::Typesetter::new(false)
-                    .export_pdf(Path::new("no-fonts"), &input.header, input.text.clone(), &input.places, input.date_ms, &input.ident).unwrap();
+                    .export_pdf(Path::new("no-fonts"), &input.header, input.body.clone(), input.date_ms, &input.ident).unwrap();
                 let (header, options) = crate::docx::prepare(&input, "Rain", false, false);
-                let docx = crate::typeset::Typesetter::new(false).export_docx(Path::new("no-fonts"), &header, input.text.clone(), &input.places, &options).unwrap().docx;
+                let docx = crate::typeset::Typesetter::new(false).export_docx(Path::new("no-fonts"), &header, input.body.clone(), &options).unwrap().docx;
                 let found = fonts_of(&docx.bytes, &letters);
                 assert_eq!(found.len(), letters.len(), "{look}: every paragraph of both letters: {found:?}");
                 for (style, font, size) in &found {

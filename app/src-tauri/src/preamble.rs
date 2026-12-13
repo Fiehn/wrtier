@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use wrtier::change::{Change, PREAMBLE_RECORD};
 use wrtier::doc::Doc;
+use wrtier::typst_body::{normal_language, string, text_language};
 use crate::library::{self, Kind};
 
 /// The fields of the Preamble record. Lists are stored one name per line.
@@ -82,24 +83,6 @@ fn record(kind: Kind, name: &str) -> String {
         Kind::Style => format!("style/{name}"),
         Kind::Look => format!("look/{name}"),
         Kind::StoryElement => format!("element/{name}"),
-    }
-}
-
-/// A language as it's kept: the language in small letters and the region in capitals ("en-GB").
-pub fn normal_language(language: &str) -> String {
-    let language = language.trim();
-    match language.split_once('-') {
-        Some((lang, region)) => format!("{}-{}", lang.to_ascii_lowercase(), region.to_ascii_uppercase()),
-        None => language.to_ascii_lowercase(),
-    }
-}
-
-/// A language as `#set text(…)`'s arguments: `lang: "en"`, and `region: "GB"` if it has one.
-pub fn text_language(language: &str) -> String {
-    let language = normal_language(language);
-    match language.split_once('-') {
-        Some((lang, region)) => format!("lang: {}, region: {}", string(lang), string(region)),
-        None => format!("lang: {}", string(&language)),
     }
 }
 
@@ -495,11 +478,6 @@ pub fn text_file_header(doc: &Doc, shelf: &Shelf) -> String {
 /// The Text file header's line for a Work whose Paragraphs end at every line ending.
 pub const PARAGRAPHS_NOTE: &str = "// In the app, this Work's paragraphs end at every line ending: each is written here as a blank line, so the file compiles the same anywhere.\n";
 
-/// A Typst string literal.
-pub(crate) fn string(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " "))
-}
-
 /// What a Gap is written as a call to (`wrtier::paragraphs::GAP`), for a Work whose Paragraphs end
 /// at every line ending: one line of space, labelled `<gap>` so a Style can show it its own way
 /// (`#show <gap>: …`), since a Look's Styles can't define functions the text sees.
@@ -634,8 +612,6 @@ mod tests {
         let mut doc = Doc::new(DeviceId(1));
         Preamble { language: " en-gb ".into(), ..paperback() }.record(&mut doc, 1000);
         assert_eq!(Preamble::of(&doc).language, "en-GB");
-        assert_eq!(text_language("en-GB"), "lang: \"en\", region: \"GB\"");
-        assert_eq!(text_language("da"), "lang: \"da\"");
     }
 
     #[test]

@@ -24,7 +24,7 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World, WorldExt};
 use typst_kit::fonts::{FontPath, FontStore};
 use crate::preamble::Header;
-use wrtier::typst_body::TypstBody;
+use wrtier::typst_body::{Inside, Place, TypstBody};
 use typst_layout::PagedDocument;
 
 /// A font found on this Device: where it is and what it is, without its data.
@@ -203,107 +203,8 @@ struct Preview {
     /// The Preamble put before the Work's text: the body starts at its length.
     header: Header,
     /// The Work's text as compiled, after the header: every place is mapped through it.
-    body: Mapped,
+    body: TypstBody,
 }
-
-/// The Work's text as a compile is given it.
-pub enum Body {
-    Typst(TypstBody),
-    /// TEMPORARY, remove with typst-body issues 02 and 03: a Work with Inclusions (its Page
-    /// preview and completions) and every Export still write their body themselves, with
-    /// `Block`s saying where it differs from the text.
-    Blocks(String, Vec<Block>),
-}
-
-impl From<TypstBody> for Body {
-    fn from(body: TypstBody) -> Body {
-        Body::Typst(body)
-    }
-}
-
-impl Body {
-    /// The Typst of the Work's text.
-    pub fn text(&self) -> &str {
-        match self {
-            Body::Typst(body) => body.text(),
-            Body::Blocks(text, _) => text,
-        }
-    }
-}
-
-/// A preview's body, as places are mapped through it.
-enum Mapped {
-    Typst(TypstBody),
-    /// TEMPORARY, remove with `Body::Blocks`.
-    Blocks(BlockMap),
-}
-
-/// TEMPORARY, remove with `Body::Blocks`: where a body written by its caller differs from the
-/// Work's text, and how far the header shifts positions.
-struct BlockMap {
-    header_utf16: usize,
-    header_lines: usize,
-    /// The characters written out as more than themselves, in order.
-    blocks: Vec<Block>,
-    /// For each block, and then for the end: how much longer (UTF-16) the compiled source is
-    /// than the text before it, and how many more line breaks it has there.
-    shift: Vec<usize>,
-    lines_before: Vec<usize>,
-}
-
-/// TEMPORARY, remove with `Body::Blocks`: a character of the Work's text that the compiled
-/// source writes as more than itself: an Inclusion, written out in full (ADR 0015), or, at every
-/// line ending, a line ending written twice (ADR 0024). Where it is in the text and how long it
-/// is in the source (both UTF-16).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub at: usize,
-    pub len: usize,
-    pub inclusion: bool,
-}
-
-/// TEMPORARY, remove with `Body::Blocks`: a `Place` in the compiled source.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Block {
-    /// Where its character is in the Work's text (UTF-16).
-    pub at: usize,
-    /// How long it is in the source (UTF-16).
-    pub len: usize,
-    /// How many more line breaks it holds than its character.
-    pub lines: usize,
-    /// An Inclusion; otherwise a line ending written twice.
-    pub inclusion: bool,
-}
-
-impl Block {
-    /// The blocks of a body made by writing out `places`, with the body to count their line
-    /// breaks in.
-    pub fn all(body: &str, places: &[Place]) -> Vec<Block> {
-        let mut blocks = Vec::with_capacity(places.len());
-        let mut shift = 0;
-        // UTF-16 → byte, walking forward once (`places` are in order).
-        let (mut u16_at, mut byte) = (0, 0);
-        let mut to_byte = |u: usize| {
-            for c in body[byte..].chars() {
-                if u16_at >= u {
-                    break;
-                }
-                u16_at += c.len_utf16();
-                byte += c.len_utf8();
-            }
-            byte
-        };
-        for &Place { at, len, inclusion } in places {
-            let start = to_byte(at + shift);
-            let end = to_byte(at + shift + len);
-            let own = usize::from(!inclusion); // a line ending has one of its own
-            blocks.push(Block { at, len, lines: body[start..end].matches('\n').count().saturating_sub(own), inclusion });
-            shift += len.saturating_sub(1);
-        }
-        blocks
-    }
-}
-
 
 impl Preview {
     /// Where the text names a picture no Image has, or one whose picture was deleted and is
@@ -327,94 +228,39 @@ impl Preview {
                     "The picture \"{shown}\" had here was deleted from its Past pictures: it shows the one on hand instead."),
                 Some(_) => continue,
             };
-            found.push(Problem { message, hints: Vec::new(), from: self.to_text(byte), to: self.to_text(end), line: self.line_of(byte) });
+            found.push(self.problem(message, Vec::new(), byte, end));
         }
         found
     }
 
-    /// A place in the Work's text (UTF-16), as a byte offset in the compiled source.
-    fn to_source(&self, at: usize) -> Option<usize> {
-        match &self.body {
-            Mapped::Typst(body) => Some(self.header.text.len() + body.to_body(at)),
-            Mapped::Blocks(map) => map.to_source(&self.world.main, at),
+    /// A problem from `byte` to `end` in the compiled source, with where that is in the Work's
+    /// text (in an Inclusion's block, its character, and that it's in included text).
+    fn problem(&self, message: String, hints: Vec<String>, byte: usize, end: usize) -> Problem {
+        let place = self.locate_text(byte);
+        Problem {
+            message, hints,
+            from: place.as_ref().map(|p| p.at),
+            to: self.to_text(end),
+            line: place.as_ref().map(|p| p.line),
+            included: place.is_some_and(|p| p.inside.is_some()),
         }
     }
 
-    /// A byte offset in the compiled source, as a place in the Work's text (UTF-16), and whether
-    /// it's inside an Inclusion (the place is then its character); None if it's in the Preamble.
-    fn locate_text(&self, byte: usize) -> Option<(usize, bool)> {
-        match &self.body {
-            Mapped::Typst(body) => Some((body.to_text(byte.checked_sub(self.header.text.len())?).at, false)),
-            Mapped::Blocks(map) => map.locate_text(&self.world.main, byte).map(|(at, inside)| (at, inside.is_some())),
-        }
+    /// A place in the Work's text (UTF-16), as a byte offset in the compiled source.
+    fn to_source(&self, at: usize) -> Option<usize> {
+        Some(self.header.text.len() + self.body.to_body(at))
+    }
+
+    /// A byte offset in the compiled source, as a place in the Work's text; None if it's in the
+    /// Preamble.
+    fn locate_text(&self, byte: usize) -> Option<Place> {
+        Some(self.body.to_text(byte.checked_sub(self.header.text.len())?))
     }
 
     /// A byte offset in the compiled source, as a place in the Work's text (UTF-16); None if
     /// it's in the Preamble. A place inside an Inclusion is its character.
     fn to_text(&self, byte: usize) -> Option<usize> {
-        self.locate_text(byte).map(|(at, _)| at)
-    }
-
-    /// The line (from 1) of the Work's text a byte offset in the compiled source is on.
-    fn line_of(&self, byte: usize) -> Option<usize> {
-        match &self.body {
-            Mapped::Typst(body) => Some(body.to_text(byte.checked_sub(self.header.text.len())?).line),
-            Mapped::Blocks(map) => map.line_of(&self.world.main, byte),
-        }
-    }
-}
-
-/// TEMPORARY, remove with `Body::Blocks`.
-impl BlockMap {
-    /// The blocks, and what they add up to before each.
-    fn new(header: &Header, blocks: Vec<Block>) -> BlockMap {
-        let mut shift = Vec::with_capacity(blocks.len() + 1);
-        let mut lines_before = Vec::with_capacity(blocks.len() + 1);
-        let (mut s, mut lines) = (0, 0);
-        for b in &blocks {
-            shift.push(s);
-            lines_before.push(lines);
-            s += b.len.saturating_sub(1);
-            lines += b.lines;
-        }
-        shift.push(s);
-        lines_before.push(lines);
-        BlockMap {
-            header_utf16: header.text.encode_utf16().count(),
-            header_lines: header.text.matches('\n').count(),
-            blocks, shift, lines_before,
-        }
-    }
-
-    fn to_source(&self, source: &Source, at: usize) -> Option<usize> {
-        let k = self.blocks.partition_point(|b| b.at < at);
-        source.lines().utf16_to_byte(at + self.shift[k] + self.header_utf16)
-    }
-
-    fn locate_text(&self, source: &Source, byte: usize) -> Option<(usize, Option<usize>)> {
-        let at = source.lines().byte_to_utf16(byte)?.checked_sub(self.header_utf16)?;
-        // The first block that doesn't end before `at`.
-        let mut lo = 0;
-        let mut hi = self.blocks.len();
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            let b = &self.blocks[mid];
-            if b.at + self.shift[mid] + b.len <= at { lo = mid + 1 } else { hi = mid }
-        }
-        match self.blocks.get(lo) {
-            Some(b) if at >= b.at + self.shift[lo] => Some((b.at, b.inclusion.then_some(lo))),
-            _ => Some((at - self.shift[lo], None)),
-        }
-    }
-
-    fn line_of(&self, source: &Source, byte: usize) -> Option<usize> {
-        let lines = source.lines();
-        let (_, inside) = self.locate_text(source, byte)?;
-        let (byte, before) = match inside {
-            Some(i) => (self.to_source(source, self.blocks[i].at)?, i),
-            None => (byte, self.blocks.partition_point(|b| self.to_source(source, b.at).is_some_and(|s| s < byte))),
-        };
-        Some(lines.byte_to_line(byte)? + 1 - self.header_lines - self.lines_before[before])
+        self.locate_text(byte).map(|p| p.at)
     }
 }
 
@@ -446,6 +292,8 @@ pub struct Problem {
     pub to: Option<usize>,
     /// 1-based, for "Line 812: …".
     pub line: Option<usize>,
+    /// It's in an Inclusion's block: `from`, `to` and `line` are its character's.
+    pub included: bool,
 }
 
 /// A spot on the pages: the page (from 0), and points from its top left.
@@ -460,10 +308,30 @@ pub struct Spot {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JumpTo {
-    /// A place in the Work's text (UTF-16, as the editor counts).
-    Text { at: usize },
+    /// A place in the Work's text (UTF-16, as the editor counts); in included text, the
+    /// Inclusion's character, and where it is in the included Work.
+    Text { at: usize, included: Option<IncludedPlace> },
     /// Another spot on the pages, such as where a link inside the Work points.
     Pages { spot: Spot },
+}
+
+/// Where a place in included text is in the included Work's own text: UTF-16, and its line there
+/// (from 1); `included` when that's in one of its own Inclusions in turn.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IncludedPlace {
+    pub at: usize,
+    pub line: usize,
+    pub included: Option<Box<IncludedPlace>>,
+}
+
+impl IncludedPlace {
+    /// Where a byte inside an Inclusion is in its text; None outside one, or in its title,
+    /// markers or note.
+    fn of(inside: Option<Inside>) -> Option<IncludedPlace> {
+        let place = *inside?.place?;
+        Some(IncludedPlace { at: place.at, line: place.line, included: IncludedPlace::of(place.inside).map(Box::new) })
+    }
 }
 
 /// What can go at the cursor (after a `#`), from Typst's own autocompleter.
@@ -580,7 +448,7 @@ impl Typesetter {
     }
 
     /// A Work's preview, made if it has none yet, with its Preamble and its text as they are now.
-    fn preview(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: Body) -> &mut Preview {
+    fn preview(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: TypstBody) -> &mut Preview {
         let fonts = self.fonts(fonts_dir);
         let preview = self.previews.entry(id.to_string()).or_insert_with(|| Preview {
             world: WorkWorld {
@@ -591,14 +459,11 @@ impl Typesetter {
             },
             last_good: None,
             header: Header::default(),
-            body: Mapped::Typst(TypstBody::plain("")),
+            body: TypstBody::plain(""),
         });
         preview.world.main.replace(&format!("{}{}", header.text, body.text()));
         preview.world.images = header.images.clone();
-        preview.body = match body {
-            Body::Typst(body) => Mapped::Typst(body),
-            Body::Blocks(_, blocks) => Mapped::Blocks(BlockMap::new(header, blocks)),
-        };
+        preview.body = body;
         if preview.header != *header {
             preview.header = header.clone();
         }
@@ -608,8 +473,8 @@ impl Typesetter {
     /// What can go at `at` (UTF-16) in a Work's text as it is now: after a `#`, every Story
     /// element and Typst function in scope there. `explicit`: asked for (Ctrl+Space), not just
     /// typed, so it may also offer completions where nothing was started yet.
-    pub fn complete(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: impl Into<Body>, at: usize, explicit: bool) -> Option<Completions> {
-        let preview = self.preview(id, fonts_dir, header, body.into());
+    pub fn complete(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: TypstBody, at: usize, explicit: bool) -> Option<Completions> {
+        let preview = self.preview(id, fonts_dir, header, body);
         let cursor = preview.to_source(at)?;
         let source = &preview.world.main;
         let found = catch_unwind(AssertUnwindSafe(|| {
@@ -652,10 +517,10 @@ impl Typesetter {
 
     /// Compiles a Work's text as it is now, after its Preamble (for Typst's plain defaults, an
     /// empty one). `fonts_dir`: its Vault's `fonts/` folder.
-    pub fn compile(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: impl Into<Body>) -> Compiled {
+    pub fn compile(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: TypstBody) -> Compiled {
         let start = Instant::now();
         let fonts = self.fonts(fonts_dir);
-        let preview = self.preview(id, fonts_dir, header, body.into());
+        let preview = self.preview(id, fonts_dir, header, body);
         let outcome = catch_unwind(AssertUnwindSafe(|| typst::compile::<PagedDocument>(&preview.world)));
         // Forget cached work this compile didn't use, or memory grows with every edit (Phase 0b).
         comemo::evict(1);
@@ -664,7 +529,7 @@ impl Typesetter {
                 let mut warnings = problems(preview, &warned.warnings);
                 // What the Preamble names but nothing provides (a Look naming a missing Style…).
                 warnings.extend(header.missing.iter().map(|m| Problem {
-                    message: format!("In the Preamble: {m}"), hints: Vec::new(), from: None, to: None, line: None,
+                    message: format!("In the Preamble: {m}"), hints: Vec::new(), from: None, to: None, line: None, included: false,
                 }));
                 warnings.extend(preview.image_problems(header));
                 match warned.output {
@@ -683,7 +548,7 @@ impl Typesetter {
                 // Typst itself failed: start this Work's preview afresh next time.
                 let message = crate::vault::panic_message(panic.as_ref());
                 self.previews.remove(id);
-                let problem = Problem { message: format!("Typst stopped unexpectedly: {message}"), hints: Vec::new(), from: None, to: None, line: None };
+                let problem = Problem { message: format!("Typst stopped unexpectedly: {message}"), hints: Vec::new(), from: None, to: None, line: None, included: false };
                 return Compiled { pages: Vec::new(), stale: true, errors: vec![problem], warnings: Vec::new(), device_fonts: Vec::new(), ms: start.elapsed().as_millis() as u64 };
             }
         };
@@ -716,7 +581,10 @@ impl Typesetter {
         let position = PagedPosition { page: NonZeroUsize::new(page + 1)?, point: Point::new(Abs::pt(x), Abs::pt(y)) };
         match typst_ide::jump_from_click(&preview.world, document, &position)? {
             // (A click on something the Preamble made, such as a Look's page number, leads nowhere.)
-            typst_ide::Jump::File(file, at) if file == preview.world.main.id() => Some(JumpTo::Text { at: preview.to_text(at)? }),
+            typst_ide::Jump::File(file, at) if file == preview.world.main.id() => {
+                let place = preview.locate_text(at)?;
+                Some(JumpTo::Text { at: place.at, included: IncludedPlace::of(place.inside) })
+            }
             typst_ide::Jump::Position(p) => Some(JumpTo::Pages {
                 spot: Spot { page: p.page.get() - 1, x: p.point.x.to_pt(), y: p.point.y.to_pt() },
             }),
@@ -734,13 +602,9 @@ impl Typesetter {
     /// version gives the same bytes on every Device: the date is `date_ms` (the newest Change in
     /// it, never today's), the document's ID comes from `ident` (the Work's own ID), and fonts
     /// come from the Vault or the app (a Device font is flagged in what's returned).
-    /// `places`: what in the text was written out as more than itself (see `Block::all`), so an
-    /// error can say which line of the Work's text it's on. (TEMPORARY: a `TypstBody` takes
-    /// their place with typst-body issue 03.)
-    pub fn export_pdf(&mut self, fonts_dir: &Path, header: &Header, text: String, places: &[Place], date_ms: u64, ident: &str) -> Result<ExportedPdf, String> {
+    pub fn export_pdf(&mut self, fonts_dir: &Path, header: &Header, body: TypstBody, date_ms: u64, ident: &str) -> Result<ExportedPdf, String> {
         const KEY: &str = "\u{0}export"; // apart from every Work's preview
-        let blocks = Block::all(&text, places);
-        let compiled = self.compile(KEY, fonts_dir, header, Body::Blocks(text, blocks));
+        let compiled = self.compile(KEY, fonts_dir, header, body);
         let result = (|| {
             if let Some(error) = compiled.errors.first() {
                 let line = error.line.map(|l| format!("line {l}: ")).unwrap_or_default();
@@ -762,14 +626,10 @@ impl Typesetter {
     }
 
     /// A `.docx` of a Work's text after its Preamble (which must hold `typst_docx`'s probe),
-    /// refused if it doesn't compile, as the PDF Export is. `places`: what in the text was
-    /// written out as more than itself (see `Block::all`), so the report can say which line of the
-    /// Work's text something is on. (TEMPORARY: a `TypstBody` takes their place with typst-body
-    /// issue 03.)
-    pub fn export_docx(&mut self, fonts_dir: &Path, header: &Header, text: String, places: &[Place], options: &typst_docx::Options) -> Result<Converted, String> {
+    /// refused if it doesn't compile, as the PDF Export is.
+    pub fn export_docx(&mut self, fonts_dir: &Path, header: &Header, body: TypstBody, options: &typst_docx::Options) -> Result<Converted, String> {
         const KEY: &str = "\u{0}export"; // apart from every Work's preview
-        let blocks = Block::all(&text, places);
-        let compiled = self.compile(KEY, fonts_dir, header, Body::Blocks(text, blocks));
+        let compiled = self.compile(KEY, fonts_dir, header, body);
         let result = (|| {
             if let Some(error) = compiled.errors.first() {
                 let line = error.line.map(|l| format!("line {l}: ")).unwrap_or_default();
@@ -780,8 +640,7 @@ impl Typesetter {
             let docx = typst_docx::convert(document, &preview.world.main, options).map_err(|e| format!("The .docx couldn't be made: {e}"))?;
             let lines = docx.report.iter().map(|note| match note.what {
                 typst_docx::What::NotCarried { at: Some(at), .. } => {
-                    let (_, inside) = preview.locate_text(at)?;
-                    preview.line_of(at).map(|line| TextLine { line, included: inside })
+                    preview.locate_text(at).map(|p| TextLine { line: p.line, included: p.inside.is_some() })
                 }
                 _ => None,
             }).collect();
@@ -899,12 +758,9 @@ fn problems(preview: &Preview, diagnostics: &[SourceDiagnostic]) -> Vec<Problem>
         if d.severity == Severity::Warning && message.is_empty() {
             message = "warning".into();
         }
-        let (from, to, line) = match range {
-            Some(r) if r.start >= header_bytes => (
-                preview.to_text(r.start),
-                preview.to_text(r.end),
-                preview.line_of(r.start),
-            ),
+        let hints = d.hints.iter().map(|h| h.v.to_string()).collect();
+        match range {
+            Some(r) if r.start >= header_bytes => preview.problem(message, hints, r.start, r.end),
             Some(r) => {
                 let place = match preview.header.segments.iter().find(|s| (s.start..s.end).contains(&r.start)) {
                     Some(s) => {
@@ -913,12 +769,11 @@ fn problems(preview: &Preview, diagnostics: &[SourceDiagnostic]) -> Vec<Problem>
                     }
                     None => "the Preamble".to_string(),
                 };
-                message = format!("{place}: {message} (in the Style library, not in your text)");
-                (None, None, None)
+                let message = format!("{place}: {message} (in the Style library, not in your text)");
+                Problem { message, hints, from: None, to: None, line: None, included: false }
             }
-            None => (None, None, None),
-        };
-        Problem { message, hints: d.hints.iter().map(|h| h.v.to_string()).collect(), from, to, line }
+            None => Problem { message, hints, from: None, to: None, line: None, included: false },
+        }
     }).collect()
 }
 
@@ -1070,7 +925,7 @@ mod tests {
     fn round_trip(t: &Typesetter, text: &str, needle: &str) -> (Spot, usize) {
         let cursor = at(text, needle) + 2;
         let spot = t.locate("Rain", cursor).unwrap_or_else(|| panic!("{needle:?} isn't on the pages"));
-        let Some(JumpTo::Text { at: landed }) = t.jump("Rain", spot.page, spot.x + 1.0, spot.y - 3.0) else {
+        let Some(JumpTo::Text { at: landed, .. }) = t.jump("Rain", spot.page, spot.x + 1.0, spot.y - 3.0) else {
             panic!("a click on {needle:?} didn't lead to the text");
         };
         assert!(landed.abs_diff(cursor) <= 3, "{needle:?}: cursor {cursor}, click landed at {landed}");
@@ -1096,6 +951,62 @@ mod tests {
         assert!(heading.y < start.y);
     }
 
+    /// A Work holding `text`, its Paragraphs ending at every line ending or only at blank lines.
+    fn work(text: &str, at_every_line: bool) -> wrtier::doc::Doc {
+        let mut doc = wrtier::doc::Doc::new(wrtier::ids::DeviceId(1));
+        doc.insert_local(0, text, 1_000);
+        let setting = if at_every_line { wrtier::paragraphs::AT_LINE } else { wrtier::paragraphs::AT_BLANK };
+        doc.set_field_local(wrtier::change::PREAMBLE_RECORD, wrtier::paragraphs::FIELD, setting, 1_000);
+        doc
+    }
+
+    /// "Before.\n￼\nAfter." with its Inclusion showing `included`, a Work whose Paragraphs end at
+    /// every line ending; and the Inclusion's character.
+    fn including(included: &str) -> (TypstBody, wrtier::ids::CharId) {
+        use wrtier::typst_body::{Included, Inclusion};
+        let outer = work(&format!("Before.\n{}\nAfter.", wrtier::change::INCLUSION), false);
+        let id = outer.inclusions()[0].0;
+        let included = Included {
+            body: TypstBody::of(&work(included, true), &Inclusions::new()), key: "rain".into(),
+            language: String::new(), heading: None, styles: Vec::new(), scope_name: "Rain".into(),
+        };
+        (TypstBody::of(&outer, &Inclusions::from([(id, Inclusion { label: "Rain".into(), shown: Ok(included) })])), id)
+    }
+
+    #[test]
+    fn an_error_in_included_text_says_so_on_its_inclusions_line() {
+        let mut t = Typesetter::new(false);
+        let (body, _) = including("The rain.\nIt fell #nowhere.");
+        let c = t.compile("Rain", Path::new("no-fonts-here"), &Header::default(), body);
+        assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
+        let error = &c.errors[0];
+        assert!(error.included, "{error:?}");
+        assert_eq!((error.from, error.line), (Some("Before.\n".len()), Some(2)), "on the Inclusion's character");
+        // One in the Work's own text isn't.
+        let c = t.compile("Rain", Path::new("no-fonts-here"), &Header::default(), TypstBody::plain("Before.\n#nowhere"));
+        assert_eq!((c.errors[0].included, c.errors[0].line), (false, Some(2)));
+    }
+
+    #[test]
+    fn a_click_on_included_text_gives_its_place_in_the_included_work() {
+        let mut t = Typesetter::new(false);
+        let (body, id) = including("The rain.\nIt fell.");
+        let fell = "The rain.\nIt fe".len();
+        let byte = body.included(id).expect("shown").to_body(fell);
+        let c = t.compile("Rain", Path::new("no-fonts-here"), &Header::default(), body);
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        let preview = &t.previews["Rain"];
+        let spot = locate(preview.last_good.as_ref().unwrap(), &preview.world.main, preview.header.text.len() + byte).expect("on the pages");
+        let Some(JumpTo::Text { at, included: Some(place) }) = t.jump("Rain", spot.page, spot.x + 1.0, spot.y - 3.0) else {
+            panic!("a click on included text didn't lead into it");
+        };
+        assert_eq!(at, "Before.\n".len(), "the Inclusion's character");
+        assert!(place.at.abs_diff(fell) <= 3 && place.line == 2 && place.included.is_none(), "{place:?}");
+        // A click on the Work's own text leads to it alone.
+        let after = t.locate("Rain", "Before.\n\u{FFFC}\nAft".len()).expect("on the pages");
+        assert!(matches!(t.jump("Rain", after.page, after.x + 1.0, after.y - 3.0), Some(JumpTo::Text { included: None, .. })));
+    }
+
     /// Compiles `text` as a Work whose Paragraphs end at every line ending (ADR 0024).
     fn compile_at_every_line(t: &mut Typesetter, text: &str) -> Compiled {
         compile_at_every_line_with(t, text, "")
@@ -1103,9 +1014,7 @@ mod tests {
 
     /// The same, with `style` in the header after the Gap's default (as a Look's Style would be).
     fn compile_at_every_line_with(t: &mut Typesetter, text: &str, style: &str) -> Compiled {
-        let mut doc = wrtier::doc::Doc::new(wrtier::ids::DeviceId(1));
-        doc.insert_local(0, text, 1_000);
-        doc.set_field_local(wrtier::change::PREAMBLE_RECORD, wrtier::paragraphs::FIELD, wrtier::paragraphs::AT_LINE, 1_000);
+        let doc = work(text, true);
         let header = Header { text: format!("{}{style}", crate::preamble::GAP_DEFAULT), ..Header::default() };
         t.compile("Rain", Path::new("no-fonts-here"), &header, TypstBody::of(&doc, &Inclusions::new()))
     }
