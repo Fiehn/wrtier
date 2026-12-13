@@ -500,6 +500,11 @@ pub(crate) fn string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " "))
 }
 
+/// What a Gap is written as a call to (`wrtier::paragraphs::GAP`), for a Work whose Paragraphs end
+/// at every line ending: one line of space, labelled `<gap>` so a Style can show it its own way
+/// (`#show <gap>: …`), since a Look's Styles can't define functions the text sees.
+pub const GAP_DEFAULT: &str = "#let wrtier-gap() = [#v(1em)<gap>]\n";
+
 /// Builds the header. `look`: the Look to render (by name), or the Work's first.
 pub fn header(doc: &Doc, uses: Uses, look: Option<&str>) -> Header {
     let preamble = Preamble::of(doc);
@@ -517,6 +522,9 @@ pub fn header(doc: &Doc, uses: Uses, look: Option<&str>) -> Header {
     }
     if !preamble.language.is_empty() {
         h.text.push_str(&format!("#set text({})\n", text_language(&preamble.language)));
+    }
+    if preamble.paragraphs.at_every_line() {
+        h.text.push_str(GAP_DEFAULT);
     }
     let add = |h: &mut Header, used: &Used| {
         let start = h.text.len();

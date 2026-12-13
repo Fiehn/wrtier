@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asParagraphs, continues, endsParagraph, paragraphBreak, paragraphsOf } from "./paragraphs";
+import { asParagraphs, continues, endsParagraph, gapsOf, isProse, paragraphBreak, paragraphsOf } from "./paragraphs";
 
 /** The Paragraphs of `source` as their text. */
 const paragraphs = (source: string, atLine = false) => paragraphsOf(source, atLine).map((p) => source.slice(p.start, p.end));
@@ -23,6 +23,30 @@ describe("where a Work's Paragraphs end", () => {
   it("is written as a line ending, or a blank line", () => {
     expect(paragraphBreak(true)).toBe("\n");
     expect(paragraphBreak(false)).toBe("\n\n");
+  });
+});
+
+describe("Gaps, at every line ending", () => {
+  it("are blank lines between two Paragraphs of prose, however many", () => {
+    expect(gapsOf("One.\n\nTwo.")).toEqual([{ at: 4, end: 6 }]);
+    expect(gapsOf("One.\n\n\n  Two.\nThree.")).toEqual([{ at: 4, end: 9 }]);
+    const source = "One.\nTwo.\n\nThree.";
+    expect(paragraphsOf(source, true)).toEqual([{ start: 0, end: 4 }, { start: 5, end: 9 }, { start: 11, end: 17, gapBefore: true }]);
+  });
+  it("aren't blank lines anywhere else (as paragraphs.rs reads them)", () => {
+    for (const text of [
+      "= Rain\n\nIt fell.",
+      "It fell.\n\n= Snow",
+      "It fell.\n\n#scene-break()\n\nIt rose.",
+      "\n\nIt fell.\n\n",
+      "#epigraph[\nOne.\n\nTwo.\n]",
+      "One.#footnote[A.\n\nB.] Two.",
+      "- a list\n\nThen prose.",
+      "Verse,\\\n\nProse.",
+      "// a comment\n\nProse.",
+    ]) expect(gapsOf(text), text).toEqual([]);
+    expect(isProse("*Bold*, she said.")).toBe(true);
+    expect(isProse("[sic] it was.")).toBe(true);
   });
 });
 

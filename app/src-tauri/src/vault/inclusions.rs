@@ -22,6 +22,7 @@ use wrtier::text_file::{inclusion_block, parse_version, version_text};
 use crate::library::Kind;
 use crate::preamble::{self, Preamble, Shelf, Version};
 use crate::typeset::Place;
+use wrtier::paragraphs::Written;
 use crate::work::{CommentHighlight, Op, OpenWork};
 use super::{err, file_stamp, Vault};
 use super::annotations::{annotations_of, on_note, printed, Ann, NoteShown};
@@ -381,30 +382,30 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
         let key = wrtier::images::included_key(&target.work);
         let folder = format!("{}{key}/", wrtier::images::INCLUDED);
         // And where its Paragraphs end, by its own setting (ADR 0024): the line endings written
-        // twice.
-        let (image_names, twice): (HashSet<usize>, HashSet<usize>) = {
+        // as more than one (twice, or as a Gap).
+        let (image_names, rewritten): (HashSet<usize>, HashMap<usize, Written>) = {
             let text: String = chars[from..to].iter().collect();
             let starts: HashSet<usize> = wrtier::images::named_in(&text).into_iter()
                 .filter(|r| !text[r.clone()].contains('/') && !r.is_empty())
                 .map(|r| r.start)
                 .collect();
-            let doubled: HashSet<usize> = if wrtier::paragraphs::at_every_line(&doc) {
-                wrtier::paragraphs::doubled(&text).into_iter().collect()
+            let written: HashMap<usize, Written> = if wrtier::paragraphs::at_every_line(&doc) {
+                wrtier::paragraphs::written(&text).into_iter().collect()
             } else {
-                HashSet::new()
+                HashMap::new()
             };
             let mut byte = 0;
-            let (mut found, mut twice) = (HashSet::new(), HashSet::new());
+            let (mut found, mut rewritten) = (HashSet::new(), HashMap::new());
             for (k, c) in text.chars().enumerate() {
                 if starts.contains(&byte) {
                     found.insert(from + k);
                 }
-                if doubled.contains(&byte) {
-                    twice.insert(from + k);
+                if let Some(&how) = written.get(&byte) {
+                    rewritten.insert(from + k, how);
                 }
                 byte += c.len_utf8();
             }
-            (found, twice)
+            (found, rewritten)
         };
         let mut plain_len = 0; // in characters
         let mut runs: Vec<(usize, usize, usize)> = Vec::new();
@@ -449,9 +450,10 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
                     typst_u16 += c.len_utf16();
                     plain.push(c);
                     typst.push(c);
-                    if twice.contains(&i) {
-                        typst_u16 += 1;
-                        typst.push('\n');
+                    if let Some(how) = rewritten.get(&i) {
+                        let rest = &how.typst()[1..]; // after the line ending itself
+                        typst_u16 += rest.encode_utf16().count();
+                        typst.push_str(rest);
                     }
                     // Annotations ending here: their footnotes, right after it.
                     if let Some(here) = ends.remove(&i) {
@@ -655,14 +657,14 @@ pub fn chapter_range(chars: &[char], start: usize) -> Option<(usize, usize)> {
 
 /// The Work's text as Typst: every Inclusion written out, and with `at_every_line` (its
 /// Paragraphs end at every line ending, ADR 0024) each line ending that ends a Paragraph
-/// written twice. Returns where each of those is (see `Place`), so places in the pages can be
-/// traced back to the editor's text. `text` may hold the open burst; its Inclusions are matched
+/// written twice, and each Gap as one. Returns where each of those is (see `Place`), so places
+/// in the pages can be traced back to the editor's text. `text` may hold the open burst; its Inclusions are matched
 /// to `shown` in order. An Inclusion's text was made Typst by its own Work's setting.
 pub fn typst_body(text: &str, shown: &[Shown], at_every_line: bool) -> (String, Vec<Place>) {
     let mut out = String::with_capacity(text.len());
     let mut places = Vec::new();
     let mut next = shown.iter();
-    let mut twice = if at_every_line { wrtier::paragraphs::doubled(text) } else { Vec::new() }.into_iter().peekable();
+    let mut rewritten = if at_every_line { wrtier::paragraphs::written(text) } else { Vec::new() }.into_iter().peekable();
     let mut at = 0;
     for (byte, c) in text.char_indices() {
         if c == INCLUSION {
@@ -673,10 +675,12 @@ pub fn typst_body(text: &str, shown: &[Shown], at_every_line: bool) -> (String, 
             places.push(Place { at, len: block.encode_utf16().count(), inclusion: true });
             out.push_str(&block);
         } else {
-            out.push(c);
-            if twice.next_if_eq(&byte).is_some() {
-                out.push('\n');
-                places.push(Place { at, len: 2, inclusion: false });
+            match rewritten.next_if(|(b, _)| *b == byte) {
+                Some((_, how)) => {
+                    out.push_str(how.typst());
+                    places.push(Place { at, len: how.typst().encode_utf16().count(), inclusion: false });
+                }
+                None => out.push(c),
             }
         }
         at += c.len_utf16();

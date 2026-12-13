@@ -26,7 +26,7 @@
 
 import { mappedProse, sentenceSpans, wordSpans, type Mapped } from "./counts";
 import type { Reader } from "./inclusions";
-import { paragraphsOf } from "./paragraphs";
+import { gapsOf, paragraphsOf } from "./paragraphs";
 
 /** Harper's word types that make a use of a word a common one: "the", "she", "of", "and", "was", "to". */
 export const COMMON_TAGS = new Set(["DET", "PRON", "ADP", "CCONJ", "SCONJ", "AUX", "PART"]);
@@ -103,10 +103,11 @@ function closing(text: string, at: number, open: string, close: string): number 
   return text.length;
 }
 
-/** Where no Echo or Repeated phrase runs across, in the reader text: headings, Story elements, Footnotes and Inclusions' edges. */
+/** Where no Echo or Repeated phrase runs across, in the reader text: headings, Story elements, Gaps, Footnotes and Inclusions' edges. */
 export function edgesOf(reader: Reader): number[] {
   const text = reader.text;
   const cuts: number[] = [];
+  if (reader.atLine) for (const g of gapsOf(text)) cuts.push(g.at, g.end);
   for (const m of text.matchAll(/^[ \t]*=+[ \t][^\n]*/gm)) cuts.push(m.index, m.index + m[0].length);
   for (const m of text.matchAll(/#([A-Za-z][\w-]*)/g)) {
     if (TRANSPARENT.has(m[1])) continue;

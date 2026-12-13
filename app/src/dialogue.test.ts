@@ -190,6 +190,14 @@ describe("two speakers in one paragraph", () => {
     // Each line is a Paragraph then: one speaker on each is fine.
     expect(checkDialogue('"Hi," she said.\n"Hello," he said.', defaultOptions(), true)).toEqual([]);
   });
+  it("never carries an open quote across a Gap", () => {
+    // The next Paragraph opens with a quote, so it goes on there...
+    expect(checkDialogue('"It was late.\n"And cold."', defaultOptions(), true)).toEqual([]);
+    // ...but not after a Gap: it never closes.
+    const [f] = checkDialogue('"It was late.\n\n"And cold."', defaultOptions(), true);
+    expect(f.rule).toBe("unclosed-quote");
+    expect(f.why).toContain("never closes");
+  });
   it("isn't the same speaker twice, or two kinds that may be one person", () => {
     expect(rules('"Hi," she said. "Again," she said.')).toEqual([]);
     expect(rules('I saw Anna there.\n\n"Hi," Anna said. "Again," she said.')).toEqual([]);

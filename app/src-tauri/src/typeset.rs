@@ -552,8 +552,8 @@ impl Typesetter {
         }));
         let (from, completions) = found.ok()??;
         let typst = preview.world.library.global.scope();
-        // The Looks' wrappers are the app's own, not something to write.
-        let completions = completions.into_iter().filter(|c| !c.label.starts_with("wrtier-look-"));
+        // The Looks' wrappers and the Gap's function are the app's own, not something to write.
+        let completions = completions.into_iter().filter(|c| !c.label.starts_with("wrtier-"));
         let elements = &preview.header.elements;
         // A bracket already after the cursor: picking a function shouldn't type another.
         let bracketed = source.text()[cursor..].starts_with(['(', '[']);
@@ -1040,12 +1040,99 @@ mod tests {
 
     /// Compiles `text` as a Work whose Paragraphs end at every line ending (ADR 0024).
     fn compile_at_every_line(t: &mut Typesetter, text: &str) -> Compiled {
-        let places: Vec<Place> = wrtier::paragraphs::doubled(text).into_iter()
-            .map(|byte| Place { at: text[..byte].encode_utf16().count(), len: 2, inclusion: false })
+        compile_at_every_line_with(t, text, "")
+    }
+
+    /// The same, with `style` in the header after the Gap's default (as a Look's Style would be).
+    fn compile_at_every_line_with(t: &mut Typesetter, text: &str, style: &str) -> Compiled {
+        let places: Vec<Place> = wrtier::paragraphs::written(text).into_iter()
+            .map(|(byte, how)| Place { at: text[..byte].encode_utf16().count(), len: how.typst().encode_utf16().count(), inclusion: false })
             .collect();
         let body = wrtier::paragraphs::to_typst(text);
         let blocks = Block::all(&body, &places);
-        t.compile_body("Rain", Path::new("no-fonts-here"), &Header::default(), body, blocks)
+        let header = Header { text: format!("{}{style}", crate::preamble::GAP_DEFAULT), ..Header::default() };
+        t.compile_body("Rain", Path::new("no-fonts-here"), &header, body, blocks)
+    }
+
+    /// Where each line of text on the first page starts (left, in points), top to bottom.
+    fn line_starts(t: &Typesetter) -> Vec<f64> {
+        fn walk(frame: &Frame, at: Point, out: &mut Vec<(f64, f64)>) {
+            for (point, item) in frame.items() {
+                let here = at + *point;
+                match item {
+                    FrameItem::Group(g) => walk(&g.frame, here, out),
+                    FrameItem::Text(_) => out.push((here.y.to_pt(), here.x.to_pt())),
+                    _ => {}
+                }
+            }
+        }
+        let document = t.previews["Rain"].last_good.as_ref().unwrap();
+        let mut found = Vec::new();
+        walk(&document.pages()[0].frame, Point::zero(), &mut found);
+        let mut lines: Vec<(f64, f64)> = Vec::new();
+        for (y, x) in found {
+            match lines.last_mut() {
+                Some((ly, lx)) if (y - *ly).abs() <= 0.5 => *lx = lx.min(x),
+                _ => lines.push((y, x)),
+            }
+        }
+        lines.into_iter().map(|(_, x)| x).collect()
+    }
+
+    #[test]
+    fn after_a_gap_book_text_drops_the_indent_and_the_default_keeps_it() {
+        let mut t = Typesetter::new(false);
+        let text = "One.\nTwo.\n\nThree.";
+        compile_at_every_line_with(&mut t, text, "#set par(first-line-indent: 2em)\n");
+        let starts = line_starts(&t);
+        assert!(starts[1] > starts[0] && (starts[2] - starts[1]).abs() < 0.5, "indented after a Gap: {starts:?}");
+        let c = compile_at_every_line_with(&mut t, text, include_str!("../defaults/styles/Book text.typ"));
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        let (starts, tops) = (line_starts(&t), line_tops(&t));
+        assert!(starts[1] > starts[0] && (starts[2] - starts[0]).abs() < 0.5, "not indented after a Gap: {starts:?}");
+        assert!(tops[2] - tops[1] > (tops[1] - tops[0]) * 1.5, "with a line of space: {tops:?}");
+    }
+
+    /// The tops of the lines of text on the first page, in points.
+    fn line_tops(t: &Typesetter) -> Vec<f64> {
+        fn walk(frame: &Frame, at: Point, out: &mut Vec<(f64, f64)>) {
+            for (point, item) in frame.items() {
+                let here = at + *point;
+                match item {
+                    FrameItem::Group(g) => walk(&g.frame, here, out),
+                    FrameItem::Text(_) => out.push((here.y.to_pt(), here.x.to_pt())),
+                    _ => {}
+                }
+            }
+        }
+        let document = t.previews["Rain"].last_good.as_ref().unwrap();
+        let mut found = Vec::new();
+        walk(&document.pages()[0].frame, Point::zero(), &mut found);
+        let mut tops: Vec<f64> = Vec::new();
+        for (y, _) in found {
+            if tops.last().is_none_or(|l| (y - l).abs() > 0.5) {
+                tops.push(y);
+            }
+        }
+        tops
+    }
+
+    #[test]
+    fn a_gap_prints_as_space_unless_a_style_shows_it_otherwise() {
+        let mut t = Typesetter::new(false);
+        let c = compile_at_every_line(&mut t, "One.\nTwo.\n\nThree.");
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        let tops = line_tops(&t);
+        assert_eq!(tops.len(), 3);
+        let (step, gap) = (tops[1] - tops[0], tops[2] - tops[1]);
+        assert!(gap > step + 5.0, "a Gap leaves space: {tops:?}");
+        // A Style can show it as nothing at all.
+        compile_at_every_line_with(&mut t, "One.\nTwo.\n\nThree.", "#show <gap>: none\n");
+        let tops = line_tops(&t);
+        assert!((tops[2] - tops[1] - (tops[1] - tops[0])).abs() < 0.5, "no space: {tops:?}");
+        // A blank line after a heading is no Gap.
+        let c = compile_at_every_line(&mut t, "= Rain\n\nIt fell.");
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
     }
 
     #[test]

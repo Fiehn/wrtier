@@ -324,10 +324,10 @@ export class DialogueChecker {
     // Paragraphs, and each Footnote's text as a paragraph of its own (prose.ts).
     const ranges = passagesOf(source, atLine);
     const texts = ranges.map((r) => source.slice(r.start, r.end));
-    /** The paragraph after passage `i`: the next one that isn't a Footnote; a Footnote has none. */
+    /** The paragraph after passage `i`: the next one that isn't a Footnote; a Footnote has none, and nor does one before a Gap. */
     const after = (i: number) => {
       if (ranges[i].note) return -1;
-      for (let j = i + 1; j < ranges.length; j++) if (!ranges[j].note) return j;
+      for (let j = i + 1; j < ranges.length; j++) if (!ranges[j].note) return ranges[j].gapBefore ? -1 : j;
       return -1;
     };
     this.readCount = 0;

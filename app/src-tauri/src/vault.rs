@@ -1663,7 +1663,8 @@ mod tests {
         assert!(vault.default_offers(9000).unwrap().is_empty());
 
         // Given a later version by a newer app on another Device: this one has nothing newer.
-        vault.record_defaults(&[("Book text.typ", 3)], 10_000).unwrap();
+        let later = library::DEFAULTS.iter().find(|(p, _, _)| *p == "Book text.typ").unwrap().1 + 1;
+        vault.record_defaults(&[("Book text.typ", later)], 10_000).unwrap();
         std::fs::write(styles.join("Book text.typ"), "// Style: Book text\n// From the future.\n").unwrap();
         assert!(vault.default_offers(11_000).unwrap().is_empty());
         assert!(vault.use_newer_default("styles/Mine.typ", 12_000).is_err(), "not a default");

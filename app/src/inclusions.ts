@@ -6,7 +6,7 @@
 import { Facet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { countsOf } from "./counts";
-import { atEveryLine } from "./paragraphgap";
+import { atEveryLine } from "./paragraphview";
 import { asParagraphs, continues, type Paragraphs } from "./paragraphs";
 import type { CommentHighlight } from "./sync";
 import { isCommand } from "./keys";

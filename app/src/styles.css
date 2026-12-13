@@ -1611,10 +1611,15 @@ body.custom-frame #side-panel {
   color: var(--warn-text);
 }
 
-/* A Work whose Paragraphs end at every line ending (paragraphgap.ts): a small gap after each,
-   so a wrapped Paragraph reads apart from the next. Never on the pages. */
+/* A Work whose Paragraphs end at every line ending (paragraphview.ts): a little space after
+   each, so a wrapped Paragraph reads apart from the next. Never on the pages. */
 .cm-line.cm-paragraph-end {
   padding-bottom: 0.45em;
+}
+
+/* There, a blank line that is a Gap: a faint bar in the margin, so which blank lines count shows. */
+.cm-line.cm-gap {
+  box-shadow: inset 3px 0 0 var(--line);
 }
 
 /* The lines of a block Story element (an epigraph, a letter): set apart from the prose. */

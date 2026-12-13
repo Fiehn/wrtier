@@ -145,8 +145,11 @@ export function readPara(source: string, start: number, end: number, reading: Re
   return { text, from, to, start, end, seams };
 }
 
-/** A stretch of a Work's text read as a paragraph: a paragraph, or the text of a Footnote (`note`). */
-export type Passage = { start: number; end: number; note: boolean };
+/**
+ * A stretch of a Work's text read as a paragraph: a paragraph, or the text of a Footnote
+ * (`note`). `gapBefore`: a Gap comes right before it (paragraphs.ts).
+ */
+export type Passage = { start: number; end: number; note: boolean; gapBefore?: boolean };
 
 /** The Footnotes' texts in a stretch of source (nested ones too), as passages, in order. */
 export function notesOf(source: string, start: number, end: number): Passage[] {

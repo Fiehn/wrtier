@@ -17,7 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Extension } from "@codemirror/state";
 import { markSources, type Mark, type MarkLevel } from "./marks";
 import type { ModContext, ModSettings } from "./mods";
-import { atEveryLine } from "./paragraphgap";
+import { atEveryLine } from "./paragraphview";
 import { editsFor, namesOf, OwnWords, plain, suggestionsFor, wordsOf, wordToKeep } from "./spelling";
 
 export const SPELLCHECK = "spellcheck";

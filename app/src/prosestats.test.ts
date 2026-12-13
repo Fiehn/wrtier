@@ -124,6 +124,12 @@ describe("Echoes", () => {
     expect(statsIn("He looked. #emph[She looked.]").echoes).toHaveLength(1);
   });
 
+  it("runs across Paragraphs at every line ending, but never across a Gap", () => {
+    const atLine = (text: string) => statsIn(text, {}, { ...own(text), atLine: true }).echoes;
+    expect(atLine("He looked.\nShe looked.")).toHaveLength(1);
+    expect(atLine("He looked.\n\nShe looked.")).toHaveLength(0);
+  });
+
   it("leaves out common words and Hidden words", () => {
     expect(statsIn("She ran. She sat.").echoes).toHaveLength(0);
     expect(statsIn("He looked. She looked.", { hidden: new Set(["look"]) }).echoes).toHaveLength(0);

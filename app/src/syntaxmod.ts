@@ -24,7 +24,7 @@ import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewU
 import { isEnglish } from "./dialoguemod";
 import { toSend } from "./grammar";
 import type { ModContext, ModSettings } from "./mods";
-import { atEveryLine } from "./paragraphgap";
+import { atEveryLine } from "./paragraphview";
 import { notesOf, paragraphsOf, readPara } from "./prose";
 
 export const SYNTAX = "syntax";

@@ -12,7 +12,7 @@ import { callAt, ElementChip, elementsFacet } from "./elements";
 import { withKey } from "./keys";
 import { footnoteSpans, footnoteText, includedNoteCount, numberFootnotes } from "./footnotes";
 import { inclusionsOf } from "./inclusions";
-import { atEveryLine } from "./paragraphgap";
+import { atEveryLine } from "./paragraphview";
 
 /** Where the paragraph around `from`..`to` starts and ends (blank lines separate paragraphs). */
 export function paragraphAround(doc: Text, from: number, to: number): [number, number] {
@@ -44,7 +44,7 @@ function mapSpan(span: Span, map: (pos: number) => number): Span {
 
 /**
  * The markup in the whole text, kept up to date by parsing again only the paragraphs an edit
- * touched; all of it again when where the Work's Paragraphs end changes (paragraphgap.ts).
+ * touched; all of it again when where the Work's Paragraphs end changes (paragraphview.ts).
  */
 const spansField = StateField.define<Span[]>({
   create: (state) => parseMarkup(state.doc.toString(), 0, atEveryLine(state)),

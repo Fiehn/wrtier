@@ -14,7 +14,7 @@ import { isEnglish } from "./dialoguemod";
 import { marksFrom, toSend, type Found } from "./grammar";
 import { markSources } from "./marks";
 import type { ModContext, ModSettings } from "./mods";
-import { atEveryLine } from "./paragraphgap";
+import { atEveryLine } from "./paragraphview";
 import { passagesOf, readPara } from "./prose";
 
 export const GRAMMAR = "grammar";

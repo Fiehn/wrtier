@@ -8,7 +8,7 @@
 import type { Extension } from "@codemirror/state";
 import { DialogueChecker, RULES, SPEECH_VERBS, type Finding, type Options, type RuleId } from "./dialogue";
 import { markSources, type Mark } from "./marks";
-import { atEveryLine } from "./paragraphgap";
+import { atEveryLine } from "./paragraphview";
 import type { ModContext, ModSettings } from "./mods";
 
 export const DIALOGUE = "dialogue";

@@ -1090,18 +1090,18 @@ pub fn write_text_file(db: &Path, text_file: &Path, doc: &Doc, header: &str, now
 pub type Expansions = HashMap<CharId, String>;
 
 /// The Work's text as its Text file holds it: every Inclusion written out (ADR 0015), and at
-/// every line ending, each line ending that ends a Paragraph written twice (ADR 0024). An
-/// Inclusion's block comes as its own Work wrote it.
+/// every line ending, each line ending that ends a Paragraph written as Typst needs it, and each
+/// Gap as one (ADR 0024). An Inclusion's block comes as its own Work wrote it.
 pub fn expanded_text(doc: &Doc, inclusions: &Expansions) -> String {
     let text = doc.committed_text();
     let found = doc.inclusions();
-    let doubled = if crate::paragraphs::at_every_line(doc) { crate::paragraphs::doubled(&text) } else { Vec::new() };
-    if found.is_empty() && doubled.is_empty() {
+    let written = if crate::paragraphs::at_every_line(doc) { crate::paragraphs::written(&text) } else { Vec::new() };
+    if found.is_empty() && written.is_empty() {
         return text;
     }
-    let mut out = String::with_capacity(text.len() + doubled.len());
+    let mut out = String::with_capacity(text.len() + written.len());
     let mut next = found.iter().peekable();
-    let mut twice = doubled.into_iter().peekable();
+    let mut rewritten = written.into_iter().peekable();
     for (i, (byte, c)) in text.char_indices().enumerate() {
         match next.peek() {
             Some(&&(id, at)) if at == i => {
@@ -1111,12 +1111,10 @@ pub fn expanded_text(doc: &Doc, inclusions: &Expansions) -> String {
                     None => out.push_str(&crate::text_file::inclusion_block(id, "an Inclusion", "")),
                 }
             }
-            _ => {
-                out.push(c);
-                if twice.next_if_eq(&byte).is_some() {
-                    out.push('\n');
-                }
-            }
+            _ => match rewritten.next_if(|(at, _)| *at == byte) {
+                Some((_, how)) => out.push_str(how.typst()),
+                None => out.push(c),
+            },
         }
     }
     out

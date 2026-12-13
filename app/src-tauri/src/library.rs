@@ -33,7 +33,7 @@ pub const SHOWN_AS: &[&str] = &["chip", "block"];
 pub const DEFAULTS: &[(&str, u32, &str)] = &[
     ("Paperback page.typ", 2, include_str!("../defaults/styles/Paperback page.typ")),
     ("A4 page.typ", 2, include_str!("../defaults/styles/A4 page.typ")),
-    ("Book text.typ", 3, include_str!("../defaults/styles/Book text.typ")),
+    ("Book text.typ", 4, include_str!("../defaults/styles/Book text.typ")),
     ("Chapter openings.typ", 2, include_str!("../defaults/styles/Chapter openings.typ")),
     ("Page numbers.typ", 2, include_str!("../defaults/styles/Page numbers.typ")),
     ("Manuscript.typ", 3, include_str!("../defaults/styles/Manuscript.typ")),
@@ -704,7 +704,7 @@ mod tests {
     const PINNED: &[(&str, u32, u64)] = &[
         ("Paperback page.typ", 2, 0x4020b0b18b3971e9),
         ("A4 page.typ", 2, 0x61193b0b45b1f5a2),
-        ("Book text.typ", 3, 0x048f6670b9f5575e),
+        ("Book text.typ", 4, 0x404dd0443159d470),
         ("Chapter openings.typ", 2, 0x8d578bd6c0b9eade),
         ("Page numbers.typ", 2, 0x8229b16f4a5a8464),
         ("Manuscript.typ", 3, 0x838c79974e9e08a5),

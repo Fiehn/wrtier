@@ -8,7 +8,7 @@ import { EditorView, dropCursor, highlightActiveLine, highlightActiveLineGutter,
 import { history, historyKeymap, standardKeymap } from "@codemirror/commands";
 import { LibraryFile, fromDisk, libraryId } from "./libraryfile";
 import { storyElements, type ElementInfo } from "./elements";
-import { atEveryLine, paragraphs } from "./paragraphgap";
+import { atEveryLine, paragraphs } from "./paragraphview";
 import { WorkSync, type WorkState } from "./sync";
 import { formattedView } from "./formatted";
 import { typstColouring } from "./colouring";
@@ -108,7 +108,7 @@ export const viewExtension = (formatted: boolean) => (formatted ? [formattedView
 const linesCompartment = new Compartment();
 /** The Story elements the Work has (from its Preamble and the Style library). */
 const elementsCompartment = new Compartment();
-/** Where the Work's Paragraphs end (from its Preamble, paragraphgap.ts). */
+/** Where the Work's Paragraphs end (from its Preamble, paragraphview.ts). */
 const paragraphsCompartment = new Compartment();
 /** Which Comment highlights are painted (a setting, and "Show resolved"). */
 const commentsCompartment = new Compartment();

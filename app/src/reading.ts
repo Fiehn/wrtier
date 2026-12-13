@@ -13,7 +13,7 @@ import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import { standardKeymap } from "@codemirror/commands";
 import { storyElements, type ElementInfo } from "./elements";
-import { paragraphs } from "./paragraphgap";
+import { paragraphs } from "./paragraphview";
 import type { Paragraphs } from "./paragraphs";
 import { commentClasses, commentHighlights, rangesOf, setHighlights, type CommentOptions } from "./comments";
 import { inclusions, inclusionsOf, readOnlyInclusions, setInclusions, workBeingDragged, type InclusionView } from "./inclusions";
