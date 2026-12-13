@@ -3,14 +3,18 @@
 // counts out.
 
 import { describe, expect, it } from "vitest";
-import { readProse, type Counts, type Prose } from "./prose";
+import { BREAK, readProse, type Counts, type Prose } from "./prose";
 import type { Paragraphs } from "./paragraphs";
+
+/** A read text as the table writes it: `⌧` where nothing is read. */
+const shown = (text: string) => text.split(BREAK).join("⌧");
 
 /**
  * A Prose as the table writes it. Each passage: its kind, `gap` if a Gap comes before it, its
  * source text, and `→ n` for the passage that is its `next`. The Words, in reading order: `^` where
  * a capital is expected, and `[a]`, `[b]`… where a stretch starts or goes on (Words with the same
- * letter are in one stretch). The sentences, in reading order, as their source text.
+ * letter are in one stretch). The sentences, in reading order, as their source text. Each
+ * passage's text as it reads, all of it and running (headings and Story elements skipped).
  */
 function written(text: string, paragraphs: Paragraphs) {
   const prose: Prose = readProse(text, paragraphs);
@@ -34,10 +38,12 @@ function written(text: string, paragraphs: Paragraphs) {
     words: words.join(" "),
     sentences: prose.sentences().map((s) => text.slice(s.from, s.to)),
     counts: prose.counts(),
+    read: passages.map((p) => shown(p.read("all").text)),
+    running: passages.map((p) => shown(p.read("running").text)),
   };
 }
 
-type Expected = { passages: string[]; words: string; sentences: string[]; counts?: Counts };
+type Expected = { passages: string[]; words: string; sentences: string[]; counts?: Counts; read?: string[]; running?: string[] };
 /** A row: the text, and what it reads as with Paragraphs ending at a blank line and at every line ending (`both`: the same). */
 type Row = { text: string; blank?: Expected; line?: Expected; both?: Expected };
 
@@ -76,6 +82,9 @@ const TABLE: Record<string, Row> = {
       sentences: ["It fell.", "More."],
       // "Chapter Won" (11), "It fell." (8), "More." (5), "Two" (3)
       counts: { words: 6, sentences: 2, characters: 27, charactersNoSpaces: 25, footnoteWords: 0 },
+      // Running, a heading is skipped whole; its Words are still Words.
+      read: ["Chapter Won", "It fell.", "More.", "Two"],
+      running: ["⌧", "It fell.", "More.", "⌧"],
     },
     line: {
       passages: ['heading "= Chapter Won" → 1', 'paragraph "It fell."', 'paragraph gap "More." → 3', 'heading "= Two"'],
@@ -106,6 +115,9 @@ const TABLE: Record<string, Row> = {
       sentences: ["Before #scene-break() after.", "Teh rain fell.", "abc#letter[def]ghi"],
       // "Before  after." (14), "Teh rain fell." (14), "abcdefghi" (9): the arguments aren't read.
       counts: { words: 8, sentences: 3, characters: 37, charactersNoSpaces: 33, footnoteWords: 0 },
+      // Running, a Story element is skipped whole, its text too; its Words are still Words.
+      read: ["Before ⌧ after.", "⌧Teh rain fell.⌧", "abc⌧def⌧ghi"],
+      running: ["Before ⌧ after.", "⌧", "abc⌧ghi"],
     },
   },
   "A Footnote's text is a passage of its own, after its Paragraph's, nested ones too": {
@@ -129,6 +141,8 @@ const TABLE: Record<string, Row> = {
       passages: ['paragraph "\\"Wait,\\"#footnote[A Danish idiom.] she said. A wrod#footnote[note]s here."', 'note "A Danish idiom."', 'note "note"'],
       words: "[a] ^Wait [b] she said ^A wrod [c] s here [d] ^A Danish idiom [e] ^note",
       sentences: ['"Wait,"#footnote[A Danish idiom.] she said.', "A wrod#footnote[note]s here.", "A Danish idiom.", "note"],
+      read: ['"Wait," she said. A wrods here.', "A Danish idiom.", "note"],
+      running: ['"Wait," she said. A wrods here.', "A Danish idiom.", "note"],
     },
   },
   "A `[` in a comment or raw text doesn't hide a Gap": {
@@ -219,8 +233,9 @@ describe("a Work's text as it reads", () => {
       const blank = row.blank ?? row.both;
       const line = row.line ?? row.both;
       const as = (paragraphs: Paragraphs, expected: Expected) => {
-        const { counts, ...rest } = written(row.text, paragraphs);
-        expect(expected.counts ? { ...rest, counts } : rest, paragraphs).toEqual(expected);
+        const { counts, read, running, ...rest } = written(row.text, paragraphs);
+        const got = { ...rest, ...(expected.counts && { counts }), ...(expected.read && { read }), ...(expected.running && { running }) };
+        expect(got, paragraphs).toEqual(expected);
       };
       if (blank) as("blank", blank);
       if (line) as("line", line);
@@ -241,6 +256,7 @@ describe("malformed Typst", () => {
           const prose = readProse(text, paragraphs);
           for (const p of prose.passages()) {
             p.read().text;
+            p.read("running").text;
             p.words();
             p.sentences();
           }

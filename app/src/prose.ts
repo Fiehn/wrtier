@@ -20,7 +20,7 @@
 // yet moved onto `Prose`.
 
 import { parseMarkup } from "./markup";
-import { continues, endsParagraph, isProse, paragraphsOf, type Paragraphs } from "./paragraphs";
+import { continues, endsParagraph, isProse, paragraphBreak, paragraphsOf, type Paragraphs } from "./paragraphs";
 
 export { paragraphsOf };
 export type { Paragraphs };
@@ -285,7 +285,7 @@ class MappedText implements ReadText {
   }
 }
 
-/** A paragraph read by the older reader (`readPara`), as `ReadText`: for the Mods not yet moved onto `Prose`. */
+/** A paragraph read by the older reader (`readPara`), as `ReadText`: for the Grammar checker until it moves onto `Prose`. */
 export const readTextOf = (p: Para): ReadText => new MappedText(p.text, p.from, p.to, p.start);
 
 // ---- The core: a Work's passages and Words ----
@@ -306,8 +306,12 @@ export interface Passage {
   words(): readonly Word[];
   /** Its sentences, in order; a heading has none. */
   sentences(): readonly Sentence[];
-  /** Its text as it reads, its source positions relative to `from`. */
-  read(): ReadText;
+  /**
+   * Its text as it reads, its source positions relative to `from`. `"running"`: headings and Story
+   * elements, their text too, are skipped whole (one `BREAK` each), as the Dialogue checker, the
+   * Grammar checker and Syntax highlighting read; its Words are the same either way.
+   */
+  read(as?: "all" | "running"): ReadText;
 }
 
 /** A Word (GLOSSARY.md): a run of letters and digits with any apostrophes inside it, in the text as it reads. */
@@ -369,11 +373,15 @@ export interface Prose {
   wordAt(pos: number): Word | null;
   /** The Words, sentences and characters starting in `from`..`to`. */
   counts(from?: number, to?: number): Counts;
+  /** What a Suggestion writes to start a new Paragraph, as the Paragraph setting has it: a blank line or a line ending. */
+  readonly paragraphBreak: string;
 }
 
 /** A passage as it reads, relative to its start: kept by its source text. */
 type PassageRead = {
   text: MappedText;
+  /** Read running, on first request. */
+  running: MappedText | null;
   /** `sentence`: its index in `sentences`. */
   words: { at: number; end: number; from: number; to: number; text: string; capitalExpected: boolean; cut: number; sentence: number }[];
   /** Its sentences (if it isn't a heading), each with at least one Word. */
@@ -513,7 +521,7 @@ function readPassage(key: string): PassageRead {
     characters++;
     if (isSpace(p.text[i])) spaces++;
   }
-  return { text: new MappedText(p.text, p.from, p.to, 0), words, sentences, cuts: cutsAt.length, characters, spaces };
+  return { text: new MappedText(p.text, p.from, p.to, 0), running: null, words, sentences, cuts: cutsAt.length, characters, spaces };
 }
 
 class SourcePassage implements Passage {
@@ -532,8 +540,14 @@ class SourcePassage implements Passage {
   sentences(): readonly Sentence[] {
     return this.prose.sentencesOf(this);
   }
-  read(): ReadText {
-    return this.prose.readOf(this.key).text;
+  read(as: "all" | "running" = "all"): ReadText {
+    const r = this.prose.readOf(this.key);
+    if (as === "all") return r.text;
+    if (!r.running) {
+      const p = readPara(this.key, 0, this.key.length);
+      r.running = new MappedText(p.text, p.from, p.to, 0);
+    }
+    return r.running;
   }
 }
 
@@ -632,8 +646,10 @@ class ProseOfText implements Prose {
   private all: { words: Word[]; sentences: Sentence[] } | null = null;
   private readonly byPassage = new Map<Passage, { words: Word[]; sentences: Sentence[] }>();
   private total: Counts | null = null;
+  readonly paragraphBreak: string;
 
   constructor(private readonly text: string, private readonly paragraphs: Paragraphs, before: Kept | null) {
+    this.paragraphBreak = paragraphBreak(paragraphs === "line");
     const take = <T>(map: Map<string, T>, old: Map<string, T> | undefined, key: string, make: () => T): T => {
       let v = map.get(key) ?? old?.get(key);
       if (v === undefined) v = make();

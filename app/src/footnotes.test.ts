@@ -106,9 +106,9 @@ describe("reading for the Mods", () => {
   });
 
   it("keeps a Dialogue tag after a Footnote a Dialogue tag", () => {
-    expect(checkDialogue('"Wait,"#footnote[A Danish idiom.] she said.')).toEqual([]);
+    expect(checkDialogue(readProse('"Wait,"#footnote[A Danish idiom.] she said.', "blank"))).toEqual([]);
     // Without the Footnote taken out, a period before the tag is still found.
-    expect(checkDialogue('"Wait."#footnote[A Danish idiom.] she said.').map((f) => f.rule)).toEqual(["comma-before-tag"]);
+    expect(checkDialogue(readProse('"Wait."#footnote[A Danish idiom.] she said.', "blank")).map((f) => f.rule)).toEqual(["comma-before-tag"]);
   });
 
   it("checks a Footnote's text, and never runs a word across its edge", () => {

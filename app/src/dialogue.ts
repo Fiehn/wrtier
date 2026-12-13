@@ -1,19 +1,18 @@
 // The Dialogue checker's rules (the v2 plan; the rules and their examples are in
 // docs/dialogue-rules.md, which must give no Marks at all). English only.
 //
-// Pure: a Work's text in, what breaks a rule out, with the edits that would put it right. The
-// text is read as it shows: emphasis and strong are seen through, `--`, `---` and `...` read as
-// their glyphs, and comments, code, raw, math, labels, links, Story elements and Inclusions are
-// hard breaks that are never checked. Every finding keeps its place in the text as typed, so a
-// Suggestion edits the real source.
+// Pure: a Work's text as it reads in (prose.ts), what breaks a rule out, with the edits that would
+// put it right. Each passage is read running: emphasis and strong are seen through, `--`, `---`
+// and `...` read as their glyphs, and headings, comments, code, raw, math, labels, links, Story
+// elements and Inclusions are hard breaks that are never checked. Every finding keeps its place in
+// the text as typed, so a Suggestion edits the real source.
 //
 // Dialogue is text between double quotes (`"`, `“ ”`) within a paragraph; single quotes are
 // quotes inside dialogue, or apostrophes. A Dialogue tag is a Speech verb with its subject next
 // to it ("she said", "said the man"); a subject with any other verb after a closing quote is an
 // Action beat.
 
-import { paragraphBreak } from "./paragraphs";
-import { BREAK, passagesOf, readPara, readTextOf, type Para, type ReadEdit } from "./prose";
+import { BREAK, type Passage, type Prose, type ReadEdit, type ReadText } from "./prose";
 
 /** How sure a Mark is (GLOSSARY.md): a Mistake (red), a Rule break (yellow) or a Query (blue). */
 export type Level = "mistake" | "rule" | "query";
@@ -209,8 +208,8 @@ const pastLike = (w: string) => /[a-z]ed$/i.test(w) || IRREGULAR_PAST.has(w.toLo
 type Names = { has(word: string): boolean };
 
 class Checker {
-  /** `atLine`: the Work's Paragraphs end at every line ending (paragraphs.ts), which is how a new one is started. */
-  constructor(readonly opts: Options, readonly names: Names, readonly atLine = false) {}
+  /** `paragraphBreak`: what starts a new Paragraph in the Work (prose.ts). */
+  constructor(readonly opts: Options, readonly names: Names, readonly paragraphBreak: string) {}
 
   speech(w: string): boolean {
     return this.opts.speechVerbs.has(w.toLowerCase());
@@ -280,111 +279,96 @@ class Checker {
 
 const swapCase = (c: string) => (isUpper(c) ? c.toLowerCase() : c.toUpperCase());
 
-/** Every finding in a Work's text. */
-export function checkDialogue(source: string, opts: Options = defaultOptions(), atLine = false): Finding[] {
-  return new DialogueChecker(opts).check(source, atLine);
+/** Every finding in a Work's text as it reads. */
+export function checkDialogue(prose: Prose, opts: Options = defaultOptions()): Finding[] {
+  return new DialogueChecker(opts).check(prose);
 }
 
-/** A paragraph as it reads, as if it started the text (how it reads doesn't hang on where it is), and its names. */
-type Read = { para: Para; names: Set<string> };
-
-/** What checking a paragraph found, as if it started the text, and what that turned on besides its own text. */
+/** What checking a passage found, relative to its start, and what that turned on besides its own text. */
 type Checked = {
   findings: Finding[];
   /** The words asked about as names, and whether the Work had them as names then. */
   asked: Map<string, boolean>;
-  /** The next paragraph (how far on it starts, and its text), if the check looked at it; null if it didn't. */
+  /** The next Paragraph (how far on it starts, and its text), if the check looked at it; null if it didn't. */
   next: string | null;
 };
 
 /**
- * Checks a Work again and again as it's written (one per editor): it keeps how each paragraph
- * reads and what was found in it, by its text, so a look after typing reads and checks only the
- * paragraphs that changed. A paragraph is checked again too if what its findings turned on
- * changed: whether a word it asked about is one of the Work's names, or the next paragraph, which
- * a quote that doesn't close looks at.
+ * Checks a Work again and again as it's written (one per editor): it keeps each passage's names
+ * and what was found in it by the passage's `key`, so a look after typing checks only the
+ * passages that changed. A passage is checked again too if what its findings turned on changed:
+ * whether a word it asked about is one of the Work's names, or the next Paragraph, which a quote
+ * that doesn't close looks at.
  */
 export class DialogueChecker {
-  private reads = new Map<string, Read>();
+  private names = new Map<string, Set<string>>();
   private checks = new Map<string, Checked>();
-  /** Where the last look's Paragraphs ended: what was found is kept only while it stays the same. */
-  private atLine = false;
-  /** How many paragraphs the last look read, and checked, afresh (for the tests). */
+  /** What the last look's Work wrote to start a Paragraph: what was found is kept only while it stays the same. */
+  private paragraphBreak = "";
+  /** How many passages the last look found the names of, and checked, afresh (for the tests). */
   readCount = 0;
   checkCount = 0;
 
   constructor(readonly opts: Options = defaultOptions()) {}
 
-  /** Every finding in the Work's text as it is now. `atLine`: its Paragraphs end at every line ending (paragraphs.ts). */
-  check(source: string, atLine = false): Finding[] {
-    if (atLine !== this.atLine) {
+  /** Every finding in the Work's text as it reads now. */
+  check(prose: Prose): Finding[] {
+    if (prose.paragraphBreak !== this.paragraphBreak) {
       this.checks.clear();
-      this.atLine = atLine;
+      this.paragraphBreak = prose.paragraphBreak;
     }
-    // Paragraphs, and each Footnote's text as a paragraph of its own (prose.ts).
-    const ranges = passagesOf(source, atLine, true); // with Gaps: a quote never goes on past one
-    const texts = ranges.map((r) => source.slice(r.start, r.end));
-    /** The paragraph after passage `i`: the next one that isn't a Footnote; a Footnote has none, and nor does one before a Gap. */
-    const after = (i: number) => {
-      if (ranges[i].note) return -1;
-      for (let j = i + 1; j < ranges.length; j++) if (!ranges[j].note) return ranges[j].gapBefore ? -1 : j;
-      return -1;
-    };
+    // Paragraphs, headings, and each Footnote's text as a passage of its own.
+    const passages = prose.passages();
     this.readCount = 0;
     this.checkCount = 0;
 
-    // Only the paragraphs there now are kept, so what's kept never outgrows the Work.
-    const reads = new Map<string, Read>();
-    const read = (text: string): Read => {
-      let r = reads.get(text) ?? this.reads.get(text);
-      if (!r) {
-        this.readCount++;
-        const para = readPara(text, 0, text.length);
-        r = { para, names: namesIn(para) };
-      }
-      reads.set(text, r);
-      return r;
-    };
+    // Only the passages there now are kept, so what's kept never outgrows the Work.
+    const kept = new Map<string, Set<string>>();
     const names = new Set<string>();
-    for (const t of texts) for (const n of read(t).names) names.add(n);
-    this.reads = reads;
+    for (const p of passages) {
+      let mine = kept.get(p.key) ?? this.names.get(p.key);
+      if (!mine) {
+        this.readCount++;
+        mine = namesIn(p);
+      }
+      kept.set(p.key, mine);
+      for (const n of mine) names.add(n);
+    }
+    this.names = kept;
+    /** A word is a name if the Work has it with a capital where none is expected; a hyphenated one, if it has each part. */
+    const isName = (w: string) => w.replace(/’/g, "'").split("-").filter(Boolean).every((part) => names.has(part));
 
     const checks = new Map<string, Checked>();
     const out: Finding[] = [];
-    ranges.forEach((r, i) => {
-      const text = texts[i];
-      const n = after(i);
-      const nextAt = n !== -1 ? ranges[n].start - r.start : -1;
-      const nextKey = nextAt === -1 ? "" : `${nextAt}\u0001${texts[n]}`;
-      let done = checks.get(text) ?? this.checks.get(text);
+    for (const p of passages) {
+      // A Footnote's text has no next Paragraph, and nor has one before a Gap: a quote never goes on past one.
+      const next = p.next;
+      const nextKey = next ? `${next.from - p.from}\u0001${next.key}` : "";
+      let done = checks.get(p.key) ?? this.checks.get(p.key);
       const fresh = done && (done.next === null || done.next === nextKey)
-        && [...done.asked].every(([w, was]) => names.has(w) === was);
+        && [...done.asked].every(([w, was]) => isName(w) === was);
       if (!done || !fresh) {
         const asked = new Map<string, boolean>();
-        const lookup: Names = { has: (w) => { const is = names.has(w); asked.set(w, is); return is; } };
-        let next: string | null = null;
+        const lookup: Names = { has: (w) => { const is = isName(w); asked.set(w, is); return is; } };
+        let looked: string | null = null;
         const nextPara = () => {
-          next = nextKey;
-          return nextAt === -1 ? null : shiftPara(read(texts[n]).para, nextAt);
+          looked = nextKey;
+          return next ? { read: next.read("running"), at: next.from - p.from } : null;
         };
         this.checkCount++;
         const findings: Finding[] = [];
-        checkParagraph(read(text).para, nextPara, new Checker(this.opts, lookup, atLine), findings);
-        done = { findings, asked, next };
+        checkParagraph(p.read("running"), nextPara, new Checker(this.opts, lookup, prose.paragraphBreak), findings);
+        done = { findings, asked, next: looked };
       }
-      checks.set(text, done);
-      for (const f of done.findings) out.push(shiftFinding(f, r.start));
-    });
+      checks.set(p.key, done);
+      for (const f of done.findings) out.push(shiftFinding(f, p.from));
+    }
     this.checks = checks;
 
     return out
       .filter((f) => this.opts.rules.has(f.rule))
       .sort((a, b) => a.from - b.from || a.to - b.to);
   }
-}
-
-function shiftPara(p: Para, by: number): Para {
-  return { ...p, from: p.from.map((x) => x + by), to: p.to.map((x) => x + by), start: p.start + by, end: p.end + by };
 }
 
 function shiftFinding(f: Finding, by: number): Finding {
@@ -397,30 +381,43 @@ function shiftFinding(f: Finding, by: number): Finding {
   };
 }
 
-/** The words a paragraph has with a capital where no sentence starts: the Work's names are all its paragraphs' together. */
-function namesIn(p: Para): Set<string> {
+/**
+ * The Words a passage has with a capital where none is expected (prose.ts), in what it reads
+ * running (so not in a heading or a Story element's text): the Work's names are all its passages'
+ * together. The first word after dialogue is left out: a tag's capital there is what's asked about.
+ */
+function namesIn(p: Passage): Set<string> {
   const names = new Set<string>();
-  for (const w of wordsIn(p.text, 0, p.text.length)) {
-    if (!isUpper(w.text[0]) || w.text === "I") continue;
-    let j = w.at - 1;
-    while (j >= 0 && /\s/.test(p.text[j])) j--;
-    if (j < 0) continue;
-    if (/[.!?…:;"“”\u0000—–(]/.test(p.text[j])) continue;
-    names.add(w.text.replace(/['’]s$/, ""));
+  const read = p.read("running");
+  const text = read.text;
+  /** Where each character read running is, by where it starts in the source (relative to the passage). */
+  const at = new Map<number, number>();
+  for (let i = 0; i < text.length; i++) if (text[i] !== BREAK) at.set(read.source(i, i + 1).from, i);
+  for (const w of p.words()) {
+    if (w.capitalExpected || !isUpper(w.text[0]) || w.text === "I") continue;
+    const i = at.get(w.from - p.from);
+    if (i === undefined) continue;
+    let j = i - 1;
+    while (j >= 0 && /\s/.test(text[j])) j--;
+    if (text[j] === '"' || text[j] === CLOSE_DOUBLE) continue;
+    names.add(w.text.replace(/'s$/, ""));
   }
   return names;
 }
 
-/** `nextPara`: the next paragraph, read only when a quote that doesn't close needs it (null: there's none). */
-function checkParagraph(p: Para, nextPara: () => Para | null, c: Checker, out: Finding[]) {
-  const text = p.text;
+/**
+ * Checks a passage as it reads running (`read`), its findings relative to its start. `nextPara`:
+ * the next Paragraph as it reads running and how far on it starts, read only when a quote that
+ * doesn't close needs it (null: there's none).
+ */
+function checkParagraph(read: ReadText, nextPara: () => { read: ReadText; at: number } | null, c: Checker, out: Finding[]) {
+  const text = read.text;
   if (!/["“”]/.test(text)) return;
   const quotes = quotesIn(text);
 
-  const read = readTextOf(p);
   const find = (rule: RuleId, level: Level, at: number, to: number, why: string, suggestions: ReadEdit[][], verb?: Word) => {
     out.push({
-      from: p.from[at], to: p.to[to - 1], level, rule, why,
+      ...read.source(at, to), level, rule, why,
       suggestions: suggestions.map((edits) => read.suggestion(edits)),
       ...(verb ? { verb: verb.text.toLowerCase() } : {}),
     });
@@ -454,7 +451,7 @@ function checkParagraph(p: Para, nextPara: () => Para | null, c: Checker, out: F
       // ---- A quote that doesn't close: the next paragraph must open with one ----
       if (k !== quotes.length - 1) return;
       const next = nextPara();
-      const nextOpens = next !== null && /^\s*["“]/.test(next.text);
+      const nextOpens = next !== null && /^\s*["“]/.test(next.read.text);
       if (nextOpens) return;
       let last = text.length - 1;
       while (last > q.open && /\s/.test(text[last])) last--;
@@ -464,11 +461,12 @@ function checkParagraph(p: Para, nextPara: () => Para | null, c: Checker, out: F
       const why = next ? "The quote doesn't close, and the next paragraph doesn't open with one." : "The quote never closes.";
       find("unclosed-quote", "rule", last, last + 1, why, suggestions);
       if (next) {
-        const firstChar = next.text.search(/\S/);
-        if (firstChar !== -1 && next.text[firstChar] !== BREAK) {
-          const at = next.from[firstChar];
+        const t = next.read.text;
+        const firstChar = t.search(/\S/);
+        if (firstChar !== -1 && t[firstChar] !== BREAK) {
+          const at = next.at + next.read.source(firstChar, firstChar).from;
           out[out.length - 1].suggestions.push({
-            label: `Open the next paragraph with a quote: "${next.text.slice(firstChar, firstChar + 24).trim()}…`,
+            label: `Open the next paragraph with a quote: "${t.slice(firstChar, firstChar + 24).trim()}…`,
             edits: [{ from: at, to: at, insert: '"' }],
           });
         }
@@ -588,7 +586,7 @@ function checkParagraph(p: Para, nextPara: () => Para | null, c: Checker, out: F
     const w = s2.subject.words[0];
     find("speaker-change", "query", w.at, w.end,
       `A new speaker (“${s2.subject.words.map((x) => x.text).join(" ")}”) starts a new paragraph.`,
-      [[{ at: start, to: ws, insert: paragraphBreak(c.atLine), shows: "\n\n" }]]);
+      [[{ at: start, to: ws, insert: c.paragraphBreak, shows: "\n\n" }]]);
     break;
   }
 }

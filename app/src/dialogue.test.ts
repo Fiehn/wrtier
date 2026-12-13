@@ -1,7 +1,13 @@
 import rulesDoc from "../../docs/dialogue-rules.md?raw";
 import { describe, expect, it } from "vitest";
-import { checkDialogue, defaultOptions, DialogueChecker, type Edit, type Finding, type Options } from "./dialogue";
+import { checkDialogue as checkProse, defaultOptions, DialogueChecker, type Edit, type Finding, type Options } from "./dialogue";
+import { EditorState } from "@codemirror/state";
+import type { Paragraphs } from "./paragraphs";
+import { paragraphs, proseOf } from "./paragraphview";
+import { readProse } from "./prose";
 
+/** The findings in `text`, its Paragraphs ending at a blank line unless `paragraphs` says otherwise. */
+const checkDialogue = (text: string, opts?: Options, paragraphs: Paragraphs = "blank") => checkProse(readProse(text, paragraphs), opts);
 const rules = (text: string, opts?: Options) => checkDialogue(text, opts).map((f) => f.rule);
 const one = (text: string, opts?: Options): Finding => {
   const found = checkDialogue(text, opts);
@@ -75,6 +81,12 @@ describe("a capital on a tag", () => {
   it("is a Query on a capital the Work never has mid-sentence", () => {
     const f = one('"Hi," Mother said.');
     expect([f.rule, f.level]).toEqual(["capital-tag", "query"]);
+    // A heading or a Story element's text is never read for names.
+    expect(one('= Ask Mother\n\n"Hi," Mother said.').level).toBe("query");
+    expect(one('#epigraph[Ask Mother.]\n\n"Hi," Mother said.').level).toBe("query");
+  });
+  it("is fine on a name after a title, where no capital is expected", () => {
+    expect(rules('Then Mr. Kvothe left.\n\n"Hi," Kvothe said.')).toEqual([]);
   });
   it("after a question or exclamation mark is a rule of its own", () => {
     const text = '"Stop!" He shouted.';
@@ -184,17 +196,25 @@ describe("two speakers in one paragraph", () => {
   });
   it("starts the new paragraph with a line ending when Paragraphs end at every line ending", () => {
     const text = '"Hi," she said. "Hello," he said.';
-    const [f] = checkDialogue(text, defaultOptions(), true);
+    const [f] = checkDialogue(text, defaultOptions(), "line");
     expect(f.rule).toBe("speaker-change");
     expect(accept(text, f)).toBe('"Hi," she said.\n"Hello," he said.');
     // Each line is a Paragraph then: one speaker on each is fine.
-    expect(checkDialogue('"Hi," she said.\n"Hello," he said.', defaultOptions(), true)).toEqual([]);
+    expect(checkDialogue('"Hi," she said.\n"Hello," he said.', defaultOptions(), "line")).toEqual([]);
+  });
+  it("follows the editor's Paragraph setting, as the Work in it has it", () => {
+    const text = '"Hi," she said. "Hello," he said.';
+    const checker = new DialogueChecker();
+    for (const [atLine, then] of [[true, '"Hi," she said.\n"Hello," he said.'], [false, '"Hi," she said.\n\n"Hello," he said.']] as const) {
+      const [f] = checker.check(proseOf(EditorState.create({ doc: text, extensions: paragraphs(atLine) })));
+      expect(accept(text, f)).toBe(then);
+    }
   });
   it("never carries an open quote across a Gap", () => {
     // The next Paragraph opens with a quote, so it goes on there...
-    expect(checkDialogue('"It was late.\n"And cold."', defaultOptions(), true)).toEqual([]);
+    expect(checkDialogue('"It was late.\n"And cold."', defaultOptions(), "line")).toEqual([]);
     // ...but not after a Gap: it never closes.
-    const [f] = checkDialogue('"It was late.\n\n"And cold."', defaultOptions(), true);
+    const [f] = checkDialogue('"It was late.\n\n"And cold."', defaultOptions(), "line");
     expect(f.rule).toBe("unclosed-quote");
     expect(f.why).toContain("never closes");
   });
@@ -205,9 +225,21 @@ describe("two speakers in one paragraph", () => {
 });
 
 describe("reading through markup", () => {
-  it("sees through emphasis, and edits the source", () => {
+  it("sees through emphasis, and edits the source; the label shows the text as it reads", () => {
     const text = '"_Hi_." she said.';
-    expect(accept(text, one(text))).toBe('"_Hi_," she said.');
+    const f = one(text);
+    expect(accept(text, f)).toBe('"_Hi_," she said.');
+    expect(f.suggestions[0].label).toBe('"Hi," she said.');
+  });
+  it("edits a Footnote's text where it is", () => {
+    const text = 'Rain.#footnote["Hi." she said.] More.';
+    const f = one(text);
+    expect(accept(text, f)).toBe('Rain.#footnote["Hi," she said.] More.');
+    expect(f.suggestions[0].label).toBe('"Hi," she said.');
+  });
+  it("never checks headings", () => {
+    expect(rules('= "Hi." she said\n\nPlain.')).toEqual([]);
+    expect(checkDialogue('= "Hi." she said\nPlain.', defaultOptions(), "line")).toEqual([]);
   });
   it("never checks comments, code or Story elements", () => {
     expect(rules('// "Hi." she said.\n\nPlain.')).toEqual([]);
@@ -236,18 +268,18 @@ describe("checking again as the Work is written", () => {
 
   it("checks only the paragraph that changed", () => {
     const checker = new DialogueChecker();
-    checker.check(join(work));
+    checker.check(readProse(join(work), "blank"));
     expect([checker.readCount, checker.checkCount]).toEqual([6, 6]);
     const edited = [...work];
     edited[1] = '"Hello." she said.';
-    expect(checker.check(join(edited))).toEqual(checkDialogue(join(edited)));
+    expect(checker.check(readProse(join(edited), "blank"))).toEqual(checkDialogue(join(edited)));
     expect([checker.readCount, checker.checkCount]).toEqual([1, 1]);
   });
   it("and keeps the others' findings where they've moved to", () => {
     const checker = new DialogueChecker();
-    checker.check(join(work));
+    checker.check(readProse(join(work), "blank"));
     const edited = ["A longer first paragraph than before.", ...work.slice(1)];
-    const found = checker.check(join(edited));
+    const found = checker.check(readProse(join(edited), "blank"));
     expect(found).toEqual(checkDialogue(join(edited)));
     expect(found.map((f) => f.rule)).toEqual(["comma-before-tag", "unclosed-quote"]);
     expect(accept(join(edited), found[0])).toBe(join(["A longer first paragraph than before.", '"Hi," she said.', ...work.slice(2)]));
@@ -255,20 +287,20 @@ describe("checking again as the Work is written", () => {
   });
   it("checks a paragraph again when a name it asked about comes or goes elsewhere", () => {
     const checker = new DialogueChecker();
-    checker.check(join(work));
+    checker.check(readProse(join(work), "blank"));
     const edited = [...work];
     edited[2] = "I saw her there.";
-    const found = checker.check(join(edited));
+    const found = checker.check(readProse(join(edited), "blank"));
     expect(found).toEqual(checkDialogue(join(edited)));
     expect(found.map((f) => [f.rule, f.level])).toContainEqual(["capital-tag", "query"]);
     expect(checker.checkCount).toBe(2);
   });
   it("checks a quote that doesn't close again when the next paragraph changes", () => {
     const checker = new DialogueChecker();
-    checker.check(join(work));
+    checker.check(readProse(join(work), "blank"));
     const edited = [...work];
     edited[5] = '"Second part."';
-    const found = checker.check(join(edited));
+    const found = checker.check(readProse(join(edited), "blank"));
     expect(found).toEqual(checkDialogue(join(edited)));
     expect(found.map((f) => f.rule)).toEqual(["comma-before-tag"]);
     expect(checker.checkCount).toBe(2);
@@ -284,7 +316,7 @@ describe("checking again as the Work is written", () => {
     ];
     for (const [from, to] of edits) {
       text = text.replace(from, to);
-      expect(checker.check(text)).toEqual(checkDialogue(text));
+      expect(checker.check(readProse(text, "blank"))).toEqual(checkDialogue(text));
     }
   });
 });
