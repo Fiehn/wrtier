@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { markSources, type Mark } from "./marks";
 import { noSettings, type ModContext, type ModSettings } from "./mods";
+import { paragraphs } from "./paragraphview";
 import { forgetSpelling, spellchecker, type Dictionary } from "./spellmod";
 
 /** A Dictionary that knows a few words, and counts what it's asked. */
@@ -21,7 +22,7 @@ const KNOWN = ["the", "rain", "fell", "on", "and", "saw", "left", "then", "she",
 
 async function marksOf(doc: string, dictionary: Dictionary, settings: Partial<ModSettings> = {}, set: ModContext["setSetting"] = () => {}) {
   const ctx: ModContext = { language: "en-GB", settings: { ...noSettings(), ...settings }, setSetting: set };
-  const state = EditorState.create({ doc, extensions: spellchecker(ctx, dictionary) });
+  const state = EditorState.create({ doc, extensions: [paragraphs(false), spellchecker(ctx, dictionary)] });
   const marks = await state.facet(markSources)[0].find(state);
   return { state, marks };
 }
@@ -37,6 +38,20 @@ describe("the Spellchecker", () => {
     const { marks } = await marksOf("Teh rain fell. Kvothe left. Then she saw Kvothe and Bast.", dictionary);
     expect(brief(marks)).toEqual(["mistake:unknown:0-3", "query:name:15-21", "query:name:41-47", "query:name:52-56"]);
     expect(marks.every((m) => m.dismissAs === "word" && m.dismissExact && m.actions?.length === 2)).toBe(true);
+  });
+
+  it("takes neither the first word of quoted speech nor one after a sentence's end as a name, but one after \"Mr.\"", async () => {
+    const { dictionary } = fakeDictionary([...KNOWN, "he", "here", "mr"]);
+    const doc = 'He said, "Wait here." Bast left. Then Mr. Kvothe left.';
+    const { marks } = await marksOf(doc, dictionary);
+    expect(marks.map((m) => `${m.rule}:${doc.slice(m.from, m.to)}`)).toEqual(["unknown:Wait", "unknown:Bast", "name:Kvothe"]);
+  });
+
+  it("checks headings and the text of Story elements, but not their code", async () => {
+    const { dictionary } = fakeDictionary(KNOWN);
+    const doc = "= Teh Rain\n\n#epigraph(from: \"Anan\")[Teh rain fell.]";
+    const { marks } = await marksOf(doc, dictionary);
+    expect(marks.map((m) => `${m.rule}:${doc.slice(m.from, m.to)}`)).toEqual(["unknown:Teh", "unknown:Teh"]);
   });
 
   it("asks the Dictionary only about words it hasn't asked about before", async () => {

@@ -13,7 +13,7 @@
 // Action beat.
 
 import { paragraphBreak } from "./paragraphs";
-import { BREAK, passagesOf, preview, readPara, toSource, type Para, type ReadEdit } from "./prose";
+import { BREAK, passagesOf, readPara, readTextOf, type Para, type ReadEdit } from "./prose";
 
 /** How sure a Mark is (GLOSSARY.md): a Mistake (red), a Rule break (yellow) or a Query (blue). */
 export type Level = "mistake" | "rule" | "query";
@@ -417,10 +417,11 @@ function checkParagraph(p: Para, nextPara: () => Para | null, c: Checker, out: F
   if (!/["“”]/.test(text)) return;
   const quotes = quotesIn(text);
 
+  const read = readTextOf(p);
   const find = (rule: RuleId, level: Level, at: number, to: number, why: string, suggestions: ReadEdit[][], verb?: Word) => {
     out.push({
       from: p.from[at], to: p.to[to - 1], level, rule, why,
-      suggestions: suggestions.map((edits) => ({ label: preview(p, edits), edits: edits.map((e) => toSource(p, e)) })),
+      suggestions: suggestions.map((edits) => read.suggestion(edits)),
       ...(verb ? { verb: verb.text.toLowerCase() } : {}),
     });
   };

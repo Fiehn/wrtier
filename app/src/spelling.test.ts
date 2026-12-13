@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { Text } from "@codemirror/state";
-import { capitalisedLike, distance, editsFor, namesOf, OwnWords, suggestionsFor, wordsOf, wordToKeep } from "./spelling";
+import { readProse } from "./prose";
+import { capitalisedLike, distance, editsFor, namesOf, OwnWords, suggestionsFor, wordsToCheck, wordToKeep } from "./spelling";
 
-const words = (source: string) => wordsOf(source).map((w) => w.word);
+const checked = (source: string) => wordsToCheck(readProse(source, "blank"));
+const words = (source: string) => checked(source).map((w) => w.text);
+/** The edits making the Word at `at` in `source` read `replacement`. */
+const editing = (source: string, at: number, replacement: string) => editsFor(readProse(source, "blank").wordAt(at)!, replacement);
 
 /** The text after applying edits. */
 function apply(source: string, edits: { from: number; to: number; insert: string }[]): string {
@@ -29,15 +32,15 @@ describe("the words the Spellchecker checks", () => {
 
   it("keep their place in the text as typed, emphasis inside included", () => {
     const source = "It was un#emph[beliv]able, *relly*.";
-    const w = wordsOf(source).find((x) => x.word === "unbelivable")!;
+    const w = checked(source).find((x) => x.text === "unbelivable")!;
     expect(source.slice(w.from, w.to)).toBe("un#emph[beliv]able");
     expect(words(source)).toEqual(["It", "was", "unbelivable", "relly"]);
   });
 
-  it("know a capital where no sentence starts: a name, most likely", () => {
-    const found = wordsOf("Kvothe left. Then Anna saw Kvothe. “Bast,” she said.");
-    expect(found.filter((w) => w.midSentence).map((w) => w.word)).toEqual(["Anna", "Kvothe"]);
-    expect([...namesOf(found)]).toEqual(["Anna", "Kvothe"]);
+  it("know a capital where none is expected: a name, most likely", () => {
+    expect([...namesOf(checked("Kvothe left. Then Anna saw Kvothe. “Bast,” she said. NASA did."))]).toEqual(["Anna", "Kvothe"]);
+    // Quoted speech starts with a capital; after "Mr." none is expected (a title is capitalised like a name).
+    expect([...namesOf(checked('He said, "Wait here." Then Mr. Kvothe left.'))]).toEqual(["Mr", "Kvothe"]);
   });
 });
 
@@ -82,20 +85,16 @@ describe("spelling Suggestions", () => {
   it("change only the letters that differ, leaving markup where it is", () => {
     const source = "It was un#emph[beliv]able.";
     const at = source.indexOf("un");
-    const to = source.indexOf(".");
-    expect(apply(source, editsFor(Text.of([source]), at, to, "unbelievable"))).toBe("It was un#emph[believ]able.");
+    expect(apply(source, editing(source, at, "unbelievable"))).toBe("It was un#emph[believ]able.");
     // Letters going on both sides of the markup: the markup stays.
-    expect(apply(source, editsFor(Text.of([source]), at, to, "incredible"))).toBe("It was #emph[incredi]ble.");
+    expect(apply(source, editing(source, at, "incredible"))).toBe("It was #emph[incredi]ble.");
     // A whole word in emphasis: the markers stay around it.
-    expect(apply("*Teh* rain", editsFor(Text.of(["*Teh* rain"]), 0, 5, "The"))).toBe("*The* rain");
+    expect(apply("*Teh* rain", editing("*Teh* rain", 1, "The"))).toBe("*The* rain");
   });
 
   it("follow the word's apostrophes, and reach words in later paragraphs", () => {
     const source = "First.\n\nShe dont know, she did’nt.";
-    const doc = Text.of(source.split("\n"));
-    const dont = source.indexOf("dont");
-    expect(apply(source, editsFor(doc, dont, dont + 4, "don't"))).toBe("First.\n\nShe don't know, she did’nt.");
-    const didnt = source.indexOf("did’nt");
-    expect(apply(source, editsFor(doc, didnt, didnt + 6, "didn't"))).toBe("First.\n\nShe dont know, she didn’t.");
+    expect(apply(source, editing(source, source.indexOf("dont"), "don't"))).toBe("First.\n\nShe don't know, she did’nt.");
+    expect(apply(source, editing(source, source.indexOf("did’nt"), "didn't"))).toBe("First.\n\nShe dont know, she didn’t.");
   });
 });

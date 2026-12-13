@@ -9,7 +9,7 @@
 // and nothing Harper finds across that place is marked: a Suggestion there would edit the code.
 
 import type { Mark, MarkLevel, MarkSuggestion } from "./marks";
-import { BREAK, preview, toSource, type Para, type ReadEdit } from "./prose";
+import { BREAK, readTextOf, type Para, type ReadEdit } from "./prose";
 
 /** What Harper found in a passage (grammar.rs `Found`): `from`..`to` in the text it was sent. */
 export type Found = { from: number; to: number; rule: string; kind: string; message: string; suggestions: Fix[] };
@@ -76,6 +76,7 @@ function readEdit(s: Sent, found: Found, a: number, b: number, fix: Fix): ReadEd
 /** What Harper found in a passage, as Marks (without their Mod), in the text as typed. */
 export function marksFrom(s: Sent, found: Found[], mod: string): Mark[] {
   const p = s.para;
+  const read = readTextOf(p);
   const marks: Mark[] = [];
   for (const f of found) {
     if (f.from < 0 || f.from >= f.to || f.to > s.at.length) continue;
@@ -88,9 +89,10 @@ export function marksFrom(s: Sent, found: Found[], mod: string): Mark[] {
     for (const fix of f.suggestions) {
       const e = readEdit(s, f, a, b, fix);
       if (!e) continue;
-      const label = preview(p, [e]);
+      const { label, edits: [placed] } = read.suggestion([e]);
       // Letters added inside what's found go right after the letter before them, inside any markup around it ("*a*" → "*an*").
-      const edit = fix.kind === "replace" && e.at === e.to && e.at > a ? { from: p.to[e.at - 1], to: p.to[e.at - 1], insert: e.insert } : toSource(p, e);
+      const after = fix.kind === "replace" && e.at === e.to && e.at > a ? read.source(e.at - 1, e.at).to : null;
+      const edit = after === null ? placed : { from: after, to: after, insert: e.insert };
       if (!suggestions.some((x) => x.label === label)) suggestions.push({ label, edits: [edit] });
     }
     marks.push({ mod, rule: f.rule, level: levelOf(f.kind), from: p.from[a], to: p.to[b - 1], why: f.message, suggestions });

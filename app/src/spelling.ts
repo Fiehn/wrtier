@@ -1,70 +1,31 @@
-// The Spellchecker's reading of a Work (GLOSSARY.md, ADR 0019): the words to check, which look
+// The Spellchecker's reading of a Work (GLOSSARY.md, ADR 0019): the Words to check, which look
 // like names, which the Author's own words cover, and the edits a Suggestion makes. Pure: the
 // Dictionary itself is Rust's (spelling.rs), asked by spellmod.ts.
 //
-// The text is read as it shows (prose.ts), headings and the text inside Story elements included;
-// code (anything starting with `#`), comments, raw, math, labels and links never are. A word is
-// letters with apostrophes inside it ("don’t"); a hyphen splits a compound into words checked
-// one by one ("half-elf"), and a word with a digit in it ("3rd") isn't checked. Straight and
-// curly apostrophes are the same. Every word keeps its place in the text as typed, emphasis
-// markup inside it included, so a Suggestion edits the real source and leaves the markup be.
+// The Words are the Work's Words (prose.ts): its text as it reads, headings and the text inside
+// Story elements and Footnotes included; code, comments, raw, maths, labels and links never are.
+// A hyphen splits a compound into Words checked one by one ("half-elf"), and a Word with a digit
+// in it ("3rd") isn't checked. Straight and curly apostrophes are the same. Every Word keeps its
+// place in the text as typed, emphasis markup inside it included, so a Suggestion edits the real
+// source and leaves the markup be.
 
-import type { Text } from "@codemirror/state";
-import { BREAK, notesOf, passagesOf, readPara, splitAtSeams, type Para, type Reading } from "./prose";
+import type { Prose, SourceEdit, Word } from "./prose";
 
-const READING: Reading = { headings: true, elements: true };
-
-/** A word to check: where it is in the text as typed, how it reads, and whether it looks like a name. */
-export type SpellWord = {
-  from: number;
-  to: number;
-  /** As it reads, with straight apostrophes: what the Dictionary is asked about. */
-  word: string;
-  /** Capitalised where no sentence starts: a name, most likely. */
-  midSentence: boolean;
-};
-
-const WORD = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
 const DIGIT = /\p{N}/u;
 const isUpper = (c: string | undefined) => c !== undefined && c !== c.toLowerCase() && c === c.toUpperCase();
 
 /** Straight apostrophes for curly ones: the Dictionaries spell "don't" with a straight one. */
 export const plain = (word: string) => word.replace(/’/g, "'");
 
-/** Does a sentence start right before `at` in `text`: nothing before it, or a sentence's end, a break, a quote or a bracket? */
-function sentenceStartsAt(text: string, at: number): boolean {
-  let j = at - 1;
-  while (j >= 0 && /\s/.test(text[j])) j--;
-  return j < 0 || /[.!?…:;"“”'‘—–(\[\u0000]/.test(text[j]);
-}
+/** The Words of a Work to check, in reading order: those without a digit in them. */
+export const wordsToCheck = (prose: Prose): Word[] => prose.words().filter((w) => !DIGIT.test(w.text));
 
-function wordsOfPara(p: Para, out: SpellWord[]) {
-  WORD.lastIndex = 0;
-  for (let m = WORD.exec(p.text); m; m = WORD.exec(p.text)) {
-    // A word never runs across a Footnote (prose.ts): `word#footnote[…]s` is two.
-    for (const [at, end] of splitAtSeams(p, m.index, m.index + m[0].length)) {
-      const text = p.text.slice(at, end);
-      if (DIGIT.test(text) || !/[\p{L}\p{M}\p{N}]/u.test(text)) continue;
-      out.push({
-        from: p.from[at],
-        to: p.to[end - 1],
-        word: plain(text),
-        midSentence: isUpper(text[0]) && !sentenceStartsAt(p.text, at),
-      });
-    }
-  }
-}
+/** Capitalised where no capital is expected: a name, most likely. */
+export const looksLikeName = (w: Word) => isUpper(w.text[0]) && !w.capitalExpected;
 
-/** The words of a Work's text to check, in reading order (each Footnote's after its paragraph's). `atLine`: its Paragraphs end at every line ending (paragraphs.ts). */
-export function wordsOf(source: string, atLine = false): SpellWord[] {
-  const out: SpellWord[] = [];
-  for (const r of passagesOf(source, atLine)) wordsOfPara(readPara(source, r.start, r.end, READING), out);
-  return out;
-}
-
-/** The words a Work has with a capital where no sentence starts: its names, most likely. */
-export function namesOf(words: SpellWord[]): Set<string> {
-  return new Set(words.filter((w) => w.midSentence && !isAllCaps(w.word)).map((w) => w.word));
+/** The Words a Work has with a capital where none is expected: its names, most likely. */
+export function namesOf(words: readonly Word[]): Set<string> {
+  return new Set(words.filter((w) => looksLikeName(w) && !isAllCaps(w.text)).map((w) => w.text));
 }
 
 const isAllCaps = (word: string) => word.length > 1 && word === word.toUpperCase() && word !== word.toLowerCase();
@@ -152,33 +113,21 @@ export function suggestionsFor(typed: string, dictionary: string[], own: string[
   return out;
 }
 
-/** One paragraph of `doc` as it reads: the one holding `pos`. */
-function paraAt(doc: Text, pos: number): Para {
-  let first = doc.lineAt(pos);
-  while (first.number > 1 && doc.line(first.number - 1).text.trim() !== "") first = doc.line(first.number - 1);
-  let last = doc.lineAt(pos);
-  while (last.number < doc.lines && doc.line(last.number + 1).text.trim() !== "") last = doc.line(last.number + 1);
-  const source = doc.sliceString(0, last.to);
-  // In a Footnote: its text, read apart (the innermost one holding `pos`).
-  const note = notesOf(source, first.from, last.to).filter((n) => n.start <= pos && pos <= n.end).pop();
-  if (note) return readPara(source, note.start, note.end, READING);
-  return readPara(source, first.from, last.to, READING);
-}
-
 /**
- * The edits that make the word under `from..to` read `replacement`: only the letters that differ
- * change, and only letters are touched, so emphasis markup inside the word stays where it is
+ * The edits that make `word` read `replacement`: only the letters that differ change, and only
+ * letters are touched, so emphasis markup inside the word stays where it is
  * (`un*beliv*able` → `un*believ*able`). Apostrophes follow the word's: curly if it has one.
  */
-export function editsFor(doc: Text, from: number, to: number, replacement: string): { from: number; to: number; insert: string }[] {
-  const p = paraAt(doc, from);
+export function editsFor(word: Word, replacement: string): SourceEdit[] {
+  const read = word.passage.read();
+  const base = word.passage.from;
   const chars: { from: number; to: number; ch: string }[] = [];
-  for (let i = 0; i < p.text.length; i++) {
-    if (p.from[i] >= from && p.to[i] <= to && p.text[i] !== BREAK) chars.push({ from: p.from[i], to: p.to[i], ch: p.text[i] });
+  for (let i = word.at; i < word.end; i++) {
+    const { from, to } = read.source(i, i + 1);
+    chars.push({ from: base + from, to: base + to, ch: read.text[i] });
   }
   const typed = chars.map((c) => c.ch).join("");
   const next = typed.includes("’") ? replacement.replace(/'/g, "’") : replacement;
-  if (chars.length === 0) return [{ from, to, insert: next }];
   let pre = 0;
   while (pre < typed.length && pre < next.length && typed[pre] === next[pre]) pre++;
   let post = 0;

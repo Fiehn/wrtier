@@ -1,11 +1,12 @@
 // The Spellchecker Mod (GLOSSARY.md, ADR 0019): words the Dictionary for the Work's language
 // doesn't know, as Marks. An unknown word is a Mistake (red), or a Query (blue) when it looks like
-// a name: capitalised where no sentence starts, there or anywhere else in the Work. Its card
+// a name: capitalised where no capital is expected, there or anywhere else in the Work. Its card
 // offers the words it may have meant (asked of the Dictionary only when the card opens), "Allow
 // in Work", "Add to dictionary" and "Dismiss here only".
 //
-// The interface reads the text and collects its words (spelling.ts); Rust says which ones the
-// Dictionary doesn't know (spelling.rs), and only about words it hasn't been asked about before.
+// The interface reads the Work's Words (prose.ts, through `proseOf`) and picks those to check
+// (spelling.ts); Rust says which ones the Dictionary doesn't know (spelling.rs), and only about
+// words it hasn't been asked about before.
 //
 // Its settings (vault/marks.rs), as "spellcheck.<name>":
 // - "spellcheck.word.<language>.<word>" for the whole Vault: "add", an Added word, right in every
@@ -17,8 +18,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Extension } from "@codemirror/state";
 import { markSources, type Mark, type MarkLevel } from "./marks";
 import type { ModContext, ModSettings } from "./mods";
-import { atEveryLine } from "./paragraphview";
-import { editsFor, namesOf, OwnWords, plain, suggestionsFor, wordsOf, wordToKeep } from "./spelling";
+import { proseOf } from "./paragraphview";
+import { editsFor, looksLikeName, namesOf, OwnWords, plain, suggestionsFor, wordsToCheck, wordToKeep } from "./spelling";
 
 export const SPELLCHECK = "spellcheck";
 const WORD = `${SPELLCHECK}.word.`;
@@ -28,7 +29,7 @@ const RULE = `${SPELLCHECK}.rule.`;
 /** The rules, by the names they're stored under. Never change one once it has shipped. */
 export const SPELL_RULES = [
   { id: "unknown", level: "mistake", about: "A word the Dictionary doesn't know.", example: "teh" },
-  { id: "name", level: "query", about: "An unknown word that looks like a name: capitalised where no sentence starts, there or elsewhere in the Work.", example: "Kvothe" },
+  { id: "name", level: "query", about: "An unknown word that looks like a name: capitalised where no capital is expected, there or elsewhere in the Work.", example: "Kvothe" },
 ] as const satisfies readonly { id: string; level: MarkLevel; about: string; example: string }[];
 
 type RuleId = (typeof SPELL_RULES)[number]["id"];
@@ -103,8 +104,8 @@ export function spellchecker(ctx: ModContext, dictionary: Dictionary = rust): Ex
   return markSources.of({
     mod: SPELLCHECK,
     async find(state) {
-      const words = wordsOf(state.doc.toString(), atEveryLine(state));
-      const ask = [...new Set(words.map((w) => w.word).filter((w) => !own.knows(w) && !knownHere.has(w)))];
+      const words = wordsToCheck(proseOf(state));
+      const ask = [...new Set(words.map((w) => w.text).filter((w) => !own.knows(w) && !knownHere.has(w)))];
       if (ask.length > 0) {
         const unknown = await dictionary.unknown(language, ask);
         if (unknown === null) return []; // no Dictionary for it: nothing is marked (the Mods dialog says so)
@@ -114,20 +115,26 @@ export function spellchecker(ctx: ModContext, dictionary: Dictionary = rust): Ex
       const names = namesOf(words);
       const marks: Mark[] = [];
       for (const w of words) {
-        if (own.knows(w.word) || knownHere.get(w.word) !== false) continue;
-        const capital = w.word[0] !== w.word[0].toLowerCase();
-        const rule: RuleId = capital && (w.midSentence || names.has(w.word)) ? "name" : "unknown";
+        if (own.knows(w.text) || knownHere.get(w.text) !== false) continue;
+        const capital = w.text[0] !== w.text[0].toLowerCase();
+        const rule: RuleId = capital && (looksLikeName(w) || names.has(w.text)) ? "name" : "unknown";
         if (!rules.has(rule)) continue;
-        const keep = wordToKeep(w.word, rule === "name");
+        const keep = wordToKeep(w.text, rule === "name");
         marks.push({
           mod: SPELLCHECK,
           rule,
           level: rule === "name" ? "query" : "mistake",
           from: w.from,
           to: w.to,
-          why: rule === "name" ? `“${w.word}” isn't in the Dictionary. A name?` : `“${w.word}” isn't in the Dictionary.`,
+          why: rule === "name" ? `“${w.text}” isn't in the Dictionary. A name?` : `“${w.text}” isn't in the Dictionary.`,
           suggestions: [],
-          suggest: async (mark, st) => (await suggest(w.word)).map((s) => ({ label: s, edits: editsFor(st.doc, mark.from, mark.to, s) })),
+          suggest: async (mark, st) => {
+            const offered = await suggest(w.text);
+            // The Word as it is when the card opens; the Mark's own stretch if the text under it changed.
+            const now = proseOf(st).wordAt(mark.from);
+            const same = now !== null && now.from === mark.from && now.to === mark.to;
+            return offered.map((s) => ({ label: s, edits: same ? editsFor(now, s) : [{ from: mark.from, to: mark.to, insert: s }] }));
+          },
           actions: [
             { label: "Allow in Work", run: () => ctx.setSetting("work", allowKey(keep), "on") },
             { label: "Add to dictionary", run: () => ctx.setSetting("vault", addKey(language, keep), "add") },

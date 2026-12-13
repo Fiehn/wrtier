@@ -7,10 +7,14 @@
 // worked out for the lines in view, and whether a blank line is inside brackets (a Story
 // element's or Footnote's text, so no Gap) comes from where the text's brackets are, which is
 // kept up to date by reading again only the lines an edit touched.
+//
+// It also keeps the Work's text as it reads for every Mod (`proseOf`, prose.ts): one `Prose` per
+// version of the text, read only when a Mod first asks, with the Paragraph setting this editor has.
 
 import { type EditorState, type Extension, Facet, MapMode, RangeSetBuilder, StateField, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
-import { continues, isProse } from "./paragraphs";
+import { continues, isProse, type Paragraphs } from "./paragraphs";
+import { readProse, type Prose } from "./prose";
 
 /** Do the Paragraphs of the Work in this editor end at every line ending? (The last one given wins.) */
 export const atEveryLineFacet = Facet.define<boolean, boolean>({
@@ -18,6 +22,41 @@ export const atEveryLineFacet = Facet.define<boolean, boolean>({
 });
 
 export const atEveryLine = (state: EditorState) => state.facet(atEveryLineFacet);
+
+// ---- The text as it reads, for the Mods ----
+
+/** One version of the text's `Prose`, read on first request; the one before, until then, so it can take over what's still the same. */
+class LazyProse {
+  private prose: Prose | null = null;
+  constructor(private readonly doc: Text, readonly paragraphs: Paragraphs, private previous: Prose | null) {}
+
+  get(): Prose {
+    if (!this.prose) {
+      this.prose = readProse(this.doc.toString(), this.paragraphs, this.previous ?? undefined);
+      this.previous = null;
+    }
+    return this.prose;
+  }
+
+  /** The latest `Prose` read: this one's, or the one before it. */
+  latest(): Prose | null {
+    return this.prose ?? this.previous;
+  }
+}
+
+const settingOf = (state: EditorState): Paragraphs => (atEveryLine(state) ? "line" : "blank");
+
+const proseField = StateField.define<LazyProse>({
+  create: (state) => new LazyProse(state.doc, settingOf(state), null),
+  update(prose, tr) {
+    const paragraphs = settingOf(tr.state);
+    if (!tr.docChanged && paragraphs === prose.paragraphs) return prose;
+    return new LazyProse(tr.state.doc, paragraphs, prose.latest());
+  },
+});
+
+/** The Work's text in this editor as it reads: the same for every Mod that asks in one version of it. Needs `paragraphs()`. */
+export const proseOf = (state: EditorState): Prose => state.field(proseField).get();
 
 // ---- Where the brackets are ----
 
@@ -135,13 +174,13 @@ const paragraphPlugin = ViewPlugin.fromClass(class {
 }, { decorations: (v) => v.decorations });
 
 /**
- * For a Work's editor: where its Paragraphs end, and at every line ending, a little space after
- * each one, so a wrapped Paragraph reads apart from the next, and a mark beside each blank line
- * that is a Gap. Both are the editor's own: they add nothing to the text and never reach the
- * pages.
+ * For a Work's editor: where its Paragraphs end, its text as it reads for the Mods (`proseOf`),
+ * and at every line ending, a little space after each Paragraph, so a wrapped one reads apart from
+ * the next, and a mark beside each blank line that is a Gap. The marks are the editor's own: they
+ * add nothing to the text and never reach the pages.
  */
 export function paragraphs(atLine: boolean): Extension {
-  return atLine ? [atEveryLineFacet.of(true), bracketsField, paragraphPlugin] : atEveryLineFacet.of(false);
+  return atLine ? [atEveryLineFacet.of(true), proseField, bracketsField, paragraphPlugin] : [atEveryLineFacet.of(false), proseField];
 }
 
 /** For the tests: the lines (numbers) the editor marks as Gaps, looking at all of `state`'s text. */

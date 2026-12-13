@@ -4,12 +4,12 @@ import { parseMarkup } from "./markup";
 import { footnoteSpans, footnoteStretches, footnoteText, footnotesInText, insertFootnote, numberFootnotes, withoutFootnotes } from "./footnotes";
 import { passagesOf, readPara } from "./prose";
 import { checkDialogue } from "./dialogue";
-import { editsFor, wordsOf } from "./spelling";
+import { editsFor, wordsToCheck } from "./spelling";
+import { readProse } from "./prose";
 import { chaptersIn } from "./chapters";
 import { bracketsForTests } from "./formatted";
 import { inclusions } from "./inclusions";
 import { findExtension, findState, setFind } from "./find";
-import { Text } from "@codemirror/state";
 
 describe("a Footnote in the markup", () => {
   it("is one span from its # to its ], with its head and bracket", () => {
@@ -115,14 +115,13 @@ describe("reading for the Mods", () => {
   });
 
   it("checks a Footnote's text, and never runs a word across its edge", () => {
-    expect(wordsOf("A wrod#footnote[a mispeled note]s here.").map((w) => w.word)).toEqual(["A", "wrod", "s", "here", "a", "mispeled", "note"]);
+    expect(wordsToCheck(readProse("A wrod#footnote[a mispeled note]s here.", "blank")).map((w) => w.text)).toEqual(["A", "wrod", "s", "here", "a", "mispeled", "note"]);
   });
 
   it("edits a word inside a Footnote where it is", () => {
-    const doc = Text.of(["A#footnote[a _mispeled_ note]."]);
-    const from = doc.toString().indexOf("mispeled");
-    let out = doc.toString();
-    for (const e of editsFor(doc, from, from + 8, "misspelled").sort((a, b) => b.from - a.from)) out = out.slice(0, e.from) + e.insert + out.slice(e.to);
+    let out = "A#footnote[a _mispeled_ note].";
+    const word = readProse(out, "blank").wordAt(out.indexOf("mispeled"))!;
+    for (const e of editsFor(word, "misspelled").sort((a, b) => b.from - a.from)) out = out.slice(0, e.from) + e.insert + out.slice(e.to);
     expect(out).toBe("A#footnote[a _misspelled_ note].");
   });
 });
