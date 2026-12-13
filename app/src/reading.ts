@@ -18,7 +18,7 @@ import type { Paragraphs } from "./paragraphs";
 import { commentClasses, commentHighlights, rangesOf, setHighlights, type CommentOptions } from "./comments";
 import { inclusions, inclusionsOf, readOnlyInclusions, setInclusions, workBeingDragged, type InclusionView } from "./inclusions";
 import { findExtension } from "./find";
-import { chaptersIn } from "./chapters";
+import { entriesIn } from "./chapters";
 import { viewExtension } from "./tabs";
 import type { CommentHighlight } from "./sync";
 
@@ -410,9 +410,8 @@ export class ReadingPanel {
     const included = inclusionsOf(state).filter((v) => !v.missing).map((v) => ({
       at: v.at,
       title: v.whole ? v.label : v.label.slice(v.label.indexOf(": ") + 2),
-      words: 0,
     }));
-    const items = chaptersIn(state.doc.toString(), included);
+    const items = entriesIn(state.doc.toString(), included);
     const first = document.createElement("option");
     first.value = "";
     first.textContent = items.length > 0 ? "Go to Chapter…" : "No Chapters";

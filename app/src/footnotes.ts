@@ -92,19 +92,6 @@ export function footnoteEntries(state: EditorState, spans: Span[] | null, others
   return own.map((f) => ({ from: f.from, to: f.to, number: numbers.get(f.from) ?? 0, text: footnoteText(source, f) }));
 }
 
-/** Words inside Footnotes in some text (only the outermost ones, so none is counted twice). */
-export function footnoteStretches(text: string): string[] {
-  if (!text.includes("#footnote[")) return [];
-  const out: string[] = [];
-  let end = -1;
-  for (const f of footnotesInText(text)) {
-    if (f.from < end) continue;
-    out.push(text.slice(f.open[1], f.close[0]));
-    end = f.to;
-  }
-  return out;
-}
-
 /** Some text without its Footnotes (a heading's, for the Chapter list). */
 export function withoutFootnotes(text: string): string {
   if (!text.includes("#footnote[")) return text;

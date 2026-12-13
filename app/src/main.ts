@@ -1050,6 +1050,7 @@ function modCommand(id: string, command: CommandId): boolean {
 
 const chapterList = new ChapterList($("chapters"), $("chapters-list"), $("chapters-none"), {
   textOf: (id) => tabs.textOf(id),
+  proseOf: (id) => tabs.proseOf(id),
   cursorOf: (id) => tabs.cursorOf(id),
   includedOf: (id) => tabs.includedOf(id),
   goTo: (id, at) => {
@@ -1062,8 +1063,8 @@ const chapterList = new ChapterList($("chapters"), $("chapters-list"), $("chapte
 // ---- The word and character count (a Mod) ----
 
 const countLine = new CountLine($("counts"), {
-  textOf: (id) => tabs.readerTextOf(id),
-  selectedText: (id) => tabs.readerTextOf(id, true),
+  readerOf: (id) => tabs.readerOf(id),
+  selectionOf: (id) => tabs.selectionOf(id),
 });
 
 /** The Mods that show the Work in front (the Chapter list, the counts) follow it. */

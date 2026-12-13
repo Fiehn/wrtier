@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chaptersIn } from "./chapters";
+import { entriesIn } from "./chapters";
 import { readingOfText, type Query } from "./find";
 import { INCLUSION } from "./inclusions";
 import { matchesInWork, snippetAt, summary } from "./findinvault";
@@ -11,7 +11,7 @@ const q = (text: string, more: Partial<Query> = {}): Query => ({ text, matchCase
 /** The matches in a text: what each covers as typed, and its Chapter. */
 function found(text: string, query: Query) {
   const reading = readingOfText(text, elements);
-  return matchesInWork(reading, chaptersIn(text), query).map((m) => [text.slice(m.from, m.to), m.chapter]);
+  return matchesInWork(reading, entriesIn(text), query).map((m) => [text.slice(m.from, m.to), m.chapter]);
 }
 
 describe("finding in a Work's text", () => {

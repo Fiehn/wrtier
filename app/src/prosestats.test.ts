@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { mappedProse, proseOf, sentenceSpans, sentencesIn, wordSpans, wordsIn } from "./counts";
-import { inclusions, readerOf, readerText, setInclusions, type InclusionView, type Reader } from "./inclusions";
+import { readProse } from "./prose";
+import { inclusions, readerOf, setInclusions, type InclusionView, type Reader } from "./inclusions";
 import { hiddenWords, hideSetting, namesOf, placeAt, placeSpan, read, statsOf, windowOf, type Options, type TagWord } from "./prosestats";
 
 /** A Work's own text, all of it, as the reader text. */
@@ -40,22 +40,12 @@ describe("reading the text as the word count does", () => {
     "",
   ];
 
-  it("takes out the same markup, and says where each character was", () => {
-    for (const text of samples) {
-      const m = mappedProse(text);
-      expect(m.text).toBe(proseOf(text));
-      expect(m.at).toHaveLength(m.text.length);
-      for (let i = 0; i < m.text.length; i++) if (m.text[i] !== " ") expect(text[m.at[i]]).toBe(m.text[i]);
-    }
-  });
-
   it("finds the same words and sentences the word count counts", () => {
     for (const text of samples) {
-      expect(wordSpans(proseOf(text))).toHaveLength(wordsIn(text));
-      expect(sentenceSpans(mappedProse(text, true).text)).toHaveLength(sentencesIn(text));
+      const counts = readProse(text, "blank").counts();
       const reading = read(own(text));
-      expect(reading.tokens).toHaveLength(wordsIn(text));
-      expect(reading.sentences).toHaveLength(sentencesIn(text));
+      expect(reading.tokens, text).toHaveLength(counts.words);
+      expect(reading.sentences, text).toHaveLength(counts.sentences);
     }
     expect(read(own("She left. He stayed!")).sentences.map((s) => s.text)).toEqual(["She left.", "He stayed!"]);
   });
@@ -65,7 +55,7 @@ describe("reading the text as the word count does", () => {
     let state = EditorState.create({ doc: "Intro\n￼\nAfter.", extensions: inclusions() });
     state = state.update({ effects: setInclusions.of([view]) }).state;
     const reader = readerOf(state);
-    expect(reader.text).toBe(readerText(state).text);
+    expect(reader.text).toBe("Intro\nIt rained.\nAfter.");
     const stats = statsIn(reader.text, { showCommon: true }, reader);
     // "rained" is on the Inclusion's character; "After" is in the Work's own text.
     expect(stats.words.find((w) => w.family === "rained")?.at.map((i) => placeAt(stats, i))).toEqual([{ from: 6, to: 7, included: "Storm" }]);

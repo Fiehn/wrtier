@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { parseMarkup } from "./markup";
-import { footnoteSpans, footnoteStretches, footnoteText, footnotesInText, insertFootnote, numberFootnotes, withoutFootnotes } from "./footnotes";
+import { footnoteSpans, footnoteText, footnotesInText, insertFootnote, numberFootnotes, withoutFootnotes } from "./footnotes";
 import { passagesOf, readPara } from "./prose";
 import { checkDialogue } from "./dialogue";
 import { editsFor, wordsToCheck } from "./spelling";
 import { readProse } from "./prose";
-import { chaptersIn } from "./chapters";
+import { entriesIn } from "./chapters";
 import { bracketsForTests } from "./formatted";
 import { inclusions } from "./inclusions";
 import { findExtension, findState, setFind } from "./find";
@@ -48,14 +48,11 @@ describe("a Footnote's text as it reads", () => {
     const [f] = footnotesInText(text);
     expect(footnoteText(text, f)).toBe("It was very odd — * really.");
   });
-  it("is what's counted as words in Footnotes (the outermost once)", () => {
-    expect(footnoteStretches("x#footnote[one #footnote[two]] y#footnote[three]")).toEqual(["one #footnote[two]", "three"]);
-  });
 });
 
 describe("a heading with a Footnote", () => {
   it("is named without it in the Chapter list", () => {
-    expect(chaptersIn("= The End#footnote[Or is it?]\nText.")[0].title).toBe("The End");
+    expect(entriesIn("= The End#footnote[Or is it?]\nText.")[0].title).toBe("The End");
     expect(withoutFootnotes("Plain")).toBe("Plain");
   });
 
@@ -144,7 +141,8 @@ describe("Find and replace", () => {
 // ---- Annotations (ADR 0020) ----
 
 import { includedNoteCount, includedNotes, findAnnotation, type AnnotationShown } from "./footnotes";
-import { INCLUSION, readerText, setInclusions, type InclusionView } from "./inclusions";
+import { INCLUSION, readerOf, setInclusions, type InclusionView } from "./inclusions";
+import { CountedWork } from "./countline";
 import { replacedAnnotations } from "./find";
 import { noteRows } from "./footnotespanel";
 
@@ -186,10 +184,9 @@ describe("notes printed in an Inclusion", () => {
   it("are counted: the Work's own Annotations as its words, another Work's as included", () => {
     const doc = `Mine.\n${INCLUSION}`;
     const state = withInclusion(doc, "Their text.", [note("a", 5, "Two words", true), note("t", 11, "Three more words", false)]);
-    const read = readerText(state);
-    expect(read.text).toContain("#footnote[Two words]");
-    expect(read.included).not.toContain("Two words");
-    expect(read.included).toContain("#footnote[Three more words]");
+    const counted = new CountedWork(readerOf(state));
+    expect(counted.all.words).toBe(1 + 2 + 2 + 3);
+    expect(counted.included).toBe(2 + 3); // "Their text." and the other Work's Annotation
   });
 
   it("can be found by their IDs, the Work in front's own without naming it", () => {

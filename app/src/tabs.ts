@@ -8,7 +8,7 @@ import { EditorView, dropCursor, highlightActiveLine, highlightActiveLineGutter,
 import { history, historyKeymap, standardKeymap } from "@codemirror/commands";
 import { LibraryFile, fromDisk, libraryId } from "./libraryfile";
 import { storyElements, type ElementInfo } from "./elements";
-import { atEveryLine, paragraphs } from "./paragraphview";
+import { atEveryLine, paragraphs, proseOf } from "./paragraphview";
 import { WorkSync, type WorkState } from "./sync";
 import { formattedView } from "./formatted";
 import { typstColouring } from "./colouring";
@@ -19,12 +19,12 @@ import { commentClasses, commentHighlights, pendingRange, rangesOf, setHighlight
 import type { CommentOp, HistoryOp, ImageOp, CommentHighlight } from "./sync";
 import { imageWidgets, pictureDrops, pictures, type Pictures } from "./images";
 import { bindings, COMMANDS, withKey, type CommandId } from "./keys";
-import { chaptersIn, type IncludedEntry, type MoveOp } from "./chapters";
+import { chaptersIn, wordsWithoutTitles, type IncludedEntry, type MoveOp } from "./chapters";
+import { readProse, type Prose } from "./prose";
 import { sessionTints, setTints } from "./sessiontints";
 import { makesMarks, modExtensions, type Mod, type ModContext } from "./mods";
 import { dismissKey, marks, openCardAt, openCardAtCursor, setDismissed, stepMark, type Mark, type MarkCounts } from "./marks";
-import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion, rawInclusions, readerText, setInclusions, workDrops, type InclusionView } from "./inclusions";
-import { wordsIn } from "./counts";
+import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion, rawInclusions, readerOf, setInclusions, workDrops, type InclusionView, type Reader } from "./inclusions";
 import { findExtension } from "./find";
 
 export type OpenedWork = { id: string; name: string; text: string; problems: { path: string; reason: string }[]; notice: string | null };
@@ -671,32 +671,39 @@ export class Tabs {
     return tab.view.state.sliceDoc(from, to);
   }
 
-  /**
-   * A Work's text (or its selection) as a reader sees it, with its Inclusions' text in their
-   * place, and the included part on its own: what the counts count. Null if it isn't open.
-   */
-  readerTextOf(id: string, selection = false): { text: string; included: string; atLine: boolean } | null {
+  /** A Work's text as a reader sees it, with its Inclusions' text in their place: what the counts count. Null if it isn't open. */
+  readerOf(id: string): Reader | null {
+    const tab = this.find(id);
+    return tab?.isWork ? readerOf(tab.view.state) : null;
+  }
+
+  /** Where a Work's selection is (null if it isn't open). */
+  selectionOf(id: string): { from: number; to: number } | null {
     const tab = this.find(id);
     if (!tab?.isWork) return null;
-    const { state } = tab.view;
-    const { from, to } = selection ? state.selection.main : { from: 0, to: state.doc.length };
-    return readerText(state, from, to);
+    const { from, to } = tab.view.state.selection.main;
+    return { from, to };
+  }
+
+  /** A Work's text as it reads (prose.ts), for the Chapter list's counts. Null if it isn't open. */
+  proseOf(id: string): Prose | null {
+    const tab = this.find(id);
+    return tab?.isWork ? proseOf(tab.view.state) : null;
   }
 
   /**
    * A Work's Inclusions as the Chapter list shows them: an included Chapter under its own title
-   * (its words not counting its heading), a whole Work under its name.
+   * (its words not counting its title), a whole Work under its name.
    */
   includedOf(id: string): IncludedEntry[] {
     const tab = this.find(id);
     if (!tab?.isWork) return [];
     return inclusionsOf(tab.view.state).filter((v) => !v.missing).map((v) => {
-      // Heading lines aren't counted, as for the Chapters around it.
-      const body = v.text.split("\n").filter((line) => !/^=+\s/.test(line)).join("\n");
+      const prose = readProse(v.text, v.paragraphs ?? "blank");
       const title = v.whole ? v.label : v.label.slice(v.label.indexOf(": ") + 2);
       // A whole Work's own Chapters go under it, a level down.
-      const chapters = v.whole ? chaptersIn(v.text).filter((i) => i.kind === "chapter").map((i) => ({ title: i.title, words: i.words })) : undefined;
-      return { at: v.at, title, words: wordsIn(body), ...(chapters?.length ? { chapters } : {}) };
+      const chapters = v.whole ? chaptersIn(v.text, prose).filter((i) => i.kind === "chapter").map((i) => ({ title: i.title, words: i.words })) : undefined;
+      return { at: v.at, title, words: wordsWithoutTitles(v.text, prose), ...(chapters?.length ? { chapters } : {}) };
     });
   }
 

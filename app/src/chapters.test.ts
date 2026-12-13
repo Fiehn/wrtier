@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { applyMove, chaptersIn, itemAt, mapThrough, neighbourDest, planMove } from "./chapters";
+import { applyMove, chaptersIn as chaptersWithProse, itemAt, mapThrough, neighbourDest, planMove, wordsWithoutTitles, type IncludedEntry } from "./chapters";
+import { readProse } from "./prose";
+
+/** The Chapters of a text whose Paragraphs end at a blank line. */
+const chaptersIn = (text: string, included: IncludedEntry[] = []) => chaptersWithProse(text, readProse(text, "blank"), included);
 
 describe("finding the Chapters", () => {
   const text = "A dedication.\n= One\nThe rain had _stopped_.\n#part[Part Two]\n= Two: *Gulls*\nGulls circled the harbour.\n== Smaller\nStill two.";
@@ -10,6 +14,16 @@ describe("finding the Chapters", () => {
       ["part", "Part Two", 0],
       ["chapter", "Two: Gulls", 7],
     ]);
+  });
+
+  it("counts each Chapter's Words in the whole Work's reading, without its title, so they add up", () => {
+    const work = "= One\nThe rain#footnote[It had\nrained.] stopped $x + y$.\n#part[Two]\n= Two: *Gulls*\nGulls `code` circled.\n== Smaller\nStill.";
+    const prose = readProse(work, "blank");
+    const items = chaptersWithProse(work, prose);
+    // The Footnote's Words are its Chapter's; the maths and raw text have none; a subheading's are its Chapter's.
+    expect(items.map(({ title, words }) => [title, words])).toEqual([["One", 6], ["Two", 0], ["Two: Gulls", 4]]);
+    // With the titles (One; the Part's Two; Two Gulls), the Work's total.
+    expect(prose.counts().words).toBe(6 + 0 + 4 + 1 + 1 + 2);
   });
 
   it("knows which one a position is in", () => {
@@ -93,6 +107,9 @@ describe("Inclusions in the Chapter list", () => {
       ["The Navidson Record", 9 + 4, true, 12, 30],
       ["Two", 1, false, 30, text.length],
     ]);
+    // An included Work's (or Chapter's) Words, as its entry counts them: without its Chapters' titles.
+    const included = "Intro.\n= One\nTwo words.\n== Sub\nMore $x$.";
+    expect(wordsWithoutTitles(included, readProse(included, "blank"))).toBe(5); // Intro Two words Sub More
     // A character Rust said nothing about (yet) is just a line.
     expect(chaptersIn(text).map((i) => i.title)).toEqual(["One", "Two"]);
   });

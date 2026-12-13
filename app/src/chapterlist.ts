@@ -4,10 +4,13 @@
 // Its keys (next and previous Chapter, move this Chapter up or down) work through the same.
 
 import { chaptersIn, itemAt, mapThrough, neighbourDest, planMove, type IncludedEntry, type Item, type MoveOp } from "./chapters";
+import type { Prose } from "./prose";
 
 export type ChapterHooks = {
   /** The Work's text as its editor has it now (null if it isn't open). */
   textOf(id: string): string | null;
+  /** Its text as it reads (prose.ts), for the counts (null if it isn't open). */
+  proseOf(id: string): Prose | null;
   cursorOf(id: string): number | null;
   /** Its Inclusions, which are entries of their own (ADR 0015). */
   includedOf(id: string): IncludedEntry[];
@@ -72,7 +75,8 @@ export class ChapterList {
 
   /** A Work's entries: its Chapters and Parts, and its Inclusions. */
   private itemsOf(id: string, text: string): Item[] {
-    return chaptersIn(text, this.hooks.includedOf(id));
+    const prose = this.hooks.proseOf(id);
+    return prose ? chaptersIn(text, prose, this.hooks.includedOf(id)) : [];
   }
 
   // ---- Its keys ----

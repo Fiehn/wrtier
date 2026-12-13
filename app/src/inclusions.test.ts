@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
-import { INCLUSION, inclusions, inclusionsOf, placeInclusion, rawLine, readerText, setInclusions, type InclusionView } from "./inclusions";
-import { countsLine, countsOf } from "./counts";
+import { INCLUSION, inclusions, inclusionsOf, placeInclusion, rawLine, readerAt, readerOf, setInclusions, type InclusionView } from "./inclusions";
 
 const doc = (s: string) => Text.of(s.split("\n"));
 
@@ -24,14 +23,18 @@ describe("Inclusions in the editor", () => {
     expect(placeInclusion(doc("One.\nTwo."), 2)).toEqual({ from: 4, insert: "\n" + INCLUSION, at: 5 });
   });
 
-  it("count as the text a reader sees, with the included part apart", () => {
+  it("read as a reader sees them, and map a place in the editor to that text: an Inclusion's character to its text", () => {
     const state = withInclusion(`My words.\n${INCLUSION}\nMore.`, [rain(10)]);
-    const { text, included } = readerText(state);
-    expect(text).toBe("My words.\nThe rain had stopped.\nMore.");
-    expect(countsOf(text).words).toBe(7);
-    expect(countsLine(countsOf(text), null, countsOf(included).words)).toBe("7 words (4 included) · 3 sentences · 35 characters");
-    // A selection that doesn't take the Inclusion counts only what it takes.
-    expect(readerText(state, 0, 9).text).toBe("My words.");
+    const reader = readerOf(state);
+    expect(reader.text).toBe("My words.\nThe rain had stopped.\nMore.");
+    const at = (pos: number) => readerAt(reader, pos);
+    expect([at(0), at(9), at(10), at(11), at(12), at(state.doc.length)]).toEqual([0, 9, 10, 31, 32, reader.text.length]);
+    // The Inclusion's character selected: all of its text.
+    expect(reader.text.slice(at(10), at(11))).toBe("The rain had stopped.");
+    // A character shown as nothing (not known yet) is left out.
+    const unknown = readerOf(withInclusion(`A${INCLUSION}B`, []));
+    expect(unknown.text).toBe("AB");
+    expect([0, 1, 2, 3].map((pos) => readerAt(unknown, pos))).toEqual([0, 1, 1, 2]);
   });
 
   it("follow typing elsewhere and go when their character is deleted", () => {

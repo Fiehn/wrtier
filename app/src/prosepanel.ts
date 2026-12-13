@@ -14,7 +14,7 @@
 
 import type { EditorView } from "@codemirror/view";
 import { EditorView as View } from "@codemirror/view";
-import { chaptersIn, itemAt, type IncludedEntry } from "./chapters";
+import { entriesIn, itemAt, type IncludedEntry } from "./chapters";
 import { isEnglish } from "./dialoguemod";
 import { dismissedRanges } from "./marks";
 import type { ModSettings } from "./mods";
@@ -167,7 +167,7 @@ export class ProsePanel {
       return { ...last, covers: "The text last selected" };
     }
     if (this.scope === "chapter") {
-      const items = chaptersIn(state.doc.toString(), this.hooks.includedOf());
+      const items = entriesIn(state.doc.toString(), this.hooks.includedOf());
       if (items.length === 0) return { from: 0, to: state.doc.length, covers: "The Work (it has no Chapters)" };
       const i = itemAt(items, state.selection.main.head);
       if (i === -1) return { from: 0, to: items[0].from, covers: "Before the first Chapter" };

@@ -11,7 +11,7 @@
 
 import type { Text } from "@codemirror/state";
 import { endOf, matchesIn, readingOfText, startOf, type Query, type Reading } from "./find";
-import { chaptersIn, itemAt, type Item } from "./chapters";
+import { entriesIn, itemAt, type Entry } from "./chapters";
 import type { ElementInfo } from "./elements";
 
 /** At most this many matches are listed; the counts stay true past it. */
@@ -62,7 +62,7 @@ export function snippetAt(reading: Reading, a: number, b: number, room = 48): Sn
 }
 
 /** Every match of `query` in a Work's text, in reading order, each with its Chapter's title. */
-export function matchesInWork(reading: Reading, chapters: Item[], query: Query): VaultMatch[] {
+export function matchesInWork(reading: Reading, chapters: Entry[], query: Query): VaultMatch[] {
   return matchesIn(reading.text, query).map(([a, b]) => {
     const from = startOf(reading, a);
     const at = itemAt(chapters, from);
@@ -100,7 +100,7 @@ export type FindInVaultHooks = {
 };
 
 /** A Work's text as last read, how it reads, and its Chapters. */
-type Known = { stamp: string | null; text: Text | string; elements: string; reading: Reading; chapters: Item[] };
+type Known = { stamp: string | null; text: Text | string; elements: string; reading: Reading; chapters: Entry[] };
 
 /** A Work with matches, or one that couldn't be searched. */
 type Found = { work: VaultWork; total: number; matches: VaultMatch[] };
@@ -263,7 +263,7 @@ export class FindInVault {
   private know(stamp: string | null, text: Text | string, elements: ElementInfo[], key: string): Known {
     const reading = readingOfText(text, elements);
     const plain = typeof text === "string" ? text : text.toString();
-    return { stamp, text, elements: key, reading, chapters: chaptersIn(plain) };
+    return { stamp, text, elements: key, reading, chapters: entriesIn(plain) };
   }
 
   /** Finds the query in every Work, reading the ones never read (and showing how far it's got). */

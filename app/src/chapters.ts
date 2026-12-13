@@ -8,23 +8,32 @@
 // An Inclusion (ADR 0015) on a line of its own is an entry too: one Chapter of another Work
 // counts as a Chapter here, and a whole Work as one section under its title. Like a Chapter, it
 // runs to the next entry, so text written after it goes with it when it's moved.
+//
+// Each entry's Words are counted in the whole Work's reading (prose.ts): those starting after its
+// title line, up to the next entry. So a Chapter's title isn't counted, and the Chapters, the
+// titles and anything before the first entry add up to the Work's total.
 
-import { wordsIn } from "./counts";
 import { withoutFootnotes } from "./footnotes";
+import type { Prose } from "./prose";
 
-export type Item = {
+/** A Chapter, a Part or an Inclusion in a text: where it is and what it's called. */
+export type Entry = {
   kind: "chapter" | "part";
   title: string;
   /** Where its line starts. */
   from: number;
   /** Where the next Chapter or Part starts, or the end of the text. */
   to: number;
-  /** Words in it, not counting its heading line (an Inclusion's words included). */
-  words: number;
   /** It's an Inclusion: a Chapter of another Work, or a whole Work. */
   included?: boolean;
   /** For a whole included Work: its own Chapters, shown one level down. */
   chapters?: { title: string; words: number }[];
+};
+
+/** An entry with its Words, as the Chapter list shows it. */
+export type Item = Entry & {
+  /** Words in it, not counting its title line (an Inclusion's words included). */
+  words: number;
 };
 
 /** An Inclusion as the Chapter list needs it: where its character is, and what it shows. */
@@ -46,9 +55,9 @@ function partTitle(line: string): string {
   return plainTitle(inside) || "Part";
 }
 
-/** The Chapters and Parts of a text, in order. */
-export function chaptersIn(text: string, included: IncludedEntry[] = []): Item[] {
-  const items: (Omit<Item, "to" | "words"> & { more: number })[] = [];
+/** The Chapters, Parts and Inclusions (`included`) of a text, in order, without counting them. */
+export function entriesIn(text: string, included: Omit<IncludedEntry, "words">[] = []): Entry[] {
+  const entries: Omit<Entry, "to">[] = [];
   const inclusions = new Map(included.map((e) => [e.at, e]));
   let start = 0;
   while (start <= text.length) {
@@ -56,21 +65,40 @@ export function chaptersIn(text: string, included: IncludedEntry[] = []): Item[]
     if (end === -1) end = text.length;
     const line = text.slice(start, end);
     const inclusion = line === "￼" ? inclusions.get(start) : undefined;
-    if (inclusion) items.push({ kind: "chapter", title: inclusion.title, from: start, included: true, more: inclusion.words, ...(inclusion.chapters ? { chapters: inclusion.chapters } : {}) });
-    else if (line.startsWith("= ")) items.push({ kind: "chapter", title: plainTitle(line.slice(2)) || "Untitled", from: start, more: 0 });
-    else if (PART.test(line)) items.push({ kind: "part", title: partTitle(line), from: start, more: 0 });
+    if (inclusion) entries.push({ kind: "chapter", title: inclusion.title, from: start, included: true, ...(inclusion.chapters ? { chapters: inclusion.chapters } : {}) });
+    else if (line.startsWith("= ")) entries.push({ kind: "chapter", title: plainTitle(line.slice(2)) || "Untitled", from: start });
+    else if (PART.test(line)) entries.push({ kind: "part", title: partTitle(line), from: start });
     start = end + 1;
   }
-  return items.map(({ more, ...item }, i) => {
-    const to = items[i + 1]?.from ?? text.length;
-    const lineEnd = text.indexOf("\n", item.from);
-    const body = lineEnd === -1 || lineEnd >= to ? "" : text.slice(lineEnd + 1, to);
-    return { ...item, to, words: wordsIn(body) + more };
+  return entries.map((entry, i) => ({ ...entry, to: entries[i + 1]?.from ?? text.length }));
+}
+
+/** Where an entry's title line ends: its text starts after it. */
+function titleEnd(text: string, entry: Entry): number {
+  const lineEnd = text.indexOf("\n", entry.from);
+  return lineEnd === -1 ? text.length : Math.min(lineEnd, entry.to);
+}
+
+/** The Chapters, Parts and Inclusions of a text, in order, with their Words; `prose`: the text as it reads. */
+export function chaptersIn(text: string, prose: Prose, included: IncludedEntry[] = []): Item[] {
+  const more = new Map(included.map((e) => [e.at, e.words]));
+  return entriesIn(text, included).map((entry) => {
+    const words = prose.counts(titleEnd(text, entry) + 1, entry.to).words;
+    return { ...entry, words: words + (entry.included ? more.get(entry.from) ?? 0 : 0) };
   });
 }
 
+/** The Words of a text (an included Work or Chapter) not counting its Chapters' titles, as the Chapter list counts them. */
+export function wordsWithoutTitles(text: string, prose: Prose): number {
+  let words = prose.counts().words;
+  for (const entry of entriesIn(text)) {
+    if (entry.kind === "chapter") words -= prose.counts(entry.from, titleEnd(text, entry)).words;
+  }
+  return words;
+}
+
 /** The Chapter or Part the position `at` is in (its index), or -1 (before the first). */
-export function itemAt(items: Item[], at: number): number {
+export function itemAt(items: Entry[], at: number): number {
   for (let i = items.length - 1; i >= 0; i--) if (items[i].from <= at) return i;
   return -1;
 }
@@ -118,7 +146,7 @@ export function mapThrough(pos: number, m: MoveOp): number {
  * Where a Chapter goes when moved up or down past its neighbour (a Chapter or a Part): the
  * start of the line it goes before. Null if it can't go that way, or `index` isn't a Chapter.
  */
-export function neighbourDest(items: Item[], index: number, direction: -1 | 1, length: number): number | null {
+export function neighbourDest(items: Entry[], index: number, direction: -1 | 1, length: number): number | null {
   if (items[index]?.kind !== "chapter") return null;
   if (direction === -1) return index > 0 ? items[index - 1].from : null;
   if (index >= items.length - 1) return null;

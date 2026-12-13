@@ -1,6 +1,7 @@
 // A Work's text as it reads (GLOSSARY.md: Paragraph, Gap, Word, Footnote): its passages, its
-// Words, where a capital is expected, and where each character as it reads came from in the text
-// as typed, so a Suggestion edits the real source. Emphasis and strong are seen through, `--`,
+// Words, where a capital is expected, its sentences, its counts (what a range has starting in it:
+// the word count's line and the Chapter list), and where each character as it reads came from in
+// the text as typed, so a Suggestion edits the real source. Emphasis and strong are seen through, `--`,
 // `---` and `...` read as their glyphs, a heading without its `=`s and a Story element's text
 // without its `#name(…)[` and `]`; comments, code, raw, maths, labels, links and Inclusions are
 // breaks (`BREAK`) that are never read.
@@ -228,7 +229,8 @@ export interface ReadText {
 class MappedText implements ReadText {
   constructor(
     readonly text: string,
-    private readonly starts: ArrayLike<number>,
+    /** Where each character starts and ends in the source. */
+    readonly starts: ArrayLike<number>,
     private readonly ends: ArrayLike<number>,
     /** Where an empty text is in the source. */
     private readonly origin: number,
@@ -302,6 +304,8 @@ export interface Passage {
   readonly next: Passage | null;
   /** Its Words, in order. */
   words(): readonly Word[];
+  /** Its sentences, in order; a heading has none. */
+  sentences(): readonly Sentence[];
   /** Its text as it reads, its source positions relative to `from`. */
   read(): ReadText;
 }
@@ -321,24 +325,64 @@ export type Word = {
   end: number;
   /** Equal for two Words with no heading, Story element, Gap, Footnote or Inclusion edge between them. */
   stretch: number;
+  /** The sentence it's in; null exactly in a heading. */
+  sentence: Sentence | null;
 };
 
-/** A Work's text as it reads. Ranges are in the source; a Word is in one if it starts there. */
+/**
+ * A sentence: never across a passage's edge, and never in a heading. It ends at `.`, `!`, `?` or
+ * `…` (and any closing quotes or brackets) when the next one starts, so `She said, "Wait here."`
+ * is one; a title ("Mr.") or an initial ends none.
+ */
+export type Sentence = {
+  /** Where it is in the source, without the spaces around it. */
+  from: number;
+  to: number;
+  passage: Passage;
+  /** Where it is in `passage.read().text`. */
+  at: number;
+  end: number;
+  /** Its Words, in order: at least one. */
+  words: readonly Word[];
+};
+
+/** How much text there is, as it reads: what a range has starting in it. */
+export type Counts = {
+  words: number;
+  sentences: number;
+  /** Characters as they read, never a line break (an emoji is one); with and without spaces. */
+  characters: number;
+  charactersNoSpaces: number;
+  /** Of `words`, those in Footnotes' text. */
+  footnoteWords: number;
+};
+
+/** A Work's text as it reads. Ranges are in the source; a Word, a sentence or a character is in one if it starts there. */
 export interface Prose {
   /** The passages overlapping `from`..`to`, in reading order. */
   passages(from?: number, to?: number): readonly Passage[];
   /** The Words starting in `from`..`to`, in reading order. */
   words(from?: number, to?: number): readonly Word[];
+  /** The sentences starting in `from`..`to`, in reading order. */
+  sentences(from?: number, to?: number): readonly Sentence[];
   /** The Word over `pos` in the source, if any. */
   wordAt(pos: number): Word | null;
+  /** The Words, sentences and characters starting in `from`..`to`. */
+  counts(from?: number, to?: number): Counts;
 }
 
 /** A passage as it reads, relative to its start: kept by its source text. */
 type PassageRead = {
   text: MappedText;
-  words: { at: number; end: number; from: number; to: number; text: string; capitalExpected: boolean; cut: number }[];
+  /** `sentence`: its index in `sentences`. */
+  words: { at: number; end: number; from: number; to: number; text: string; capitalExpected: boolean; cut: number; sentence: number }[];
+  /** Its sentences (if it isn't a heading), each with at least one Word. */
+  sentences: { at: number; end: number; from: number; to: number }[];
   /** How many edges (seams and edge BREAKs) it has. */
   cuts: number;
+  /** How many characters it has as it reads, and how many of them are spaces. */
+  characters: number;
+  spaces: number;
 };
 
 /** What's read of a passage: headings and Story elements' text too. */
@@ -383,6 +427,49 @@ function capitalExpectedAt(text: string, at: number, edges: Set<number>): boolea
   return j >= 0 && endsSentence(text, j);
 }
 
+/** Where a sentence can end: its marks, then any closing quotes or brackets. */
+const SENTENCE_END = /[.!?…]+["'”’»)\]]*/gu;
+/** What starts the next sentence after an end mark: a capital, a digit, an opening quote or bracket, a dash. */
+const SENTENCE_START = /[\p{Lu}\p{Lt}\p{N}"'“‘«„(\[¿¡—–-]/u;
+/** Nothing to read: a space or a break. */
+const isBlank = (c: string) => c === BREAK || isSpace(c);
+
+/**
+ * The stretches of a passage's read text that are sentences, without the blanks around them. One
+ * ends at an end mark (and its closing quotes) followed by a blank and then something that starts
+ * a sentence, or by nothing: so in `“Go!” she said.` the `!` ends nothing, nor does a `.` inside a
+ * word or a number ("U.S.", "3.50"), after a title or after an initial.
+ */
+function sentenceSpans(text: string): [number, number][] {
+  const out: [number, number][] = [];
+  const add = (a: number, b: number) => {
+    while (a < b && isBlank(text[a])) a++;
+    while (b > a && isBlank(text[b - 1])) b--;
+    if (b > a) out.push([a, b]);
+  };
+  let from = 0;
+  for (const m of text.matchAll(SENTENCE_END)) {
+    const stop = m.index + m[0].length;
+    if (stop < text.length && !isBlank(text[stop])) continue;
+    let next = stop;
+    while (next < text.length && isBlank(text[next])) next++;
+    if (next < text.length && !SENTENCE_START.test(text[next])) continue;
+    if (text[m.index] === "." && !endsSentence(text, m.index)) continue;
+    add(from, stop);
+    from = stop;
+  }
+  add(from, text.length);
+  return out;
+}
+
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+/** Is the read character at `i` one that's counted: not a break or a line break, and not the second half of an emoji? */
+function counted(text: string, i: number): boolean {
+  const c = text[i];
+  return c !== BREAK && c !== "\n" && c !== "\r" && !isLowSurrogate(text.charCodeAt(i));
+}
+
 /** Reads one passage's source text, relative to its start. */
 function readPassage(key: string): PassageRead {
   const p = readPara(key, 0, key.length, ALL);
@@ -406,10 +493,27 @@ function readPassage(key: string): PassageRead {
         text: p.text.slice(at, end).replace(/’/g, "'"),
         capitalExpected: capitalExpectedAt(p.text, at, edges),
         cut,
+        sentence: -1,
       });
     }
   }
-  return { text: new MappedText(p.text, p.from, p.to, 0), words, cuts: cutsAt.length };
+  // Sentences, each with at least one Word.
+  const sentences: PassageRead["sentences"] = [];
+  let w = 0;
+  for (const [at, end] of sentenceSpans(p.text)) {
+    while (w < words.length && words[w].at < at) w++;
+    if (w >= words.length || words[w].at >= end) continue;
+    for (; w < words.length && words[w].at < end; w++) words[w].sentence = sentences.length;
+    sentences.push({ at, end, from: p.from[at], to: p.to[end - 1] });
+  }
+  let characters = 0;
+  let spaces = 0;
+  for (let i = 0; i < p.text.length; i++) {
+    if (!counted(p.text, i)) continue;
+    characters++;
+    if (isSpace(p.text[i])) spaces++;
+  }
+  return { text: new MappedText(p.text, p.from, p.to, 0), words, sentences, cuts: cutsAt.length, characters, spaces };
 }
 
 class SourcePassage implements Passage {
@@ -424,6 +528,9 @@ class SourcePassage implements Passage {
   ) {}
   words(): readonly Word[] {
     return this.prose.wordsOf(this);
+  }
+  sentences(): readonly Sentence[] {
+    return this.prose.sentencesOf(this);
   }
   read(): ReadText {
     return this.prose.readOf(this.key).text;
@@ -522,8 +629,9 @@ class ProseOfText implements Prose {
   private readonly list: SourcePassage[] = [];
   /** Only what this Prose's passages use, so what's kept never outgrows the Work. */
   readonly kept: Kept = { reads: new Map(), notes: new Map(), brackets: new Map() };
-  private all: Word[] | null = null;
-  private readonly byPassage = new Map<Passage, Word[]>();
+  private all: { words: Word[]; sentences: Sentence[] } | null = null;
+  private readonly byPassage = new Map<Passage, { words: Word[]; sentences: Sentence[] }>();
+  private total: Counts | null = null;
 
   constructor(private readonly text: string, private readonly paragraphs: Paragraphs, before: Kept | null) {
     const take = <T>(map: Map<string, T>, old: Map<string, T> | undefined, key: string, make: () => T): T => {
@@ -611,10 +719,11 @@ class ProseOfText implements Prose {
     return this.list.filter((p) => (a === b ? p.from <= a && a <= p.to : p.from < b && a < p.to));
   }
 
-  /** Every Word, in reading order, each with its stretch. */
-  private allWords(): Word[] {
+  /** Every Word, each with its stretch and sentence, and every sentence, in reading order. */
+  private allWords(): { words: Word[]; sentences: Sentence[] } {
     if (this.all) return this.all;
     const all: Word[] = [];
+    const allSentences: Sentence[] = [];
     let fresh = 0;
     /** The stretch the Paragraphs' own text is in (a Footnote's is apart); -1 before the first. */
     let main = -1;
@@ -628,6 +737,10 @@ class ProseOfText implements Prose {
         afterHeading = p.kind === "heading";
         stretch = main;
       }
+      // A heading has no sentences.
+      const sentences: (Sentence & { words: Word[] })[] = p.kind === "heading"
+        ? []
+        : r.sentences.map((s) => ({ from: p.from + s.from, to: p.from + s.to, passage: p, at: s.at, end: s.end, words: [] }));
       const mine: Word[] = [];
       let cut = 0;
       for (const w of r.words) {
@@ -635,27 +748,83 @@ class ProseOfText implements Prose {
           stretch = fresh++;
           cut = w.cut;
         }
-        mine.push({ from: p.from + w.from, to: p.from + w.to, text: w.text, capitalExpected: w.capitalExpected, passage: p, at: w.at, end: w.end, stretch });
+        const sentence = sentences[w.sentence] ?? null;
+        const word: Word = { from: p.from + w.from, to: p.from + w.to, text: w.text, capitalExpected: w.capitalExpected, passage: p, at: w.at, end: w.end, stretch, sentence };
+        sentence?.words.push(word);
+        mine.push(word);
       }
       if (r.cuts > cut) stretch = fresh++;
       if (p.kind !== "note") main = stretch;
-      this.byPassage.set(p, mine);
+      this.byPassage.set(p, { words: mine, sentences });
       all.push(...mine);
+      allSentences.push(...sentences);
     }
-    return (this.all = all);
+    return (this.all = { words: all, sentences: allSentences });
   }
 
   wordsOf(p: Passage): readonly Word[] {
     this.allWords();
-    return this.byPassage.get(p) ?? [];
+    return this.byPassage.get(p)?.words ?? [];
+  }
+
+  sentencesOf(p: Passage): readonly Sentence[] {
+    this.allWords();
+    return this.byPassage.get(p)?.sentences ?? [];
   }
 
   words(from?: number, to?: number): readonly Word[] {
-    const all = this.allWords();
+    const all = this.allWords().words;
     if (from === undefined && to === undefined) return all;
     const a = from ?? -Infinity;
     const b = to ?? Infinity;
     return all.filter((w) => a <= w.from && w.from < b);
+  }
+
+  sentences(from?: number, to?: number): readonly Sentence[] {
+    const all = this.allWords().sentences;
+    if (from === undefined && to === undefined) return all;
+    const a = from ?? -Infinity;
+    const b = to ?? Infinity;
+    return all.filter((s) => a <= s.from && s.from < b);
+  }
+
+  counts(from?: number, to?: number): Counts {
+    const whole = from === undefined && to === undefined;
+    if (whole && this.total) return this.total;
+    const a = from ?? -Infinity;
+    const b = to ?? Infinity;
+    const out: Counts = { words: 0, sentences: 0, characters: 0, charactersNoSpaces: 0, footnoteWords: 0 };
+    let spaces = 0;
+    this.allWords();
+    for (const p of this.list) {
+      if (!(p.from < b && a < p.to)) continue;
+      const r = this.readOf(p.key);
+      const mine = this.byPassage.get(p)!;
+      const note = p.kind === "note";
+      if (a <= p.from && p.to <= b) {
+        out.words += mine.words.length;
+        out.sentences += mine.sentences.length;
+        out.characters += r.characters;
+        spaces += r.spaces;
+        if (note) out.footnoteWords += mine.words.length;
+        continue;
+      }
+      // Only some of it: what starts in the range.
+      const inside = (pos: number) => a <= pos && pos < b;
+      const words = mine.words.filter((w) => inside(w.from)).length;
+      out.words += words;
+      if (note) out.footnoteWords += words;
+      out.sentences += mine.sentences.filter((s) => inside(s.from)).length;
+      const { text, starts } = r.text;
+      for (let i = 0; i < text.length; i++) {
+        if (!counted(text, i) || !inside(p.from + starts[i])) continue;
+        out.characters++;
+        if (isSpace(text[i])) spaces++;
+      }
+    }
+    out.charactersNoSpaces = out.characters - spaces;
+    if (whole) this.total = out;
+    return out;
   }
 
   wordAt(pos: number): Word | null {
