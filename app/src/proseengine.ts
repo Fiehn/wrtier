@@ -8,7 +8,7 @@
 // Pure: no DOM and no Tauri, so it runs in a worker and in the tests.
 
 import type { Reader } from "./inclusions";
-import { namesOf, read, statsOf, type Names, type Reading, type Stats, type TagWord } from "./prosestats";
+import { namesOf, read, statsOf, type Names, type StatsText, type Stats, type TagWord } from "./prosestats";
 
 /** What the stats are asked for: the whole Work (for its names), the stretch they're of (null: the whole Work), and the Work's settings. */
 export type Request = {
@@ -41,8 +41,8 @@ export class ProseEngine {
   private families = new Map<string, string>();
   private commons = new Map<string, Set<string> | null>();
   /** The last few texts read, and the names of the last Work read whole. */
-  private readings: { reader: Reader; reading: Reading }[] = [];
-  private names: { reading: Reading; english: boolean; names: Names } | null = null;
+  private readings: { reader: Reader; reading: StatsText }[] = [];
+  private names: { reading: StatsText; english: boolean; names: Names } | null = null;
 
   /** Forgets the common words (a Dictionary was downloaded, updated or removed). */
   forgetCommon() {
@@ -50,7 +50,7 @@ export class ProseEngine {
   }
 
   /** A text read, or the same reading as last time if it hasn't changed. */
-  private readingOf(reader: Reader): Reading {
+  private statsTextOf(reader: Reader): StatsText {
     const same = this.readings.find((r) => r.reader.text === reader.text && r.reader.paragraphs === reader.paragraphs
       && JSON.stringify(r.reader.pieces) === JSON.stringify(reader.pieces));
     if (same) return same.reading;
@@ -60,13 +60,13 @@ export class ProseEngine {
     return reading;
   }
 
-  private namesOf(whole: Reading, english: boolean): Names {
+  private namesOf(whole: StatsText, english: boolean): Names {
     if (this.names?.reading !== whole || this.names.english !== english) this.names = { reading: whole, english, names: namesOf(whole, english) };
     return this.names.names;
   }
 
   /** What `reading` needs that isn't known, in `language`. */
-  private need(reading: Reading, language: string): Need {
+  private need(reading: StatsText, language: string): Need {
     if (!isEnglishLanguage(language)) return { words: [], passages: [], common: this.commons.has(language) ? null : language };
     return {
       words: [...new Set(reading.tokens.map((t) => t.key))].filter((w) => !this.families.has(w)),
@@ -77,8 +77,8 @@ export class ProseEngine {
 
   async stats(req: Request, ask: Ask): Promise<Stats> {
     const english = isEnglishLanguage(req.language);
-    const whole = this.readingOf(req.whole);
-    const reading = req.scope ? this.readingOf(req.scope) : whole;
+    const whole = this.statsTextOf(req.whole);
+    const reading = req.scope ? this.statsTextOf(req.scope) : whole;
     const need = this.need(reading, req.language);
     if (need.words.length || need.passages.length || need.common !== null) {
       const answer = await ask(need);

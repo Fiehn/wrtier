@@ -44,13 +44,13 @@ export type Token = {
   /** The sentence it's in (-1: a heading), and its stretch between edges (Inclusions' too). */
   sentence: number;
   segment: number;
-  /** The passage Harper types it in (an index into `Reading.passages`), and where it starts in that text. */
+  /** The passage Harper types it in (an index into `StatsText.passages`), and where it starts in that text. */
   passage: number;
   inPassage: number;
 };
 
-/** The text read: its words, sentences, and the passages Harper is sent to type them (`ReadText.line`). */
-export type Reading = {
+/** A Work's text as the Prose stats read it: its words, sentences, and the passages Harper is sent to type them (`ReadText.line`). */
+export type StatsText = {
   reader: Reader;
   prose: Prose;
   tokens: Token[];
@@ -83,13 +83,13 @@ const shown = (s: Sentence) => s.passage.read().text.slice(s.at, s.end).replace(
  * Reads a Work's text (or some of it): its words, its sentences, and the passages Harper types.
  * `previous`: an earlier reading of the same Work, whose passages still here aren't read again.
  */
-export function read(reader: Reader, previous?: Reading): Reading {
+export function read(reader: Reader, previous?: StatsText): StatsText {
   const prose = readProse(reader.text, reader.paragraphs, previous?.prose);
   // Where an Inclusion's text starts and ends: no Echo or Repeated phrase runs across.
   const inclusionEdges = reader.pieces.filter((p) => p.inclusion).flatMap((p) => [p.from, p.to]).sort((a, b) => a - b);
 
   const sentenceIndex = new Map<Sentence, number>();
-  const sentences: Reading["sentences"] = prose.sentences().map((s, i) => {
+  const sentences: StatsText["sentences"] = prose.sentences().map((s, i) => {
     sentenceIndex.set(s, i);
     return { from: s.from, to: s.to, text: shown(s), words: [] };
   });
@@ -141,7 +141,7 @@ export type Names = { names: Set<string>; lower: Set<string> };
 /** A word as a name is kept: as typed, without an English possessive ("Anna's" → "Anna"). */
 const nameForm = (t: Token, english: boolean) => (english ? t.word.text.replace(/'s$|'$/, "") : t.word.text);
 
-export function namesOf(reading: Reading, english: boolean): Names {
+export function namesOf(reading: StatsText, english: boolean): Names {
   const names = new Set<string>();
   const lower = new Set<string>();
   for (const t of reading.tokens) {
@@ -164,7 +164,7 @@ function isName(t: Token, names: Names, english: boolean): boolean {
 export type Place = { from: number; to: number; included: string | null };
 
 /**
- * Where each word read is in the editor (indexes as in `Reading.tokens`): `inc` is the index of
+ * Where each word read is in the editor (indexes as in `StatsText.tokens`): `inc` is the index of
  * the Inclusion's label in `labels` for a word in its text, else -1. Typed arrays, so the stats
  * go from a worker to the page without copying a place for every word.
  */
@@ -250,7 +250,7 @@ export function placeOf(reader: Reader, from: number, to: number): Place {
 }
 
 /** Each word's type where it stands, from Harper's answer for its passage. */
-function tagsOf(reading: Reading, opts: Options): (string | undefined)[] {
+function tagsOf(reading: StatsText, opts: Options): (string | undefined)[] {
   const out: (string | undefined)[] = new Array(reading.tokens.length);
   if (!opts.english) return out;
   let at = -1;
@@ -270,7 +270,7 @@ function tagsOf(reading: Reading, opts: Options): (string | undefined)[] {
 }
 
 /** The stats of what was read. */
-export function statsOf(reading: Reading, opts: Options): Stats {
+export function statsOf(reading: StatsText, opts: Options): Stats {
   const { tokens } = reading;
   const tags = tagsOf(reading, opts);
   const name = tokens.map((t) => isName(t, opts.names, opts.english));
@@ -349,7 +349,7 @@ export function statsOf(reading: Reading, opts: Options): Stats {
 }
 
 /** Where each word read is in the editor. */
-function positionsOf(reading: Reading): Positions {
+function positionsOf(reading: StatsText): Positions {
   const { tokens, reader } = reading;
   const n = tokens.length;
   const positions: Positions = { from: new Int32Array(n), to: new Int32Array(n), inc: new Int32Array(n), labels: [] };
@@ -378,7 +378,7 @@ const MAX_PHRASE = 6;
 const MIN_USES = 3;
 
 /** Runs of words with nothing but spaces (or a hyphen) between them, in one sentence and one stretch between edges. */
-function runsOf(reading: Reading): number[][] {
+function runsOf(reading: StatsText): number[][] {
   const { tokens } = reading;
   const runs: number[][] = [];
   let run: number[] = [];
@@ -396,7 +396,7 @@ function runsOf(reading: Reading): number[][] {
   return runs;
 }
 
-function phrasesOf(reading: Reading, common: boolean[]): Phrase[] {
+function phrasesOf(reading: StatsText, common: boolean[]): Phrase[] {
   const { tokens } = reading;
   const runs = runsOf(reading);
   // Each word as a number, and each run of words as a hash of them (small enough to be a small
@@ -466,7 +466,7 @@ function phrasesOf(reading: Reading, common: boolean[]): Phrase[] {
 
 // ---- Sentences ----
 
-function sentenceStats(reading: Reading, family: string[]): SentenceStats {
+function sentenceStats(reading: StatsText, family: string[]): SentenceStats {
   const { sentences, tokens, reader } = reading;
   const count = sentences.length;
   const allWords = tokens.length;

@@ -10,7 +10,7 @@
 // group updates in place and the rest stays where it was.
 
 import type { Text } from "@codemirror/state";
-import { endOf, matchesIn, readingOfText, startOf, type Query, type Reading } from "./find";
+import { endOf, matchesIn, readingOfText, startOf, type Query, type Haystack } from "./find";
 import { entriesIn, itemAt, type Entry } from "./chapters";
 import type { ElementInfo } from "./elements";
 
@@ -37,7 +37,7 @@ export type VaultWork = { id: string; name: string; problem: string | null; colo
 // ---- Matching (pure) ----
 
 /** Up to `room` characters either side of a match, cut at a space, within its paragraph. */
-export function snippetAt(reading: Reading, a: number, b: number, room = 48): Snippet {
+export function snippetAt(reading: Haystack, a: number, b: number, room = 48): Snippet {
   const text = reading.text;
   const lineStart = text.lastIndexOf("\n", a - 1) + 1;
   let lineEnd = text.indexOf("\n", b);
@@ -62,7 +62,7 @@ export function snippetAt(reading: Reading, a: number, b: number, room = 48): Sn
 }
 
 /** Every match of `query` in a Work's text, in reading order, each with its Chapter's title. */
-export function matchesInWork(reading: Reading, chapters: Entry[], query: Query): VaultMatch[] {
+export function matchesInWork(reading: Haystack, chapters: Entry[], query: Query): VaultMatch[] {
   return matchesIn(reading.text, query).map(([a, b]) => {
     const from = startOf(reading, a);
     const at = itemAt(chapters, from);
@@ -100,7 +100,7 @@ export type FindInVaultHooks = {
 };
 
 /** A Work's text as last read, how it reads, and its Chapters. */
-type Known = { stamp: string | null; text: Text | string; elements: string; reading: Reading; chapters: Entry[] };
+type Known = { stamp: string | null; text: Text | string; elements: string; reading: Haystack; chapters: Entry[] };
 
 /** A Work with matches, or one that couldn't be searched. */
 type Found = { work: VaultWork; total: number; matches: VaultMatch[] };

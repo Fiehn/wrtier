@@ -29,7 +29,7 @@ const BREAK = "\u0000";
 type Seg = { at: number; len: number; from: number; to: number };
 
 /** Text as it reads, mapped back to the text as typed. */
-export type Reading = { text: string; segs: Seg[] };
+export type Haystack = { text: string; segs: Seg[] };
 
 type Cut = { from: number; to: number } & ({ kind: "hide" | "break" } | { kind: "glyph"; glyph: string });
 
@@ -59,7 +59,7 @@ class Marks {
     this.glyphs.set(from, { to, glyph });
   }
 
-  read(): Reading {
+  read(): Haystack {
     const { text, mark, glyphs } = this;
     const n = text.length;
     const pieces: string[] = [];
@@ -99,7 +99,7 @@ class Marks {
 }
 
 /** `text` as it reads, given what's hidden, what shows as a glyph, and where matches stop. */
-export function readingOf(text: string, cuts: Cut[]): Reading {
+export function readingOf(text: string, cuts: Cut[]): Haystack {
   const marks = new Marks(text);
   for (const cut of cuts) {
     if (cut.kind === "glyph") marks.glyph(cut.from, cut.to, cut.glyph);
@@ -109,7 +109,7 @@ export function readingOf(text: string, cuts: Cut[]): Reading {
 }
 
 /** The segment holding the character at `i` as it reads. */
-function segAt(r: Reading, i: number): Seg {
+function segAt(r: Haystack, i: number): Seg {
   let lo = 0;
   let hi = r.segs.length - 1;
   while (lo < hi) {
@@ -123,7 +123,7 @@ function segAt(r: Reading, i: number): Seg {
 const isPlain = (s: Seg) => s.len === s.to - s.from;
 
 /** Where the character at `i` (as it reads) starts in the text as typed. */
-export function startOf(r: Reading, i: number): number {
+export function startOf(r: Haystack, i: number): number {
   if (r.segs.length === 0) return 0;
   const s = segAt(r, Math.min(i, r.text.length - 1));
   if (i >= r.text.length) return s.to;
@@ -131,14 +131,14 @@ export function startOf(r: Reading, i: number): number {
 }
 
 /** Where the text up to `i` (as it reads) ends in the text as typed: just after character `i - 1`. */
-export function endOf(r: Reading, i: number): number {
+export function endOf(r: Haystack, i: number): number {
   if (i <= 0) return startOf(r, 0);
   const s = segAt(r, i - 1);
   return isPlain(s) ? s.from + (i - s.at) : s.to;
 }
 
 /** Included text as its block shows it: headings without their `=` marks (inclusions.ts `readable`). */
-export function includedReading(text: string): Reading {
+export function includedTextHaystack(text: string): Haystack {
   const cuts: Cut[] = [];
   let at = 0;
   for (const line of text.split("\n")) {
@@ -150,7 +150,7 @@ export function includedReading(text: string): Reading {
 }
 
 /** The editor's own text as the view shows it: as it reads in the Formatted view, as typed in the Raw view. */
-export function readingOfState(state: EditorState): Reading {
+export function readingOfState(state: EditorState): Haystack {
   const doc = state.doc.toString();
   const marks = new Marks(doc);
   // An Inclusion's character: its text is searched apart.
@@ -202,7 +202,7 @@ export function readingOfState(state: EditorState): Reading {
  * open at all (Find in Vault). `elements`: the Style library's Story elements, whose calls show
  * as chips and stop a match, as in the editor.
  */
-export function readingOfText(doc: string | Text, elements: ElementInfo[]): Reading {
+export function readingOfText(doc: string | Text, elements: ElementInfo[]): Haystack {
   const state = EditorState.create({ doc, extensions: [readingFields, elementsFacet.of(elements)] });
   return readingOfState(state);
 }
@@ -271,12 +271,12 @@ function ownAnnotations(v: InclusionView): AnnotationShown[] {
 }
 
 /** What an Inclusion's block is searched as: its text as the block shows it, or its Raw view line. */
-function includedHaystack(v: InclusionView, raw: boolean): Reading {
-  return raw ? readingOf(rawLine(v), []) : includedReading(v.text);
+function includedHaystack(v: InclusionView, raw: boolean): Haystack {
+  return raw ? readingOf(rawLine(v), []) : includedTextHaystack(v.text);
 }
 
 /** Every match in a state, own text and included text, in the order they read. */
-export function findAll(state: EditorState, reading: Reading, query: Query, scope: { from: number; to: number } | null): FindMatch[] {
+export function findAll(state: EditorState, reading: Haystack, query: Query, scope: { from: number; to: number } | null): FindMatch[] {
   const inScope = (from: number, to: number) => !scope || (from >= scope.from && to <= scope.to);
   const out: FindMatch[] = [];
   for (const [a, b] of matchesIn(reading.text, query)) {
@@ -296,7 +296,7 @@ export function findAll(state: EditorState, reading: Reading, query: Query, scop
     }
     // The Work's own Annotations on the included text: their text, as it reads.
     for (const n of raw ? [] : ownAnnotations(v)) {
-      const reading = annotationReading(n.body);
+      const reading = annotationHaystack(n.body);
       for (const [a, b] of matchesIn(reading.text, query)) {
         const m: FindMatch = { from: v.at, to: v.at + 1, read: null, included: null, annotation: { at: v.at, id: n.id, body: n.body, read: [a, b] } };
         inner.set(m, n.at);
@@ -373,13 +373,13 @@ export function wordEdits(old: string, next: string): { from: number; to: number
 }
 
 /** An Annotation's text as it reads (its markup seen through), remembered by text. */
-const annotationReadings = new Map<string, Reading>();
-export function annotationReading(body: string): Reading {
-  let r = annotationReadings.get(body);
+const annotationHaystacks = new Map<string, Haystack>();
+export function annotationHaystack(body: string): Haystack {
+  let r = annotationHaystacks.get(body);
   if (!r) {
     r = readingOfText(body, []);
-    if (annotationReadings.size > 500) annotationReadings.clear();
-    annotationReadings.set(body, r);
+    if (annotationHaystacks.size > 500) annotationHaystacks.clear();
+    annotationHaystacks.set(body, r);
   }
   return r;
 }
@@ -398,7 +398,7 @@ export function replacedAnnotations(matches: FindMatch[], replacement: string, m
   }
   const out: { id: string; body: string }[] = [];
   for (const [id, { body, reads }] of byId) {
-    const reading = annotationReading(body);
+    const reading = annotationHaystack(body);
     const edits = reads.flatMap((read) => replacementChanges(reading, { from: 0, to: 0, read, included: null }, replacement, matchCase));
     let next = body;
     for (const e of edits.sort((a, b) => b.from - a.from)) next = next.slice(0, e.from) + e.insert + next.slice(e.to);
@@ -408,7 +408,7 @@ export function replacedAnnotations(matches: FindMatch[], replacement: string, m
 }
 
 /** The changes to the editor's text that replace one own-text match, as a reader would expect. */
-export function replacementChanges(reading: Reading, match: FindMatch, replacement: string, matchCase: boolean): { from: number; to: number; insert: string }[] {
+export function replacementChanges(reading: Haystack, match: FindMatch, replacement: string, matchCase: boolean): { from: number; to: number; insert: string }[] {
   if (!match.read) return [];
   const [ra, rb] = match.read;
   const matched = reading.text.slice(ra, rb);
@@ -428,7 +428,7 @@ type FindState = {
   /** "In selection": only matches inside this, followed through edits. */
   scope: { from: number; to: number } | null;
   /** The own text as it reads, for replacing. */
-  reading: Reading | null;
+  reading: Haystack | null;
   matches: FindMatch[];
   /** The current match (an index into `matches`), -1 if there are none. */
   current: number;

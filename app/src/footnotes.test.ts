@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { parseMarkup } from "./markup";
 import { footnoteSpans, footnoteText, footnotesInText, insertFootnote, numberFootnotes, withoutFootnotes } from "./footnotes";
-import { passagesOf, readPara } from "./prose";
 import { checkDialogue } from "./dialogue";
 import { editsFor, wordsToCheck } from "./spelling";
 import { readProse } from "./prose";
@@ -89,22 +88,9 @@ describe("Insert footnote", () => {
   });
 });
 
-describe("reading for the Mods", () => {
-  it("reads the sentence around a Footnote as if it weren't there", () => {
-    const source = '"Wait,"#footnote[A Danish idiom.] she said.';
-    expect(readPara(source, 0, source.length).text).toBe('"Wait," she said.');
-  });
-
-  it("reads each Footnote's text as a passage of its own, after its paragraph", () => {
-    const source = "One#footnote[two #footnote[three]] four.\n\nFive.";
-    expect(passagesOf(source).map((p) => [source.slice(p.start, p.end), p.note])).toEqual([
-      ["One#footnote[two #footnote[three]] four.", false],
-      ["two #footnote[three]", true],
-      ["three", true],
-      ["Five.", false],
-    ]);
-  });
-
+// How a Footnote is read (its own passage, the sentence around it reading as if it weren't there)
+// is prose.test.ts's; these are the Mods keeping to it.
+describe("the Mods and a Footnote", () => {
   it("keeps a Dialogue tag after a Footnote a Dialogue tag", () => {
     expect(checkDialogue(readProse('"Wait,"#footnote[A Danish idiom.] she said.', "blank"))).toEqual([]);
     // Without the Footnote taken out, a period before the tag is still found.

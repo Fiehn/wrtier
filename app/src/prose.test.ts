@@ -166,6 +166,27 @@ const TABLE: Record<string, Row> = {
       sentences: ["One.", "Two.", "Three."],
     },
   },
+  "A blank line inside a Footnote's text is no Gap either": {
+    text: "One.#footnote[A.\n\nB.] Two.\n\nThree.",
+    line: {
+      // Cut by its Paragraph ends, the Footnote's brackets are read as code, as a Story element's are.
+      passages: ['paragraph "One.#footnote[A." → 1', 'paragraph "B.] Two."', 'paragraph gap "Three."'],
+      words: "[a] ^One [b] ^A ^B [c] ^Two [d] ^Three",
+      sentences: ["One.", "A.", "B.] Two.", "Three."],
+    },
+  },
+  "A blank line is a Gap only between two lines of prose": {
+    text: "\n\n= Rain\n\nIt fell.\n\n#scene-break()\n\nIt rose.\n\n- a list\n\nVerse,\\\n\nProse.\n\n// a comment\n\n*Bold*, she said.\n\n[sic] it was.\n\n= Snow\n\n",
+    line: {
+      passages: [
+        'heading "= Rain" → 1', 'paragraph "It fell." → 2', 'paragraph "#scene-break()" → 3', 'paragraph "It rose." → 4',
+        'paragraph "- a list" → 5', 'paragraph "Verse,\\\\" → 6', 'paragraph "Prose." → 7', 'paragraph "// a comment" → 8',
+        'paragraph "*Bold*, she said."', 'paragraph gap "[sic] it was." → 10', 'heading "= Snow"',
+      ],
+      words: "[a] ^Rain [b] ^It fell [c] ^It rose ^a list ^Verse ^Prose ^Bold she said [d] ^sic it was [e] ^Snow",
+      sentences: ["It fell.", "It rose.", "a list", "Verse,", "Prose.", "Bold*, she said.", "[sic] it was."],
+    },
+  },
   "A capital is expected where a sentence or quoted speech starts, but not after a title or an initial": {
     text: 'She said, "Wait here." Then Mr. Kvothe and J. R. Tolkien left. “Hi,” Anna said.',
     both: {

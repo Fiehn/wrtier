@@ -16,13 +16,14 @@
 // Dialogue tag), and a Word never runs across the seam it leaves. Each passage is read on first
 // request and kept by its source text, so after an edit only the passage edited is read again.
 //
-// Every Mod reads through `Prose`. The older public readers below (`readPara`, `passagesOf`,
-// `notesOf`) have no callers left but their own tests; `readPara` is also what a passage is read with.
+// It owns the rules for where Paragraphs end and where Gaps are as the text reads (the rules for
+// writing a Paragraph setting are paragraphs.ts's), what a Word is, where a sentence ends and
+// where a capital is expected. Every Mod, the count line, the Chapter list and the Prose stats
+// read through `Prose`; nothing else splits a Work's text.
 
 import { parseMarkup } from "./markup";
-import { continues, endsParagraph, isProse, paragraphBreak, paragraphsOf, type Paragraphs } from "./paragraphs";
+import { continues, endsParagraph, paragraphBreak, type Paragraphs } from "./paragraphs";
 
-export { paragraphsOf };
 export type { Paragraphs };
 
 /** Where nothing is read: a comment, code, a Story element, an Inclusion. Never part of a word or a sentence. */
@@ -31,48 +32,56 @@ const INCLUSION = "￼"; // inclusions.ts
 /** Content blocks that are only formatting, read through like emphasis: `#emph[…]`. */
 const TRANSPARENT = new Set(["emph", "strong", "smallcaps", "underline", "strike", "overline", "highlight", "sub", "super", "text"]);
 
-/** A paragraph as it reads, each character mapped back to the stretch of source it stands for. */
-export type Para = {
+/**
+ * Is `line` a line of prose, which a Gap can stand next to (paragraphs.rs `is_prose`)? Not a
+ * heading, code or a Story element (`#…`), a comment, a list item, maths, raw text, an
+ * Inclusion, or the end of a bracket. (Exported for the editor's own Gap marks, paragraphview.ts.)
+ */
+export function isProse(line: string): boolean {
+  const t = line.trimStart();
+  return t !== "" && !/^[#=$`)\]}￼]/.test(t) && !t.startsWith("//") && !t.startsWith("/*")
+    && !/^[-+/] /.test(t) && !/^[-+]\s*$/.test(t);
+}
+
+/** A passage's source text as it reads, each character mapped back to the stretch of source it stands for. */
+type SourceRead = {
   text: string;
   /** Source start and end of each character as it reads. */
   from: number[];
   to: number[];
-  /** Where the paragraph is in the source. */
-  start: number;
-  end: number;
   /** Where a Footnote was taken out (indexes into `text`): no word runs across one. */
   seams: number[];
   /** The BREAKs (indexes into `text`) that are code, a Story element or an Inclusion: edges, unlike maths, raw text or a comment. */
   edges: number[];
 };
 
-/** What's read besides the prose: headings (without their `=`s), and the text inside Story elements. */
-export type Reading = { headings?: boolean; elements?: boolean };
-
 const PLAIN = 0;
 const HIDE = 1;
 const STOP = 2;
 const GLYPH = 3;
 
-export function readPara(source: string, start: number, end: number, reading: Reading = {}): Para {
-  const src = source.slice(start, end);
+/**
+ * Reads a passage's source text, positions relative to it. Headings (without their `=`s) and
+ * Story elements' text are read too, unless `running`: then each is skipped whole.
+ */
+function readSource(src: string, running: boolean): SourceRead {
   const n = src.length;
   const kind = new Uint8Array(n);
   /** Code and Inclusions: their BREAKs are edges. */
   const edge = new Uint8Array(n);
   const glyphs = new Map<number, { to: number; glyph: string }>();
-  const set = (from: number, to: number, k: number) => kind.fill(k, Math.max(0, from - start), Math.min(n, to - start));
+  const set = (from: number, to: number, k: number) => kind.fill(k, from, Math.min(n, to));
   /** Open content blocks: whether each is read through. */
   const blocks: boolean[] = [];
   let stopFrom = -1;
   const notes: { from: number; to: number }[] = [];
-  for (const span of parseMarkup(src, start)) {
+  for (const span of parseMarkup(src)) {
     switch (span.kind) {
       case "footnote":
         notes.push(span);
         break;
       case "heading":
-        if (reading.headings) set(span.mark[0], span.mark[1], HIDE);
+        if (!running) set(span.mark[0], span.mark[1], HIDE);
         else set(span.from, span.to, STOP);
         break;
       case "strong":
@@ -85,24 +94,24 @@ export function readPara(source: string, start: number, end: number, reading: Re
       case "list": set(span.from, span.to, HIDE); break;
       case "glyph":
         set(span.from, span.to, GLYPH);
-        glyphs.set(span.from - start, { to: span.to - start, glyph: span.glyph });
+        glyphs.set(span.from, { to: span.to, glyph: span.glyph });
         break;
       case "code": {
-        edge.fill(1, Math.max(0, span.from - start), Math.min(n, span.to - start));
-        const code = source.slice(span.from, span.to);
+        edge.fill(1, span.from, Math.min(n, span.to));
+        const code = src.slice(span.from, span.to);
         if (code.endsWith("[")) {
           const name = /^#([\p{L}_][\p{L}\p{N}_-]*)/u.exec(code)?.[1] ?? "";
           const through = TRANSPARENT.has(name) && blocks.every((b) => b);
           blocks.push(through);
           if (through) set(span.from, span.to, HIDE);
           else {
-            if (stopFrom === -1 && !reading.elements) stopFrom = span.from;
+            if (stopFrom === -1 && running) stopFrom = span.from;
             set(span.from, span.to, STOP);
           }
         } else if (code === "]" && blocks.length > 0) {
           const through = blocks.pop();
           if (through) set(span.from, span.to, HIDE);
-          else if (reading.elements) set(span.from, span.to, STOP);
+          else if (!running) set(span.from, span.to, STOP);
           else if (blocks.every((b) => b) && stopFrom !== -1) {
             set(stopFrom, span.to, STOP); // the whole Story element, its text too
             stopFrom = -1;
@@ -113,7 +122,7 @@ export function readPara(source: string, start: number, end: number, reading: Re
       default: set(span.from, span.to, STOP); // raw, comments, math, labels, links
     }
   }
-  if (stopFrom !== -1) set(stopFrom, end, STOP);
+  if (stopFrom !== -1) set(stopFrom, n, STOP);
   // A Story element whose text runs on past the passage (`#epigraph[` on a line of its own): the
   // `[` it opens and a `]` that closes one opened before the passage are its code too.
   const opened: number[] = [];
@@ -139,7 +148,7 @@ export function readPara(source: string, start: number, end: number, reading: Re
   const noteAt = new Set<number>();
   for (const f of notes) {
     set(f.from, f.to, HIDE);
-    noteAt.add(f.from - start);
+    noteAt.add(f.from);
   }
 
   let text = "";
@@ -151,15 +160,15 @@ export function readPara(source: string, start: number, end: number, reading: Re
     const k = kind[i];
     if (k === PLAIN) {
       text += src[i];
-      from.push(start + i);
-      to.push(start + i + 1);
+      from.push(i);
+      to.push(i + 1);
       i++;
     } else if (k === GLYPH) {
       const g = glyphs.get(i);
       if (!g) { i++; continue; }
       text += g.glyph;
-      from.push(start + i);
-      to.push(start + g.to);
+      from.push(i);
+      to.push(g.to);
       i = g.to;
     } else {
       let j = i + 1;
@@ -170,42 +179,13 @@ export function readPara(source: string, start: number, end: number, reading: Re
       if (k === STOP) {
         if (edge.subarray(i, j).includes(1)) edges.push(text.length);
         text += BREAK;
-        from.push(start + i);
-        to.push(start + j);
+        from.push(i);
+        to.push(j);
       }
       i = j;
     }
   }
-  return { text, from, to, start, end, seams, edges };
-}
-
-/**
- * A stretch of a Work's text read as a paragraph: a paragraph, or the text of a Footnote
- * (`note`). `gapBefore`: a Gap comes right before it (paragraphs.ts).
- */
-export type PassageRange = { start: number; end: number; note: boolean; gapBefore?: boolean };
-
-/** The Footnotes' texts in a stretch of source (nested ones too), as passages, in order. */
-export function notesOf(source: string, start: number, end: number): PassageRange[] {
-  if (!source.slice(start, end).includes("#footnote[")) return [];
-  return parseMarkup(source.slice(start, end), start)
-    .filter((s): s is Extract<typeof s, { kind: "footnote" }> => s.kind === "footnote")
-    .sort((a, b) => a.from - b.from)
-    .map((f) => ({ start: f.open[1], end: f.close[0], note: true }));
-}
-
-/**
- * Every passage of a Work's text: each Paragraph (`atLine`: they end at every line ending,
- * paragraphs.ts), followed by the text of each Footnote in it. `withGaps`: each says whether a
- * Gap comes before it.
- */
-export function passagesOf(source: string, atLine = false, withGaps = false): PassageRange[] {
-  const out: PassageRange[] = [];
-  for (const p of paragraphsOf(source, atLine, withGaps)) {
-    out.push({ ...p, note: false });
-    out.push(...notesOf(source, p.start, p.end));
-  }
-  return out;
+  return { text, from, to, seams, edges };
 }
 
 // ---- Read text, and Suggestions as edits to it ----
@@ -427,8 +407,6 @@ type PassageRead = {
   spaces: number;
 };
 
-/** What's read of a passage: headings and Story elements' text too. */
-const ALL: Reading = { headings: true, elements: true };
 const WORD = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
 /** Titles whose full stop doesn't end a sentence. */
 const TITLES = new Set(["Mr", "Mrs", "Ms", "Mx", "Dr", "Prof", "Rev", "St", "Sr", "Jr", "Capt", "Col", "Gen", "Lt", "Sgt"]);
@@ -482,7 +460,7 @@ const isBlank = (c: string) => c === BREAK || isSpace(c);
  * a sentence, or by nothing: so in `“Go!” she said.` the `!` ends nothing, nor does a `.` inside a
  * word or a number ("U.S.", "3.50"), after a title or after an initial.
  */
-function sentenceSpans(text: string): [number, number][] {
+function sentenceRanges(text: string): [number, number][] {
   const out: [number, number][] = [];
   const add = (a: number, b: number) => {
     while (a < b && isBlank(text[a])) a++;
@@ -514,7 +492,7 @@ function counted(text: string, i: number): boolean {
 
 /** Reads one passage's source text, relative to its start. */
 function readPassage(key: string): PassageRead {
-  const p = readPara(key, 0, key.length, ALL);
+  const p = readSource(key, false);
   const edges = new Set(p.edges);
   const cutsAt = [...p.seams, ...p.edges].sort((a, b) => a - b);
   const words: PassageRead["words"] = [];
@@ -542,7 +520,7 @@ function readPassage(key: string): PassageRead {
   // Sentences, each with at least one Word.
   const sentences: PassageRead["sentences"] = [];
   let w = 0;
-  for (const [at, end] of sentenceSpans(p.text)) {
+  for (const [at, end] of sentenceRanges(p.text)) {
     while (w < words.length && words[w].at < at) w++;
     if (w >= words.length || words[w].at >= end) continue;
     for (; w < words.length && words[w].at < end; w++) words[w].sentence = sentences.length;
@@ -578,7 +556,7 @@ class SourcePassage implements Passage {
     const r = this.prose.readOf(this.key);
     if (as === "all") return r.text;
     if (!r.running) {
-      const p = readPara(this.key, 0, this.key.length);
+      const p = readSource(this.key, true);
       r.running = new MappedText(p.text, p.from, p.to, 0);
     }
     return r.running;

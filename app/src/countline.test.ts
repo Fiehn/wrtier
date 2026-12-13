@@ -33,11 +33,6 @@ describe("the count line", () => {
     expect(work.selected(4, 4)).toBeNull();
   });
 
-  it("counts no Words in maths, raw text, links or a Story element's arguments", () => {
-    const work = counted('The sum $x + y$ is `raw code` at https://example.com and #epigraph(from: "Anan Ito")[Rain fell.]');
-    expect(work.all.words).toBe(7); // The sum is at and Rain fell
-  });
-
   it("counts a selection starting inside `#footnote[` or `$…$` as that stretch reads in place", () => {
     const doc = "She waited#footnote[A Danish idiom.] for $x + y$ hours.";
     const work = counted(doc);

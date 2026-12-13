@@ -1,6 +1,7 @@
 // Footnotes (GLOSSARY.md): `#footnote[…]` written in a Work's own text, Typst's own function, not
-// a Story element. What the editor, the Footnotes tab and the counts need to know about them:
-// where each one is, the number the editor gives it, and its text as it reads.
+// a Story element. What the editor, the Footnotes tab, Inclusions and the Chapter list need to know
+// about them: where each one is, the number the editor gives it, and its text as it reads (how a
+// Footnote is read for the Mods and the counts is prose.ts's).
 //
 // The editor numbers them 1, 2, 3… in the order the Work reads, counting the ones in its
 // Inclusions, whatever the Look does: the Page preview shows the printed number.
