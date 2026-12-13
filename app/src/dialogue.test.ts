@@ -182,6 +182,14 @@ describe("two speakers in one paragraph", () => {
     expect([f.rule, f.level, marked(text, f)]).toEqual(["speaker-change", "query", "he"]);
     expect(accept(text, f)).toBe('"Hi," she said.\n\n"Hello," he said.');
   });
+  it("starts the new paragraph with a line ending when Paragraphs end at every line ending", () => {
+    const text = '"Hi," she said. "Hello," he said.';
+    const [f] = checkDialogue(text, defaultOptions(), true);
+    expect(f.rule).toBe("speaker-change");
+    expect(accept(text, f)).toBe('"Hi," she said.\n"Hello," he said.');
+    // Each line is a Paragraph then: one speaker on each is fine.
+    expect(checkDialogue('"Hi," she said.\n"Hello," he said.', defaultOptions(), true)).toEqual([]);
+  });
   it("isn't the same speaker twice, or two kinds that may be one person", () => {
     expect(rules('"Hi," she said. "Again," she said.')).toEqual([]);
     expect(rules('I saw Anna there.\n\n"Hi," Anna said. "Again," she said.')).toEqual([]);

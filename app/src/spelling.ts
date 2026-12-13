@@ -55,10 +55,10 @@ function wordsOfPara(p: Para, out: SpellWord[]) {
   }
 }
 
-/** The words of a Work's text to check, in reading order (each Footnote's after its paragraph's). */
-export function wordsOf(source: string): SpellWord[] {
+/** The words of a Work's text to check, in reading order (each Footnote's after its paragraph's). `atLine`: its Paragraphs end at every line ending (paragraphs.ts). */
+export function wordsOf(source: string, atLine = false): SpellWord[] {
   const out: SpellWord[] = [];
-  for (const r of passagesOf(source)) wordsOfPara(readPara(source, r.start, r.end, READING), out);
+  for (const r of passagesOf(source, atLine)) wordsOfPara(readPara(source, r.start, r.end, READING), out);
   return out;
 }
 

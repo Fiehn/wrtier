@@ -26,6 +26,7 @@
 
 import { mappedProse, sentenceSpans, wordSpans, type Mapped } from "./counts";
 import type { Reader } from "./inclusions";
+import { paragraphsOf } from "./paragraphs";
 
 /** Harper's word types that make a use of a word a common one: "the", "she", "of", "and", "was", "to". */
 export const COMMON_TAGS = new Set(["DET", "PRON", "ADP", "CCONJ", "SCONJ", "AUX", "PART"]);
@@ -134,10 +135,11 @@ export function read(reader: Reader): Reading {
   // Where the cuts are in the prose.
   const proseCuts = cuts.map((c) => lowerBound(prose.at, c));
 
-  // Passages: paragraphs, cut at the edges.
+  // Passages: Paragraphs (paragraphs.ts), cut at the edges.
+  const atLine = reader.atLine ?? false;
   const passages: Passage[] = [];
   const bounds = new Set<number>(proseCuts);
-  for (const m of prose.text.matchAll(/\n[ \t]*\n/g)) bounds.add(m.index);
+  for (const p of paragraphsOf(prose.text, atLine)) bounds.add(p.end);
   const sorted = [0, ...[...bounds].sort((a, b) => a - b), prose.text.length];
   for (let i = 0; i + 1 < sorted.length; i++) {
     // Without the spaces around it, so the same paragraph is the same passage wherever it is.
@@ -149,7 +151,7 @@ export function read(reader: Reader): Reading {
   }
 
   // Sentences, in the reader text.
-  const sentences: Reading["sentences"] = sentenceSpans(bare.text).map(([a, b]) => ({
+  const sentences: Reading["sentences"] = sentenceSpans(bare.text, atLine).map(([a, b]) => ({
     from: bare.at[a],
     to: bare.at[b - 1] + 1,
     text: bare.text.slice(a, b).replace(/\s+/g, " "),

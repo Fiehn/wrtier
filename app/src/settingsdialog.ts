@@ -11,6 +11,7 @@ import { fillNewWorkMods, fillVaultMods } from "./modsdialog";
 import { fillDictionaries } from "./spellmod";
 import { ThemeApplier, themeChoices, VAULT_PREFIX } from "./themes";
 import type { ModsState } from "./mods";
+import type { Paragraphs } from "./paragraphs";
 import type { Tabs } from "./tabs";
 import type { ReadingPanel } from "./reading";
 import type { PagePreview } from "./preview";
@@ -38,6 +39,8 @@ export type Settings = {
   shortcutsHere: boolean;
   /** This Device keeps its own list of Hidden folders. */
   hiddenFoldersHere: boolean;
+  /** Where a new Work's Paragraphs end (paragraphs.ts): the same on every Device. */
+  newWorkParagraphs: Paragraphs;
   /** What the other Devices use, for the settings this Device overrides. */
   shared: { theme: string; fontSize: number; lineNumbers: boolean; highlightLine: boolean; previewFollows: boolean; commentHighlights: boolean };
 };
@@ -113,6 +116,7 @@ export class SettingsDialog {
     $("import-theme").addEventListener("click", () => act(() => this.importTheme()));
     // A theme was added, changed or removed (here, in another editor, or from another Device).
     void listen("themes-changed", () => void this.themes.apply(this.themeSetting));
+    $("new-work-paragraphs").addEventListener("change", () => this.set("newWorkParagraphs", $<HTMLSelectElement>("new-work-paragraphs").value, false));
     $("font-size").addEventListener("change", () => this.set("fontSize", $<HTMLInputElement>("font-size").value, $<HTMLInputElement>("font-size-here").checked));
     $("hidden-folders-here").addEventListener("change", () => act(async () => {
       this.apply(await invoke<Settings>("set_hidden_folders_here", { here: $<HTMLInputElement>("hidden-folders-here").checked }));
@@ -176,6 +180,7 @@ export class SettingsDialog {
     $<HTMLInputElement>("highlight-line").checked = settings.highlightLine;
     $<HTMLInputElement>("preview-follows").checked = settings.previewFollows;
     $<HTMLInputElement>("comment-highlights").checked = settings.commentHighlights;
+    $<HTMLSelectElement>("new-work-paragraphs").value = settings.newWorkParagraphs;
     const themeName = (value: string) => [...$<HTMLSelectElement>("theme").options].find((o) => o.value === value)?.textContent ?? undefined;
     for (const { name, id } of SINGLE_SETTINGS) {
       const here = settings[`${name}Here`];

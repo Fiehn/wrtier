@@ -538,7 +538,7 @@ mod tests {
         add(&mut v, "Rain", "ornament.svg", svg, end, 20_000);
         let input = v.export_input("Rain", crate::vault::Export::default(), 50_000).unwrap();
         let (header, options) = crate::docx::prepare(&input, "Rain", false, false);
-        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.text, &input.inclusions, &options).unwrap().docx;
+        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.text, &input.places, &options).unwrap().docx;
         assert!(!made.report.iter().any(|n| matches!(n.what, typst_docx::What::NotCarried { what: typst_docx::Uncarried::Image, .. })), "{:?}", made.report);
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&made.bytes)).unwrap();
         let mut read = |name: &str| {

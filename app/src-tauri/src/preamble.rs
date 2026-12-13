@@ -38,8 +38,38 @@ pub struct Preamble {
     /// E.g. "en", "da" or, with a region, "en-GB": decides quotation marks, hyphenation and
     /// which spellings are right (the Spellchecker's Dictionary).
     pub language: String,
+    /// Where its Paragraphs end (ADR 0024).
+    pub paragraphs: Paragraphs,
     /// Typst for this Work only, after everything else.
     pub raw: String,
+}
+
+/// Where a Work's Paragraphs end: at every line ending, or only at a blank line, as in Typst
+/// (a Work from before the setting).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Paragraphs {
+    Line,
+    #[default]
+    Blank,
+}
+
+impl Paragraphs {
+    pub fn of(doc: &Doc) -> Paragraphs {
+        if wrtier::paragraphs::at_every_line(doc) { Paragraphs::Line } else { Paragraphs::Blank }
+    }
+
+    /// As the setting is kept, and as a Vault setting names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Paragraphs::Line => wrtier::paragraphs::AT_LINE,
+            Paragraphs::Blank => wrtier::paragraphs::AT_BLANK,
+        }
+    }
+
+    pub fn at_every_line(self) -> bool {
+        self == Paragraphs::Line
+    }
 }
 
 fn list(doc: &Doc, field: &str) -> Vec<String> {
@@ -83,6 +113,7 @@ impl Preamble {
             title: text(TITLE),
             author: text(AUTHOR),
             language: text(LANGUAGE),
+            paragraphs: Paragraphs::of(doc),
             raw: text(RAW),
         }
     }
@@ -131,6 +162,9 @@ impl Preamble {
         set(doc, TITLE, current.title, self.title.trim().to_string());
         set(doc, AUTHOR, current.author, self.author.trim().to_string());
         set(doc, LANGUAGE, current.language, normal_language(&self.language));
+        if current.paragraphs != self.paragraphs {
+            set(doc, wrtier::paragraphs::FIELD, String::new(), self.paragraphs.name().to_string());
+        }
         if settle_raw && current.raw == self.raw {
             changes.push(doc.set_field_local(PREAMBLE_RECORD, RAW, &self.raw, now_ms));
         } else {
@@ -449,8 +483,17 @@ pub use wrtier::text_file::{HEADER_END, HEADER_START};
 /// The header of a Work's Text file: its recorded copies, rendered in its first Look, so the
 /// file compiles on its own exactly as the Work was recorded (ADR 0011).
 pub fn text_file_header(doc: &Doc, shelf: &Shelf) -> String {
-    header(doc, uses(doc, shelf, Version::Recorded), None).text
+    let text = header(doc, uses(doc, shelf, Version::Recorded), None).text;
+    if !wrtier::paragraphs::at_every_line(doc) {
+        return text;
+    }
+    // Why the file has blank lines the app doesn't show (ADR 0024), for whoever opens it elsewhere.
+    let (first, rest) = text.split_at(HEADER_START.len());
+    format!("{first}{PARAGRAPHS_NOTE}{rest}")
 }
+
+/// The Text file header's line for a Work whose Paragraphs end at every line ending.
+pub const PARAGRAPHS_NOTE: &str = "// In the app, this Work's paragraphs end at every line ending: each is written here as a blank line, so the file compiles the same anywhere.\n";
 
 /// A Typst string literal.
 pub(crate) fn string(s: &str) -> String {
@@ -542,6 +585,32 @@ mod tests {
         q.looks.reverse();
         assert_eq!(q.record(&mut doc, 3000).len(), 1, "reordering the Looks is one Change");
         assert!(Preamble { language: "English".into(), ..p.clone() }.check().is_err());
+    }
+
+    #[test]
+    fn where_paragraphs_end_is_kept_in_the_history() {
+        let mut doc = Doc::new(DeviceId(1));
+        assert_eq!(Preamble::of(&doc).paragraphs, Paragraphs::Blank, "a Work from before the setting");
+        assert!(Preamble { paragraphs: Paragraphs::Blank, ..Preamble::default() }.record(&mut doc, 1000).is_empty(), "nothing changed");
+        let changes = Preamble { paragraphs: Paragraphs::Line, ..Preamble::default() }.record(&mut doc, 2000);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(Preamble::of(&doc).paragraphs, Paragraphs::Line);
+        assert!(wrtier::paragraphs::at_every_line(&doc));
+        Preamble { paragraphs: Paragraphs::Blank, ..Preamble::default() }.record(&mut doc, 3000);
+        assert_eq!(Preamble::of(&doc).paragraphs, Paragraphs::Blank);
+        assert_eq!(serde_json::to_string(&Paragraphs::Line).unwrap(), "\"line\"", "as the interface names it");
+    }
+
+    #[test]
+    fn a_text_file_says_why_its_paragraphs_are_blank_lines() {
+        let mut doc = Doc::new(DeviceId(1));
+        let shelf = Shelf::default();
+        assert!(!text_file_header(&doc, &shelf).contains(PARAGRAPHS_NOTE));
+        Preamble { paragraphs: Paragraphs::Line, ..Preamble::default() }.record(&mut doc, 1000);
+        let file = text_file_header(&doc, &shelf);
+        assert!(file.starts_with(&format!("{HEADER_START}{PARAGRAPHS_NOTE}")), "{file}");
+        let preview = header(&doc, uses(&doc, &shelf, Version::Recorded), None).text;
+        assert!(!preview.contains(PARAGRAPHS_NOTE), "the Page preview's header has no need of it");
     }
 
     #[test]

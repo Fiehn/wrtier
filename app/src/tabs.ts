@@ -8,6 +8,7 @@ import { EditorView, dropCursor, highlightActiveLine, highlightActiveLineGutter,
 import { history, historyKeymap, standardKeymap } from "@codemirror/commands";
 import { LibraryFile, fromDisk, libraryId } from "./libraryfile";
 import { storyElements, type ElementInfo } from "./elements";
+import { atEveryLine, paragraphs } from "./paragraphgap";
 import { WorkSync, type WorkState } from "./sync";
 import { formattedView } from "./formatted";
 import { typstColouring } from "./colouring";
@@ -107,6 +108,8 @@ export const viewExtension = (formatted: boolean) => (formatted ? [formattedView
 const linesCompartment = new Compartment();
 /** The Story elements the Work has (from its Preamble and the Style library). */
 const elementsCompartment = new Compartment();
+/** Where the Work's Paragraphs end (from its Preamble, paragraphgap.ts). */
+const paragraphsCompartment = new Compartment();
 /** Which Comment highlights are painted (a setting, and "Show resolved"). */
 const commentsCompartment = new Compartment();
 /** The editor's commands on the keys the Author gave them. */
@@ -302,6 +305,7 @@ class Tab {
           dragToMove(),
           completions({ work: () => this.sync.id, settled: () => this.sync.idle() }),
           elementsCompartment.of(storyElements([])),
+          paragraphsCompartment.of(paragraphs(false)),
           viewCompartment.of(viewExtension(tabs.formatted)),
           linesCompartment.of(lineExtensions(tabs.options)),
           commentHighlights(() => tabs.commentOptions, (ids) => tabs.events.openComments(this.id, ids)),
@@ -671,7 +675,7 @@ export class Tabs {
    * A Work's text (or its selection) as a reader sees it, with its Inclusions' text in their
    * place, and the included part on its own: what the counts count. Null if it isn't open.
    */
-  readerTextOf(id: string, selection = false): { text: string; included: string } | null {
+  readerTextOf(id: string, selection = false): { text: string; included: string; atLine: boolean } | null {
     const tab = this.find(id);
     if (!tab?.isWork) return null;
     const { state } = tab.view;
@@ -1001,6 +1005,14 @@ export class Tabs {
   setElements(id: string, elements: ElementInfo[]) {
     const tab = this.find(id);
     if (tab?.isWork) tab.view.dispatch({ effects: elementsCompartment.reconfigure(storyElements(elements)) });
+  }
+
+  /** Tells a Work's editor where its Paragraphs end (`atLine`: at every line ending). */
+  setParagraphs(id: string, atLine: boolean) {
+    const tab = this.find(id);
+    if (tab?.isWork && atEveryLine(tab.view.state) !== atLine) {
+      tab.view.dispatch({ effects: paragraphsCompartment.reconfigure(paragraphs(atLine)) });
+    }
   }
 
   /** Is the tab in front a Work's (not a library file's)? */

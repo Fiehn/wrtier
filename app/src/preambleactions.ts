@@ -250,7 +250,7 @@ export class PreambleActions {
     await this.deps.preview.milestonesChanged(id);
   }
 
-  /** A Work's Preamble changed: its editor's Story elements and its pages follow. */
+  /** A Work's Preamble changed: its editor's Story elements, where its Paragraphs end, and its pages follow. */
   async preambleChanged(id: string) {
     await this.refreshElements(id);
     await this.deps.preview.preambleChanged(id);
@@ -262,7 +262,7 @@ export class PreambleActions {
     return elementInfos(this.deps.library.items, this.deps.library.builtIn, own);
   }
 
-  /** Tells each open Work's editor (or just `only`) which Story elements it has. */
+  /** Tells each open Work's editor (or just `only`) which Story elements it has, and where its Paragraphs end. */
   async refreshElements(only?: string) {
     const { tabs, readingPanel } = this.deps;
     for (const id of tabs.works) {
@@ -270,6 +270,7 @@ export class PreambleActions {
       try {
         const { preamble } = await invoke<{ preamble: Preamble }>("get_preamble", { id });
         tabs.setElements(id, this.elementInfos(preamble.elements));
+        tabs.setParagraphs(id, preamble.paragraphs === "line");
       } catch {
         // gone or unreadable right now: it keeps what it had
       }

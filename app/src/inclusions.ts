@@ -6,6 +6,8 @@
 import { Facet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { countsOf } from "./counts";
+import { atEveryLine } from "./paragraphgap";
+import { asParagraphs, continues, type Paragraphs } from "./paragraphs";
 import type { CommentHighlight } from "./sync";
 import { isCommand } from "./keys";
 import { footnotesInText, includedNoteCount, includedNotes, type AnnotationShown, type IncludedNote } from "./footnotes";
@@ -27,6 +29,8 @@ export type InclusionView = {
   /** Why it can't be shown, if it can't. */
   missing: string | null;
   language: string;
+  /** Where the included Work's Paragraphs end (paragraphs.ts): its text reads by its own setting. */
+  paragraphs?: Paragraphs;
   whole: boolean;
   /** Where the included text starts in its own Work (UTF-16): "Go to" opens it there. */
   starts: number;
@@ -185,7 +189,7 @@ class IncludedText extends WidgetType {
       const text = document.createElement("div");
       text.className = "cm-inclusion-text";
       if (v.language) text.lang = v.language;
-      text.append(...readable(v.text, v.comments, this.finds, { base: this.base, notes: includedNotes(v.text, v.annotations) }));
+      text.append(...readable(v.text, v.comments, this.finds, { base: this.base, notes: includedNotes(v.text, v.annotations) }, v.paragraphs === "line"));
       // A highlight clicked: its Comments, in the Comments panel. An Annotation's number: it, to
       // change (this Work's own) or read.
       text.addEventListener("click", (e) => {
@@ -401,10 +405,11 @@ function marked(text: string, start: number, highlights: Highlight[], marks: Not
 /**
  * Included text as it reads: its headings as headings (their `=` marks off, one size per
  * level), the rest as written, with its Comments highlighted. Paragraphs are runs of lines
- * between blank lines. Each block says where its text starts in `text` (`data-from`), so a
- * selection in it can be traced back.
+ * between blank lines, or with `atLine` (the included Work's setting, paragraphs.ts) each line,
+ * but for one going on after `\`. Each block says where its text starts in `text`
+ * (`data-from`), so a selection in it can be traced back.
  */
-export function readable(text: string, comments: CommentHighlight[] = [], finds: IncludedFind | null = null, notes: { base: number; notes: IncludedNote[] } = { base: 0, notes: [] }): HTMLElement[] {
+export function readable(text: string, comments: CommentHighlight[] = [], finds: IncludedFind | null = null, notes: { base: number; notes: IncludedNote[] } = { base: 0, notes: [] }, atLine = false): HTMLElement[] {
   const { marks, highlights: annotated } = noteMarks(notes, finds);
   const highlights: Highlight[] = [
     ...annotated,
@@ -434,10 +439,10 @@ export function readable(text: string, comments: CommentHighlight[] = [], finds:
       out.push(h);
     } else if (line.trim() === "") {
       flush();
-    } else if (paragraph) {
-      paragraph.lines.push(line);
     } else {
-      paragraph = { from: at, lines: [line] };
+      if (paragraph) paragraph.lines.push(line);
+      else paragraph = { from: at, lines: [line] };
+      if (atLine && !continues(line)) flush();
     }
     at += line.length + 1;
   }
@@ -579,14 +584,16 @@ export function inclusionsOf(state: EditorState): InclusionView[] {
  * on it are in it too, as the Footnotes they print as: the Work's own count as its own words,
  * another Work's as included ones.
  */
-export function readerText(state: EditorState, from = 0, to = state.doc.length): { text: string; included: string } {
+export function readerText(state: EditorState, from = 0, to = state.doc.length): { text: string; included: string; atLine: boolean } {
   const views = inclusionsOf(state).filter((v) => v.at >= from && v.at < to && !v.missing).sort((a, b) => a.at - b.at);
+  const atLine = atEveryLine(state);
   let text = "";
   let included = "";
   let at = from;
   for (const v of views) {
-    text += state.doc.sliceString(at, v.at) + v.text;
-    included += v.text + "\n";
+    const read = readAs(v, atLine);
+    text += state.doc.sliceString(at, v.at) + read;
+    included += read + "\n";
     const walk = (list: AnnotationShown[]) => {
       for (const n of list) {
         const printed = `\n#footnote[${n.body}]`;
@@ -599,7 +606,12 @@ export function readerText(state: EditorState, from = 0, to = state.doc.length):
     at = v.at + 1;
   }
   text += state.doc.sliceString(at, to);
-  return { text: text.split(INCLUSION).join(""), included };
+  return { text: text.split(INCLUSION).join(""), included, atLine };
+}
+
+/** An Inclusion's text written so its Paragraphs end as the including Work's do (`atLine`), for reading it as part of that Work. */
+function readAs(v: InclusionView, atLine: boolean): string {
+  return asParagraphs(v.text, v.paragraphs === "line", atLine);
 }
 
 /**
@@ -608,12 +620,13 @@ export function readerText(state: EditorState, from = 0, to = state.doc.length):
  */
 export type ReaderPiece = { from: number; to: number; at: number; inclusion: { work: string | null; label: string } | null };
 
-/** The text `readerText` gives, with where each stretch of it is in the editor. */
-export type Reader = { text: string; pieces: ReaderPiece[] };
+/** The text `readerText` gives, with where each stretch of it is in the editor, and whether its Paragraphs end at every line ending (paragraphs.ts). */
+export type Reader = { text: string; pieces: ReaderPiece[]; atLine?: boolean };
 
 /** `readerText`'s text (the same, piece by piece), saying where each piece of it is in the editor (Prose stats). */
 export function readerOf(state: EditorState, from = 0, to = state.doc.length): Reader {
   const views = inclusionsOf(state).filter((v) => v.at >= from && v.at < to && !v.missing).sort((a, b) => a.at - b.at);
+  const atLine = atEveryLine(state);
   let text = "";
   const pieces: ReaderPiece[] = [];
   const own = (a: number, b: number) => {
@@ -632,7 +645,7 @@ export function readerOf(state: EditorState, from = 0, to = state.doc.length): R
   let at = from;
   for (const v of views) {
     own(at, v.at);
-    shown(v.text, v);
+    shown(readAs(v, atLine), v);
     const walk = (list: AnnotationShown[]) => {
       for (const n of list) {
         shown(`\n#footnote[${n.body}]`, v);
@@ -643,7 +656,7 @@ export function readerOf(state: EditorState, from = 0, to = state.doc.length): R
     at = v.at + 1;
   }
   own(at, to);
-  return { text, pieces };
+  return { text, pieces, atLine };
 }
 
 /**

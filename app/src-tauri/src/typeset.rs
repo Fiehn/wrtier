@@ -23,7 +23,6 @@ use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World, WorldExt};
 use typst_kit::fonts::{FontPath, FontStore};
-use crate::positions::byte_at_utf16;
 use crate::preamble::Header;
 use typst_layout::PagedDocument;
 
@@ -204,31 +203,60 @@ struct Preview {
     header: Header,
     header_utf16: usize,
     header_lines: usize,
-    /// The Inclusions written out in place of their characters, in order.
+    /// The characters written out as more than themselves, in order.
     blocks: Vec<Block>,
+    /// For each block, and then for the end: how much longer (UTF-16) the compiled source is
+    /// than the text before it, and how many more line breaks it has there.
+    shift: Vec<usize>,
+    lines_before: Vec<usize>,
 }
 
-/// An Inclusion written out in the compiled source in place of its one character (ADR 0015).
+/// A character of the Work's text that the compiled source writes as more than itself: an
+/// Inclusion, written out in full (ADR 0015), or, at every line ending, a line ending written
+/// twice (ADR 0024). Where it is in the text and how long it is in the source (both UTF-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub at: usize,
+    pub len: usize,
+    pub inclusion: bool,
+}
+
+/// A `Place` in the compiled source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Block {
     /// Where its character is in the Work's text (UTF-16).
     pub at: usize,
-    /// How long its Typst is (UTF-16).
+    /// How long it is in the source (UTF-16).
     pub len: usize,
-    /// How many line breaks its Typst holds.
+    /// How many more line breaks it holds than its character.
     pub lines: usize,
+    /// An Inclusion; otherwise a line ending written twice.
+    pub inclusion: bool,
 }
 
 impl Block {
-    /// The blocks of a body made by writing out Inclusions: (where, UTF-16 length) for each,
-    /// with the body to count their line breaks in.
-    pub fn all(body: &str, places: &[(usize, usize)]) -> Vec<Block> {
+    /// The blocks of a body made by writing out `places`, with the body to count their line
+    /// breaks in.
+    pub fn all(body: &str, places: &[Place]) -> Vec<Block> {
         let mut blocks = Vec::with_capacity(places.len());
         let mut shift = 0;
-        for &(at, len) in places {
-            let start = byte_at_utf16(body, at + shift);
-            let end = byte_at_utf16(body, at + shift + len);
-            blocks.push(Block { at, len, lines: body[start..end].matches('\n').count() });
+        // UTF-16 → byte, walking forward once (`places` are in order).
+        let (mut u16_at, mut byte) = (0, 0);
+        let mut to_byte = |u: usize| {
+            for c in body[byte..].chars() {
+                if u16_at >= u {
+                    break;
+                }
+                u16_at += c.len_utf16();
+                byte += c.len_utf8();
+            }
+            byte
+        };
+        for &Place { at, len, inclusion } in places {
+            let start = to_byte(at + shift);
+            let end = to_byte(at + shift + len);
+            let own = usize::from(!inclusion); // a line ending has one of its own
+            blocks.push(Block { at, len, lines: body[start..end].matches('\n').count().saturating_sub(own), inclusion });
             shift += len.saturating_sub(1);
         }
         blocks
@@ -263,29 +291,45 @@ impl Preview {
         found
     }
 
+    /// Sets the blocks, and what they add up to before each.
+    fn set_blocks(&mut self, blocks: &[Block]) {
+        self.blocks = blocks.to_vec();
+        self.shift = Vec::with_capacity(blocks.len() + 1);
+        self.lines_before = Vec::with_capacity(blocks.len() + 1);
+        let (mut shift, mut lines) = (0, 0);
+        for b in blocks {
+            self.shift.push(shift);
+            self.lines_before.push(lines);
+            shift += b.len.saturating_sub(1);
+            lines += b.lines;
+        }
+        self.shift.push(shift);
+        self.lines_before.push(lines);
+    }
+
     /// A place in the Work's text (UTF-16), as a byte offset in the compiled source.
     fn to_source(&self, at: usize) -> Option<usize> {
-        let shift: usize = self.blocks.iter().take_while(|b| b.at < at).map(|b| b.len.saturating_sub(1)).sum();
-        self.world.main.lines().utf16_to_byte(at + shift + self.header_utf16)
+        let k = self.blocks.partition_point(|b| b.at < at);
+        self.world.main.lines().utf16_to_byte(at + self.shift[k] + self.header_utf16)
     }
 
     /// A byte offset in the compiled source, as a place in the Work's text (UTF-16), and the
     /// Inclusion it's inside, if one (the place is then its character); None if it's in the
-    /// Preamble.
+    /// Preamble. A place inside a line ending written twice is that line ending.
     fn locate_text(&self, byte: usize) -> Option<(usize, Option<usize>)> {
         let at = self.world.main.lines().byte_to_utf16(byte)?.checked_sub(self.header_utf16)?;
-        let mut shift = 0;
-        for (i, b) in self.blocks.iter().enumerate() {
-            let start = b.at + shift;
-            if at < start {
-                break;
-            }
-            if at < start + b.len {
-                return Some((b.at, Some(i)));
-            }
-            shift += b.len.saturating_sub(1);
+        // The first block that doesn't end before `at`.
+        let mut lo = 0;
+        let mut hi = self.blocks.len();
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let b = &self.blocks[mid];
+            if b.at + self.shift[mid] + b.len <= at { lo = mid + 1 } else { hi = mid }
         }
-        Some((at - shift, None))
+        match self.blocks.get(lo) {
+            Some(b) if at >= b.at + self.shift[lo] => Some((b.at, b.inclusion.then_some(lo))),
+            _ => Some((at - self.shift[lo], None)),
+        }
     }
 
     /// A byte offset in the compiled source, as a place in the Work's text (UTF-16); None if
@@ -300,10 +344,9 @@ impl Preview {
         let (_, inside) = self.locate_text(byte)?;
         let (byte, before) = match inside {
             Some(i) => (self.to_source(self.blocks[i].at)?, i),
-            None => (byte, self.blocks.iter().take_while(|b| self.to_source(b.at).is_some_and(|s| s < byte)).count()),
+            None => (byte, self.blocks.partition_point(|b| self.to_source(b.at).is_some_and(|s| s < byte))),
         };
-        let skipped: usize = self.blocks[..before].iter().map(|b| b.lines).sum();
-        Some(lines.byte_to_line(byte)? + 1 - self.header_lines - skipped)
+        Some(lines.byte_to_line(byte)? + 1 - self.header_lines - self.lines_before[before])
     }
 }
 
@@ -483,10 +526,12 @@ impl Typesetter {
             header_utf16: 0,
             header_lines: 0,
             blocks: Vec::new(),
+            shift: vec![0],
+            lines_before: vec![0],
         });
         preview.world.main.replace(&format!("{}{text}", header.text));
         preview.world.images = header.images.clone();
-        preview.blocks = blocks.to_vec();
+        preview.set_blocks(blocks);
         if preview.header != *header {
             preview.header = header.clone();
             preview.header_utf16 = header.text.encode_utf16().count();
@@ -634,9 +679,12 @@ impl Typesetter {
     /// version gives the same bytes on every Device: the date is `date_ms` (the newest Change in
     /// it, never today's), the document's ID comes from `ident` (the Work's own ID), and fonts
     /// come from the Vault or the app (a Device font is flagged in what's returned).
-    pub fn export_pdf(&mut self, fonts_dir: &Path, header: &Header, text: String, date_ms: u64, ident: &str) -> Result<ExportedPdf, String> {
+    /// `places`: what in the text was written out as more than itself (see `Block::all`), so an
+    /// error can say which line of the Work's text it's on.
+    pub fn export_pdf(&mut self, fonts_dir: &Path, header: &Header, text: String, places: &[Place], date_ms: u64, ident: &str) -> Result<ExportedPdf, String> {
         const KEY: &str = "\u{0}export"; // apart from every Work's preview
-        let compiled = self.compile_with(KEY, fonts_dir, header, text);
+        let blocks = Block::all(&text, places);
+        let compiled = self.compile_body(KEY, fonts_dir, header, text, blocks);
         let result = (|| {
             if let Some(error) = compiled.errors.first() {
                 let line = error.line.map(|l| format!("line {l}: ")).unwrap_or_default();
@@ -658,12 +706,12 @@ impl Typesetter {
     }
 
     /// A `.docx` of a Work's text after its Preamble (which must hold `typst_docx`'s probe),
-    /// refused if it doesn't compile, as the PDF Export is. `inclusions`: where the text's
-    /// Inclusions were written out (see `Block::all`), so the report can say which line of the
+    /// refused if it doesn't compile, as the PDF Export is. `places`: what in the text was
+    /// written out as more than itself (see `Block::all`), so the report can say which line of the
     /// Work's text something is on.
-    pub fn export_docx(&mut self, fonts_dir: &Path, header: &Header, text: String, inclusions: &[(usize, usize)], options: &typst_docx::Options) -> Result<Converted, String> {
+    pub fn export_docx(&mut self, fonts_dir: &Path, header: &Header, text: String, places: &[Place], options: &typst_docx::Options) -> Result<Converted, String> {
         const KEY: &str = "\u{0}export"; // apart from every Work's preview
-        let blocks = Block::all(&text, inclusions);
+        let blocks = Block::all(&text, places);
         let compiled = self.compile_body(KEY, fonts_dir, header, text, blocks);
         let result = (|| {
             if let Some(error) = compiled.errors.first() {
@@ -988,6 +1036,58 @@ mod tests {
         let heading = t.locate("Rain", 0).unwrap();
         assert_eq!(heading.page, 0);
         assert!(heading.y < start.y);
+    }
+
+    /// Compiles `text` as a Work whose Paragraphs end at every line ending (ADR 0024).
+    fn compile_at_every_line(t: &mut Typesetter, text: &str) -> Compiled {
+        let places: Vec<Place> = wrtier::paragraphs::doubled(text).into_iter()
+            .map(|byte| Place { at: text[..byte].encode_utf16().count(), len: 2, inclusion: false })
+            .collect();
+        let body = wrtier::paragraphs::to_typst(text);
+        let blocks = Block::all(&body, &places);
+        t.compile_body("Rain", Path::new("no-fonts-here"), &Header::default(), body, blocks)
+    }
+
+    #[test]
+    fn at_every_line_ending_each_line_is_a_paragraph() {
+        let mut t = Typesetter::new(false);
+        let text = "One.\nTwo.\nRoses are red,\\\nviolets are blue.";
+        let c = compile_at_every_line(&mut t, text);
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        let paragraphs = |t: &Typesetter| {
+            let document = t.previews["Rain"].last_good.as_ref().unwrap();
+            let mut found = 0;
+            fn walk(frame: &Frame, found: &mut usize, last_y: &mut Option<f64>) {
+                for (point, item) in frame.items() {
+                    match item {
+                        FrameItem::Group(g) => walk(&g.frame, found, last_y),
+                        FrameItem::Text(_) => {
+                            let y = point.y.to_pt();
+                            if last_y.is_none_or(|l| (y - l).abs() > 0.5) {
+                                *found += 1;
+                                *last_y = Some(y);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            walk(&document.pages()[0].frame, &mut found, &mut None);
+            found
+        };
+        assert_eq!(paragraphs(&t), 4, "four lines of text on the page");
+        // An error names the Work's own line and place, not the source's.
+        let bad = "One.\nTwo.\n#nothing-like-this\nThree.";
+        let c = compile_at_every_line(&mut t, bad);
+        let error = &c.errors[0];
+        assert_eq!(error.line, Some(3));
+        assert_eq!(error.from, Some(at(bad, "nothing")));
+        // Clicks and the cursor meet after many doubled line endings.
+        let long: String = (0..60).map(|i| format!("Line {i} of the story.\n")).collect();
+        let text = format!("{long}The boats lay quiet.");
+        compile_at_every_line(&mut t, &text);
+        round_trip(&t, &text, "Line 5 ");
+        round_trip(&t, &text, "boats");
     }
 
     #[test]

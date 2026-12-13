@@ -130,10 +130,11 @@ pub struct Made {
 
 /// What an Export needs (see `Vault::export_input`).
 pub struct ExportInput {
-    /// Its text, with its Inclusions written out as Typst.
+    /// Its text, with its Inclusions written out as Typst (and at every line ending, each line
+    /// ending that ends a Paragraph written twice, ADR 0024).
     pub text: String,
-    /// Where in `text` its Inclusions were written out (see `typeset::Block::all`).
-    pub inclusions: Vec<(usize, usize)>,
+    /// What in `text` was written out as more than itself (see `typeset::Block::all`).
+    pub places: Vec<crate::typeset::Place>,
     /// Its open Comments (and Work comments), and those on the text it includes, each with
     /// where its text is in `text` (byte ranges; none for a Work comment), with names filled
     /// in: when asked for (see `Export`).
@@ -950,20 +951,40 @@ impl Vault {
         let given = doc.set_field_local(storage::WORK_RECORD, storage::WORK_ID_FIELD, &work_id, now_ms);
         let created = doc.set_field_local(storage::WORK_RECORD, "created", &now_ms.to_string(), now_ms);
         let mut changes = vec![given, created];
-        // A new Work starts with the first default Look the library still has; the Preamble
-        // dialog changes it. (Its content is recorded with the first edit.)
+        // A new Work starts with the first default Look the library still has, and its
+        // Paragraphs ending where the Vault's new Works' do; the Preamble dialog changes them.
+        // (The Look's content is recorded with the first edit.)
         let library = library::list(&self.root);
         let look = ["Paperback", "Manuscript", "A4 draft"].into_iter()
             .find(|name| library.items.iter().any(|i| i.kind == library::Kind::Look && i.name == *name));
-        if let Some(look) = look {
-            let preamble = Preamble { looks: vec![look.to_string()], ..Preamble::default() };
-            changes.extend(preamble.record(&mut doc, now_ms));
-        }
+        let paragraphs = match self.settings().new_work_paragraphs.as_str() {
+            wrtier::paragraphs::AT_BLANK => preamble::Paragraphs::Blank,
+            _ => preamble::Paragraphs::Line,
+        };
+        let preamble = Preamble { looks: look.into_iter().map(str::to_string).collect(), paragraphs, ..Preamble::default() };
+        changes.extend(preamble.record(&mut doc, now_ms));
         storage::save(&db, &changes, &doc).map_err(err)?;
         let header = preamble::text_file_header(&doc, &self.shelf());
         storage::write_text_file(&db, &typ, &doc, &header, now_ms).map_err(err)?;
         self.give_new_work_mods(&work_id, now_ms)?;
         self.open_work(&id, now_ms)
+    }
+
+    /// A name for a Work the Author didn't name: `id` as typed, or, if it's blank or only a
+    /// folder ("Short stories/"), the first "Untitled (n)" there that no Work or file has.
+    pub fn name_or_untitled(&self, id: &str) -> String {
+        let (folder, name) = id.rsplit_once('/').map_or(("", id), |(f, n)| (f, n));
+        if !name.trim().is_empty() {
+            return id.to_string();
+        }
+        let folder = if folder.trim().is_empty() { String::new() } else { format!("{folder}/") };
+        (1..)
+            .map(|n| format!("{folder}Untitled ({n})"))
+            .find(|candidate| match self.paths(candidate) {
+                Ok((db, typ)) => !db.exists() && !typ.exists(),
+                Err(_) => true, // a bad folder: create_work says why
+            })
+            .expect("some number is free")
     }
 
     /// Checks a name the Author typed for a Work (see `check_name`), and that no Work or file
@@ -1122,7 +1143,7 @@ impl Vault {
         let shown = self.shown_in(id, false)?;
         let (body, mut header, blocks) = self.with_work(id, now_ms, |w, _| {
             let uses = preamble::uses_plus(&w.doc, &shelf, Version::Library, &inclusions::elements_of(&shown));
-            let (body, places) = inclusions::typst_body(&w.text(), &shown);
+            let (body, places) = inclusions::typst_body(&w.text(), &shown, wrtier::paragraphs::at_every_line(&w.doc));
             let blocks = Block::all(&body, &places);
             Ok((body, preamble::header(&w.doc, uses, look), blocks))
         })?;
@@ -1219,7 +1240,7 @@ impl Vault {
         let doc = self.at_milestone(id, milestone, now_ms)?;
         let uses = preamble::uses(&doc, &self.shelf(), Version::Recorded);
         let shown = self.shown_in_doc(&doc);
-        let (body, places) = inclusions::typst_body(&doc.committed_text(), &shown);
+        let (body, places) = inclusions::typst_body(&doc.committed_text(), &shown, wrtier::paragraphs::at_every_line(&doc));
         let blocks = Block::all(&body, &places);
         let mut header = preamble::header(&doc, uses, look);
         header.images = self.image_files_of(id, &doc, &shown);
@@ -1238,10 +1259,10 @@ impl Vault {
         header.images = self.image_files_of(id, &doc, &shown);
         let missing: Vec<String> = shown.iter().filter_map(|s| s.missing.as_ref().map(|m| format!("{}: {m}", s.label))).collect();
         let committed = doc.committed_text();
-        let (text, inclusions) = inclusions::typst_body(&committed, &shown);
+        let (text, places) = inclusions::typst_body(&committed, &shown, wrtier::paragraphs::at_every_line(&doc));
         let (db, _) = self.paths(id)?;
         let ident = storage::identity(&db).map_err(err)?.unwrap_or_else(|| id.to_string());
-        Ok(ExportInput { text, inclusions, comments: Vec::new(), header, preamble: Preamble::of(&doc), made, date_ms, ident, missing })
+        Ok(ExportInput { text, places, comments: Vec::new(), header, preamble: Preamble::of(&doc), made, date_ms, ident, missing })
     }
 
     /// When a Milestone was named.
@@ -1307,11 +1328,12 @@ impl Vault {
             }
         };
         let missing: Vec<String> = shown.iter().filter_map(|s| s.missing.as_ref().map(|m| format!("{}: {m}", s.label))).collect();
-        let comments = if look.comments { self.comments_for_export(&text, shown.clone(), own) } else { Vec::new() };
-        let (text, inclusions) = inclusions::typst_body(&text, &shown);
+        let at_every_line = preamble.paragraphs.at_every_line();
+        let comments = if look.comments { self.comments_for_export(&text, shown.clone(), at_every_line, own) } else { Vec::new() };
+        let (text, places) = inclusions::typst_body(&text, &shown, at_every_line);
         let date_ms = storage::read_all(&db).map_err(err)?.iter().map(|c| c.hlc.0).max().unwrap_or(0);
         let ident = storage::identity(&db).map_err(err)?.unwrap_or_else(|| id.to_string());
-        Ok(ExportInput { text, inclusions, comments, header, preamble, made, date_ms, ident, missing })
+        Ok(ExportInput { text, places, comments, header, preamble, made, date_ms, ident, missing })
     }
 
     /// A Work's Comments that go into a `.docx`: open ones on its text, and Work comments,
@@ -1333,7 +1355,7 @@ impl Vault {
 
     /// The Work's own Comments (`own`, in `text`) and the open ones on the text it includes,
     /// placed in its Typst body (see `inclusions::comments_in_body`).
-    fn comments_for_export(&self, text: &str, mut shown: Vec<inclusions::Shown>, own: Vec<crate::work::CommentHighlight>) -> Vec<(crate::work::CommentHighlight, Vec<std::ops::Range<usize>>)> {
+    fn comments_for_export(&self, text: &str, mut shown: Vec<inclusions::Shown>, at_every_line: bool, own: Vec<crate::work::CommentHighlight>) -> Vec<(crate::work::CommentHighlight, Vec<std::ops::Range<usize>>)> {
         for s in &mut shown {
             let author = s.author.clone();
             // A Work comment belongs to its own Work only.
@@ -1345,7 +1367,7 @@ impl Vault {
                 }
             }
         }
-        inclusions::comments_in_body(text, &shown, own)
+        inclusions::comments_in_body(text, &shown, at_every_line, own)
     }
 
     /// The Style update notice of every open Work, as the library is now.
@@ -1796,7 +1818,8 @@ mod tests {
 
         // The Milestone: its text and its Styles as they were, page for page.
         let (text, header, _) = vault.typeset_input_at("Rain", &milestone.id, None, 52_000).unwrap();
-        assert_eq!(text, "= The Long Night\n\nThe rain had stopped.");
+        // (A new Work's Paragraphs end at every line ending: each line ending is written twice.)
+        assert_eq!(text, "= The Long Night\n\n\n\nThe rain had stopped.");
         assert!(!header.text.contains("16pt"));
         assert_eq!(pictures(&mut t, "then", &header, text), before);
 
@@ -1811,7 +1834,7 @@ mod tests {
     fn export(vault: &mut Vault, look: Option<&str>, now_ms: u64) -> Result<Vec<u8>, String> {
         let input = vault.export_input("Rain", Export { look, ..Export::default() }, now_ms)?;
         crate::typeset::Typesetter::new(false)
-            .export_pdf(Path::new("no-fonts"), &input.header, input.text, input.date_ms, &input.ident)
+            .export_pdf(Path::new("no-fonts"), &input.header, input.text, &input.places, input.date_ms, &input.ident)
             .map(|pdf| pdf.bytes)
     }
 
@@ -1905,9 +1928,9 @@ mod tests {
             for look in ["Paperback", "Manuscript"] {
                 let input = vault.export_input("Rain", Export { look: Some(look), ..Export::default() }, 4000).unwrap();
                 let pdf = crate::typeset::Typesetter::new(false)
-                    .export_pdf(Path::new("no-fonts"), &input.header, input.text.clone(), input.date_ms, &input.ident).unwrap();
+                    .export_pdf(Path::new("no-fonts"), &input.header, input.text.clone(), &input.places, input.date_ms, &input.ident).unwrap();
                 let (header, options) = crate::docx::prepare(&input, "Rain", false, false);
-                let docx = crate::typeset::Typesetter::new(false).export_docx(Path::new("no-fonts"), &header, input.text.clone(), &input.inclusions, &options).unwrap().docx;
+                let docx = crate::typeset::Typesetter::new(false).export_docx(Path::new("no-fonts"), &header, input.text.clone(), &input.places, &options).unwrap().docx;
                 let found = fonts_of(&docx.bytes, &letters);
                 assert_eq!(found.len(), letters.len(), "{look}: every paragraph of both letters: {found:?}");
                 for (style, font, size) in &found {
@@ -2266,6 +2289,26 @@ mod tests {
             ("Short stories/The Long Night", &EntryKind::Work),
         ]);
         assert!(vault.create_work("Rain", 3000).is_err(), "already there");
+    }
+
+    #[test]
+    fn a_work_left_unnamed_is_untitled_with_the_first_free_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut vault = open(root);
+        assert_eq!(vault.name_or_untitled("Rain"), "Rain");
+        assert_eq!(vault.name_or_untitled(""), "Untitled (1)");
+        vault.create_work(&vault.name_or_untitled("  "), 1000).unwrap();
+        assert_eq!(vault.name_or_untitled(""), "Untitled (2)");
+        // A file of another program's, or a text file, takes the number too.
+        std::fs::write(root.join("Untitled (2).typ"), "").unwrap();
+        assert_eq!(vault.name_or_untitled(""), "Untitled (3)");
+        // In a folder, numbered on their own.
+        let id = vault.name_or_untitled("Short stories/");
+        assert_eq!(id, "Short stories/Untitled (1)");
+        vault.create_work(&id, 1000).unwrap();
+        assert!(root.join("Short stories/Untitled (1).db").exists());
+        assert_eq!(vault.name_or_untitled("Short stories/ "), "Short stories/Untitled (2)");
     }
 
     #[test]

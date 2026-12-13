@@ -10,6 +10,7 @@ rusqlite = { version = "0.41.1", features = ["bundled"] }
 rustc-hash = "2"  # fast hashing for the tree's lookup tables; no protection against crafted input needed here
 similar = "2"     # diffing an edited Text file against the version the app wrote
 sha2 = "0.10"     # recognising Text file contents the app wrote itself
+typst-syntax.workspace = true  # where a Paragraph ends, for Typst (ADR 0024)
 
 [dev-dependencies]
 proptest = "1"
@@ -24,6 +25,7 @@ exclude = ["spikes"]  # throwaway Phase 0 code, built on its own
 # very same version (ADR 0016).
 [workspace.dependencies]
 typst = "0.15.1"
+typst-syntax = "0.15.1"
 typst-layout = "0.15.1"
 typst-svg = "0.15.1"
 typst-pdf = "0.15.1"

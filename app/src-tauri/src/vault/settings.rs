@@ -39,6 +39,8 @@ pub struct Settings {
     pub shortcuts_here: bool,
     /// This Device keeps its own list of Hidden folders (hidden.rs), instead of the Vault's.
     pub hidden_folders_here: bool,
+    /// Where a new Work's Paragraphs end (ADR 0024): "line" or "blank". The same on every Device.
+    pub new_work_paragraphs: String,
     /// What the other Devices use: the shared values, for the settings this Device overrides.
     pub shared: Shared,
 }
@@ -71,6 +73,11 @@ const SHORTCUT: &str = "shortcut.";
 /// The field of this Device's record that says it has its own shortcuts ("on").
 const SHORTCUTS_HERE: &str = "shortcuts_here";
 
+/// Where a new Work's Paragraphs end: a field of the shared record only, as it's about the
+/// Vault's Works, not about a Device. A Vault without it starts them at every line ending.
+pub(super) const NEW_WORK_PARAGRAPHS: &str = "new_work_paragraphs";
+use wrtier::paragraphs::{AT_BLANK, AT_LINE};
+
 fn check_shortcut(command: &str, key: &str) -> Result<(), String> {
     if command.is_empty() || command.len() > 40 || !command.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(format!("Not a command: {command:?}"));
@@ -96,6 +103,7 @@ fn check(name: &str, value: &str) -> Result<(&'static str, String), String> {
         "highlightLine" if ["on", "off"].contains(&value) => Ok(("highlight_line", value.to_string())),
         "previewFollows" if ["on", "off"].contains(&value) => Ok(("preview_follows", value.to_string())),
         "commentHighlights" if ["on", "off"].contains(&value) => Ok(("comment_highlights", value.to_string())),
+        "newWorkParagraphs" if [AT_LINE, AT_BLANK].contains(&value) => Ok((NEW_WORK_PARAGRAPHS, value.to_string())),
         _ => Err(format!("Not a setting: {name} = {value:?}")),
     }
 }
@@ -139,6 +147,7 @@ impl Vault {
             shortcuts: self.shortcuts(),
             shortcuts_here: self.shortcuts_here(),
             hidden_folders_here: self.hidden_folders_here(),
+            new_work_paragraphs: self.shared_setting(NEW_WORK_PARAGRAPHS, AT_LINE),
             shared: Shared {
                 theme: self.shared_setting("theme", "system"),
                 font_size: self.shared_setting("font_size", "17").parse().unwrap_or(17),
@@ -228,6 +237,9 @@ impl Vault {
     /// Device also drops any override left here, so this Device follows the shared value again.
     pub fn set_setting(&mut self, name: &str, value: &str, here: bool, now_ms: u64) -> Result<Settings, String> {
         let (field, value) = check(name, value)?;
+        if here && field == NEW_WORK_PARAGRAPHS {
+            return Err("Where new Works' Paragraphs end is the same on every Device.".into());
+        }
         let mine = device_record(self.device);
         let mut changes = Vec::new();
         if here {
@@ -265,6 +277,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_works_paragraphs_end_where_the_vault_says() {
+        use crate::preamble::Paragraphs;
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = open(dir.path());
+        vault.create_work("Rain", 1000).unwrap();
+        assert_eq!(vault.preamble("Rain", 1100).unwrap().paragraphs, Paragraphs::Line, "a new Vault starts them at every line ending");
+        assert!(vault.set_setting("newWorkParagraphs", "blank", true, 1200).is_err(), "the same on every Device");
+        vault.set_setting("newWorkParagraphs", "blank", false, 1300).unwrap();
+        vault.create_work("Snow", 1400).unwrap();
+        assert_eq!(vault.preamble("Snow", 1500).unwrap().paragraphs, Paragraphs::Blank);
+        assert_eq!(vault.preamble("Rain", 1500).unwrap().paragraphs, Paragraphs::Line, "a Work keeps its own");
+    }
+
+    #[test]
     fn a_setting_is_shared_unless_this_device_overrides_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut vault = open(dir.path());
@@ -274,6 +300,7 @@ mod tests {
             preview_follows: true, preview_follows_here: false,
             comment_highlights: true, comment_highlights_here: false,
             shortcuts: BTreeMap::new(), shortcuts_here: false, hidden_folders_here: false,
+            new_work_paragraphs: "line".into(),
             shared: Shared {
                 theme: "system".into(), font_size: 17, line_numbers: false, highlight_line: false,
                 preview_follows: true, comment_highlights: true,

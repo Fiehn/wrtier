@@ -14,6 +14,7 @@ import { isEnglish } from "./dialoguemod";
 import { marksFrom, toSend, type Found } from "./grammar";
 import { markSources } from "./marks";
 import type { ModContext, ModSettings } from "./mods";
+import { atEveryLine } from "./paragraphgap";
 import { passagesOf, readPara } from "./prose";
 
 export const GRAMMAR = "grammar";
@@ -74,7 +75,7 @@ export function grammarChecker(ctx: ModContext, harper: Harper = rust): Extensio
     mod: GRAMMAR,
     async find(state) {
       const source = state.doc.toString();
-      const sent = passagesOf(source).map((r) => toSend(readPara(source, r.start, r.end))).filter((s) => /\p{L}/u.test(s.text));
+      const sent = passagesOf(source, atEveryLine(state)).map((r) => toSend(readPara(source, r.start, r.end))).filter((s) => /\p{L}/u.test(s.text));
       const texts = new Set(sent.map((s) => s.text));
       // What the Work no longer has is forgotten; what it has and Harper hasn't seen is asked about.
       for (const t of [...known.keys()]) if (!texts.has(t)) known.delete(t);

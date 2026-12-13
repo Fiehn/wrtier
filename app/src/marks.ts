@@ -14,6 +14,7 @@
 
 import { EditorState, Facet, Prec, StateEffect, StateField, type Extension, type Transaction } from "@codemirror/state";
 import { closeHoverTooltips, Decoration, type DecorationSet, EditorView, hoverTooltip, keymap, showTooltip, ViewPlugin, type Tooltip, type ViewUpdate } from "@codemirror/view";
+import { atEveryLine } from "./paragraphgap";
 import type { DismissedMark } from "./sync";
 
 export type MarkLevel = "mistake" | "rule" | "query";
@@ -222,6 +223,8 @@ const looker = ViewPlugin.fromClass(class {
     if (u.state.field(shownField) !== u.startState.field(shownField)) u.state.facet(markHooks)?.changed?.();
     if (u.docChanged) this.schedule(SETTLE_MS);
     else if (u.startState.facet(markSources) !== u.state.facet(markSources)) this.schedule(0);
+    // Where the Work's Paragraphs end changed (its Preamble): the Mods read them anew.
+    else if (atEveryLine(u.startState) !== atEveryLine(u.state)) this.schedule(0);
     const counts = countsOf(u.state);
     const key = JSON.stringify(counts);
     if (key !== this.lastCounts) {

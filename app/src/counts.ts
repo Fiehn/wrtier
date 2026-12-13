@@ -4,6 +4,8 @@
 // stats, which reads the same words and sentences (`mappedProse`, `wordSpans`, `sentenceSpans`)
 // so the two always agree.
 
+import { paragraphsOf } from "./paragraphs";
+
 /**
  * A run of word characters: letters, digits and apostrophes, exactly as the History engine
  * counts them (history.rs `is_word_char`: Rust's `is_alphanumeric` is Unicode's Alphabetic, which
@@ -112,29 +114,26 @@ const SENTENCE_END = /[.!?…]+["'”’»)\]]*/gu;
 const SENTENCE_START = /^[\p{Lu}\p{Lt}\p{N}"'“‘«„(\[¿¡—–-]/u;
 
 /**
- * The sentences in some text with its markup taken out. Typst joins a paragraph's lines, so a
- * sentence runs on across a line break and ends at a blank line. Within a paragraph, a sentence
- * ends at . ! ? or … (and any closing quotes) when what follows starts a new one; so in
- * “Go!” she said. the “!” ends nothing. A title (“Mr.”) or an initial (“J. R.”) ends nothing
- * either. Words left at a paragraph's end without a mark are a sentence too.
+ * The sentences in some text with its markup taken out. A sentence never runs on past the end of
+ * a Paragraph (paragraphs.ts): a blank line, or with `atLine` any line ending but one after `\`.
+ * Otherwise Typst joins a paragraph's lines, so a sentence runs on across a line break. Within a
+ * paragraph, a sentence ends at . ! ? or … (and any closing quotes) when what follows starts a
+ * new one; so in “Go!” she said. the “!” ends nothing. A title (“Mr.”) or an initial (“J. R.”)
+ * ends nothing either. Words left at a paragraph's end without a mark are a sentence too.
  */
-export function sentencesOfProse(prose: string): number {
-  return sentenceSpans(prose).length;
+export function sentencesOfProse(prose: string, atLine = false): number {
+  return sentenceSpans(prose, atLine).length;
 }
 
 /** Where each sentence `sentencesOfProse` counts is in `prose`, without the spaces around it. */
-export function sentenceSpans(prose: string): [number, number][] {
+export function sentenceSpans(prose: string, atLine = false): [number, number][] {
   const spans: [number, number][] = [];
   const add = (from: number, to: number) => {
     while (from < to && /\s/.test(prose[from])) from++;
     while (to > from && /\s/.test(prose[to - 1])) to--;
     spans.push([from, to]);
   };
-  const breaks = /\n[ \t]*\n/g;
-  let start = 0;
-  for (;;) {
-    const b = breaks.exec(prose);
-    const end = b ? b.index : prose.length;
+  for (const { start, end } of paragraphsOf(prose, atLine)) {
     const text = prose.slice(start, end);
     let from = 0;
     for (const m of text.matchAll(SENTENCE_END)) {
@@ -151,24 +150,22 @@ export function sentenceSpans(prose: string): [number, number][] {
       from = stop;
     }
     if (WORD_CHAR.test(text.slice(from))) add(start + from, end);
-    if (!b) break;
-    start = b.index + b[0].length;
   }
   return spans;
 }
 
-/** The sentences in some Typst text; headings aren't. */
-export function sentencesIn(text: string): number {
-  return sentencesOfProse(proseOf(text.replace(HEADINGS[0], HEADINGS[1])));
+/** The sentences in some Typst text; headings aren't. `atLine`: its Paragraphs end at every line ending. */
+export function sentencesIn(text: string, atLine = false): number {
+  return sentencesOfProse(proseOf(text.replace(HEADINGS[0], HEADINGS[1])), atLine);
 }
 
 export type Counts = { words: number; sentences: number; characters: number; charactersNoSpaces: number };
 
-/** Words, sentences and characters (with and without spaces; never line breaks) in some Typst text. */
-export function countsOf(text: string): Counts {
+/** Words, sentences and characters (with and without spaces; never line breaks) in some Typst text. `atLine`: its Paragraphs end at every line ending. */
+export function countsOf(text: string, atLine = false): Counts {
   const prose = proseOf(text);
   const words = wordsOfProse(prose);
-  const sentences = sentencesIn(text);
+  const sentences = sentencesIn(text, atLine);
   let characters = 0;
   let spaces = 0;
   for (const c of prose) {

@@ -4,6 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { LibraryItem } from "./library";
+import type { Paragraphs } from "./paragraphs";
 import type { WorkState } from "./sync";
 
 // The same shapes as the Rust side's (preamble.rs, vault.rs).
@@ -14,6 +15,8 @@ export type Preamble = {
   title: string;
   author: string;
   language: string;
+  /** Where its Paragraphs end (paragraphs.ts). */
+  paragraphs: Paragraphs;
   raw: string;
 };
 type PreambleView = { preamble: Preamble; rawOther: string | null };
@@ -189,6 +192,12 @@ export class PreambleDialog {
     $<HTMLInputElement>("preamble-title").value = p.title;
     $<HTMLInputElement>("preamble-author").value = p.author;
     fillLanguages($<HTMLSelectElement>("preamble-language"), p.language, dictionaries);
+    const paragraphs = $<HTMLSelectElement>("preamble-paragraphs");
+    paragraphs.value = p.paragraphs;
+    // Going from every line ending to blank lines joins lines up: say so before it's saved.
+    const warn = () => { $("preamble-paragraphs-warning").hidden = !(p.paragraphs === "line" && paragraphs.value === "blank"); };
+    paragraphs.onchange = warn;
+    warn();
     $<HTMLTextAreaElement>("preamble-raw").value = p.raw;
     $("preamble-raw-other").hidden = view.rawOther === null;
     $<HTMLTextAreaElement>("preamble-raw-other-text").value = view.rawOther ?? "";
@@ -201,6 +210,7 @@ export class PreambleDialog {
         title: $<HTMLInputElement>("preamble-title").value,
         author: $<HTMLInputElement>("preamble-author").value,
         language: $<HTMLSelectElement>("preamble-language").value, // Rust keeps it as "en-GB"
+        paragraphs: $<HTMLSelectElement>("preamble-paragraphs").value as Paragraphs,
         raw: $<HTMLTextAreaElement>("preamble-raw").value,
       };
       try {

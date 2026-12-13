@@ -18,6 +18,13 @@ describe("headings", () => {
 });
 
 describe("strong and emphasis", () => {
+  it("end with their Paragraph, which at every line ending is the line", () => {
+    const text = "It was *very\ndark* there.";
+    expect(parseMarkup(text).some((s) => s.kind === "strong")).toBe(true);
+    expect(parseMarkup(text, 0, true).some((s) => s.kind === "strong")).toBe(false);
+    // A line that goes on after `\` is the same Paragraph.
+    expect(parseMarkup("It was *very\\\ndark* there.", 0, true).some((s) => s.kind === "strong")).toBe(true);
+  });
   it("pair their delimiters", () => {
     const s = one("It was *very* dark.", "strong") as Extract<Span, { kind: "strong" | "emph" }>;
     expect([s.from, s.to, s.open, s.close]).toEqual([7, 13, [7, 8], [12, 13]]);

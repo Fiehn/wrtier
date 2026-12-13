@@ -10399,6 +10399,7 @@ dependencies = [
  "sha2",
  "similar",
  "tempfile",
+ "typst-syntax",
 ]
 
 [[package]]

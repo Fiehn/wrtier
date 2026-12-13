@@ -8,5 +8,6 @@ pub mod text_file;
 pub mod conflicts;
 pub mod footnotes;
 pub mod images;
+pub mod paragraphs;
 #[doc(hidden)]
 pub mod reference; // the slow, simple version the fast one is tested against

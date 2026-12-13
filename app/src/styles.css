@@ -1611,6 +1611,12 @@ body.custom-frame #side-panel {
   color: var(--warn-text);
 }
 
+/* A Work whose Paragraphs end at every line ending (paragraphgap.ts): a small gap after each,
+   so a wrapped Paragraph reads apart from the next. Never on the pages. */
+.cm-line.cm-paragraph-end {
+  padding-bottom: 0.45em;
+}
+
 /* The lines of a block Story element (an epigraph, a letter): set apart from the prose. */
 .cm-tp-block {
   border-left: 3px solid var(--chip);
@@ -1902,6 +1908,14 @@ dialog#preamble {
 .preamble-settings label {
   display: block;
   margin-top: 6px;
+}
+
+/* Switching a Work's Paragraphs to end only at a blank line joins lines up. */
+.preamble-settings .warning {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
 }
 
 .preamble-form textarea {

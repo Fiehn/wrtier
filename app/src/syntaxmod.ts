@@ -24,6 +24,7 @@ import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewU
 import { isEnglish } from "./dialoguemod";
 import { toSend } from "./grammar";
 import type { ModContext, ModSettings } from "./mods";
+import { atEveryLine } from "./paragraphgap";
 import { notesOf, paragraphsOf, readPara } from "./prose";
 
 export const SYNTAX = "syntax";
@@ -146,7 +147,7 @@ export function paragraphEdges(doc: Text, from: number, to: number): [number, nu
 export function colour(state: EditorState, from: number, to: number, words: WordTypes, shown: Set<WordTypeId>, keep: DecorationSet = Decoration.none, style: WordStyle = "text"): { decorations: DecorationSet; missing: string[]; texts: Set<string> } {
   const [start, end] = paragraphEdges(state.doc, from, to);
   const source = state.doc.sliceString(start, end);
-  const passages = paragraphsOf(source).flatMap((p) => [p, ...notesOf(source, p.start, p.end)]);
+  const passages = paragraphsOf(source, atEveryLine(state)).flatMap((p) => [p, ...notesOf(source, p.start, p.end)]);
   const found: { from: number; to: number; deco: Decoration }[] = [];
   const missing: string[] = [];
   const texts = new Set<string>();

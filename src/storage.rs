@@ -1089,16 +1089,20 @@ pub fn write_text_file(db: &Path, text_file: &Path, doc: &Doc, header: &str, now
 /// empty block.
 pub type Expansions = HashMap<CharId, String>;
 
-/// The Work's text as its Text file holds it: every Inclusion written out (ADR 0015).
+/// The Work's text as its Text file holds it: every Inclusion written out (ADR 0015), and at
+/// every line ending, each line ending that ends a Paragraph written twice (ADR 0024). An
+/// Inclusion's block comes as its own Work wrote it.
 pub fn expanded_text(doc: &Doc, inclusions: &Expansions) -> String {
     let text = doc.committed_text();
     let found = doc.inclusions();
-    if found.is_empty() {
+    let doubled = if crate::paragraphs::at_every_line(doc) { crate::paragraphs::doubled(&text) } else { Vec::new() };
+    if found.is_empty() && doubled.is_empty() {
         return text;
     }
-    let mut out = String::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len() + doubled.len());
     let mut next = found.iter().peekable();
-    for (i, c) in text.chars().enumerate() {
+    let mut twice = doubled.into_iter().peekable();
+    for (i, (byte, c)) in text.char_indices().enumerate() {
         match next.peek() {
             Some(&&(id, at)) if at == i => {
                 next.next();
@@ -1107,7 +1111,12 @@ pub fn expanded_text(doc: &Doc, inclusions: &Expansions) -> String {
                     None => out.push_str(&crate::text_file::inclusion_block(id, "an Inclusion", "")),
                 }
             }
-            _ => out.push(c),
+            _ => {
+                out.push(c);
+                if twice.next_if_eq(&byte).is_some() {
+                    out.push('\n');
+                }
+            }
         }
     }
     out
@@ -1179,6 +1188,7 @@ pub fn read_text_file(db: &Path, text_file: &Path, doc: &mut Doc, now_ms: u64) -
     let (_, text) = crate::text_file::split_header(&text);
     let (text, named) = crate::text_file::collapse_inclusions(&text);
     let text = crate::images::out_of_folder(&text, &images_folder(text_file));
+    let text = if crate::paragraphs::at_every_line(doc) { crate::paragraphs::from_typst(&text) } else { text };
     let base = match marked {
         Some(version) => {
             let seen: HashMap<DeviceId, u32> = doc.version().into_iter().collect();
@@ -1675,6 +1685,25 @@ mod test {
         let (_, reopened) = load(&db, DeviceId(1)).unwrap();
         assert_eq!(reopened.text(), doc.text());                         // and saved
         assert!(sync_text_file(&db, &typ, &mut doc, "", 4000).unwrap().is_empty()); // recognised now
+    }
+
+    #[test]
+    fn paragraphs_at_every_line_ending_are_blank_lines_in_the_text_file() {
+        use crate::paragraphs::{AT_LINE, FIELD};
+        let dir = tempfile::tempdir().unwrap();
+        let (db, typ) = (dir.path().join("work.db"), dir.path().join("work.typ"));
+        let mut doc = Doc::new(DeviceId(1));
+        let set = doc.set_field_local(crate::change::PREAMBLE_RECORD, FIELD, AT_LINE, 900);
+        let typed = doc.insert_local(0, "The rain had stopped.\nGulls circled.\n", 1000);
+        save(&db, &[set, typed], &doc).unwrap();
+        write_text_file(&db, &typ, &doc, "", 1500).unwrap();
+        assert_eq!(text_of(&typ), "The rain had stopped.\n\nGulls circled.\n\n", "so it compiles anywhere as the app shows it");
+
+        // Edited in vim: a word changed, and a line added with a single line ending.
+        std::fs::write(&typ, "The rain had eased.\n\nGulls circled.\nThe sea was grey.\n").unwrap();
+        sync_text_file(&db, &typ, &mut doc, "", 3000).unwrap();
+        assert_eq!(doc.text(), "The rain had eased.\nGulls circled.\nThe sea was grey.\n");
+        assert_eq!(text_of(&typ), "The rain had eased.\n\nGulls circled.\n\nThe sea was grey.\n\n");
     }
 
     #[test]

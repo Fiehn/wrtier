@@ -8,7 +8,8 @@ import { countsLine, countsOf, wordsIn, wordsPerSentence, type Counts } from "./
 import { footnoteStretches } from "./footnotes";
 
 /** Text as a reader sees it (Inclusions written out), and the included part on its own. */
-export type ReaderText = { text: string; included: string };
+/** `atLine`: its Paragraphs end at every line ending (paragraphs.ts), which is where sentences end too. */
+export type ReaderText = { text: string; included: string; atLine?: boolean };
 
 export type CountHooks = {
   /** The Work's text as its editor has it now (null if it isn't open). */
@@ -55,7 +56,7 @@ export class CountLine {
   private recount() {
     clearTimeout(this.timer);
     const read = this.work ? this.hooks.textOf(this.work) : null;
-    this.all = read === null ? null : countsOf(read.text);
+    this.all = read === null ? null : countsOf(read.text, read.atLine);
     this.included = read === null ? 0 : wordsIn(read.included);
     this.inFootnotes = read === null ? 0 : footnoteStretches(read.text).reduce((n, t) => n + wordsIn(t), 0);
     this.draw();
@@ -67,7 +68,7 @@ export class CountLine {
       return;
     }
     const selection = this.hooks.selectedText(this.work);
-    const selected = selection && selection.text ? countsOf(selection.text) : null;
+    const selected = selection && selection.text ? countsOf(selection.text, selection.atLine) : null;
     this.el.textContent = countsLine(this.all, selected, selected ? 0 : this.included);
     const without = (selected ?? this.all).charactersNoSpaces.toLocaleString();
     const included = this.included > 0 ? " Included text counts as if it were written here." : "";

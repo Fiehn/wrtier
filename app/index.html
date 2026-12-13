@@ -481,6 +481,14 @@
           <label>Author name <input id="preamble-author" maxlength="200" autocomplete="off" /></label>
           <label>Language <select id="preamble-language"></select></label>
           <p class="muted">It decides quotation marks, hyphenation and which spellings are right. The list has the languages built into the app and those downloaded to the Vault; download more in Settings, under Dictionaries.</p>
+          <label>Paragraphs end
+            <select id="preamble-paragraphs">
+              <option value="line">At every line ending</option>
+              <option value="blank">At a blank line, as in Typst</option>
+            </select>
+          </label>
+          <p class="muted">At every line ending, end a line with <code>\</code> to go on in the same paragraph, for verse or an address. Changing this never changes the text, only how it's read.</p>
+          <p id="preamble-paragraphs-warning" class="warning" hidden>Every single line ending in the text will stop ending a paragraph: lines written one paragraph each will join into one, on the pages and for the Mods.</p>
         </section>
 
         <section>
@@ -696,6 +704,14 @@
             <ul id="hidden-folders" class="hidden-folders"></ul>
             <h3>Mods for the whole Vault</h3>
             <ul id="vault-mods" class="mod-list"></ul>
+            <h3>New Works</h3>
+            <label>Paragraphs end
+              <select id="new-work-paragraphs">
+                <option value="line">At every line ending</option>
+                <option value="blank">At a blank line, as in Typst</option>
+              </select>
+            </label>
+            <p class="muted">Where a new Work's paragraphs end. Each Work keeps its own, changed in its Preamble.</p>
             <h3>Mods for new Works</h3>
             <ul id="new-work-mods" class="mod-list"></ul>
             <h3>Dictionaries</h3>

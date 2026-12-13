@@ -12,6 +12,7 @@
 // to it ("she said", "said the man"); a subject with any other verb after a closing quote is an
 // Action beat.
 
+import { paragraphBreak } from "./paragraphs";
 import { BREAK, passagesOf, preview, readPara, toSource, type Para, type ReadEdit } from "./prose";
 
 /** How sure a Mark is (GLOSSARY.md): a Mistake (red), a Rule break (yellow) or a Query (blue). */
@@ -208,7 +209,8 @@ const pastLike = (w: string) => /[a-z]ed$/i.test(w) || IRREGULAR_PAST.has(w.toLo
 type Names = { has(word: string): boolean };
 
 class Checker {
-  constructor(readonly opts: Options, readonly names: Names) {}
+  /** `atLine`: the Work's Paragraphs end at every line ending (paragraphs.ts), which is how a new one is started. */
+  constructor(readonly opts: Options, readonly names: Names, readonly atLine = false) {}
 
   speech(w: string): boolean {
     return this.opts.speechVerbs.has(w.toLowerCase());
@@ -279,8 +281,8 @@ class Checker {
 const swapCase = (c: string) => (isUpper(c) ? c.toLowerCase() : c.toUpperCase());
 
 /** Every finding in a Work's text. */
-export function checkDialogue(source: string, opts: Options = defaultOptions()): Finding[] {
-  return new DialogueChecker(opts).check(source);
+export function checkDialogue(source: string, opts: Options = defaultOptions(), atLine = false): Finding[] {
+  return new DialogueChecker(opts).check(source, atLine);
 }
 
 /** A paragraph as it reads, as if it started the text (how it reads doesn't hang on where it is), and its names. */
@@ -305,16 +307,22 @@ type Checked = {
 export class DialogueChecker {
   private reads = new Map<string, Read>();
   private checks = new Map<string, Checked>();
+  /** Where the last look's Paragraphs ended: what was found is kept only while it stays the same. */
+  private atLine = false;
   /** How many paragraphs the last look read, and checked, afresh (for the tests). */
   readCount = 0;
   checkCount = 0;
 
   constructor(readonly opts: Options = defaultOptions()) {}
 
-  /** Every finding in the Work's text as it is now. */
-  check(source: string): Finding[] {
+  /** Every finding in the Work's text as it is now. `atLine`: its Paragraphs end at every line ending (paragraphs.ts). */
+  check(source: string, atLine = false): Finding[] {
+    if (atLine !== this.atLine) {
+      this.checks.clear();
+      this.atLine = atLine;
+    }
     // Paragraphs, and each Footnote's text as a paragraph of its own (prose.ts).
-    const ranges = passagesOf(source);
+    const ranges = passagesOf(source, atLine);
     const texts = ranges.map((r) => source.slice(r.start, r.end));
     /** The paragraph after passage `i`: the next one that isn't a Footnote; a Footnote has none. */
     const after = (i: number) => {
@@ -361,7 +369,7 @@ export class DialogueChecker {
         };
         this.checkCount++;
         const findings: Finding[] = [];
-        checkParagraph(read(text).para, nextPara, new Checker(this.opts, lookup), findings);
+        checkParagraph(read(text).para, nextPara, new Checker(this.opts, lookup, atLine), findings);
         done = { findings, asked, next };
       }
       checks.set(text, done);
@@ -579,7 +587,7 @@ function checkParagraph(p: Para, nextPara: () => Para | null, c: Checker, out: F
     const w = s2.subject.words[0];
     find("speaker-change", "query", w.at, w.end,
       `A new speaker (“${s2.subject.words.map((x) => x.text).join(" ")}”) starts a new paragraph.`,
-      [[{ at: start, to: ws, insert: "\n\n", shows: "\n\n" }]]);
+      [[{ at: start, to: ws, insert: paragraphBreak(c.atLine), shows: "\n\n" }]]);
     break;
   }
 }

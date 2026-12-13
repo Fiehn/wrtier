@@ -17,6 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Extension } from "@codemirror/state";
 import { markSources, type Mark, type MarkLevel } from "./marks";
 import type { ModContext, ModSettings } from "./mods";
+import { atEveryLine } from "./paragraphgap";
 import { editsFor, namesOf, OwnWords, plain, suggestionsFor, wordsOf, wordToKeep } from "./spelling";
 
 export const SPELLCHECK = "spellcheck";
@@ -102,7 +103,7 @@ export function spellchecker(ctx: ModContext, dictionary: Dictionary = rust): Ex
   return markSources.of({
     mod: SPELLCHECK,
     async find(state) {
-      const words = wordsOf(state.doc.toString());
+      const words = wordsOf(state.doc.toString(), atEveryLine(state));
       const ask = [...new Set(words.map((w) => w.word).filter((w) => !own.knows(w) && !knownHere.has(w)))];
       if (ask.length > 0) {
         const unknown = await dictionary.unknown(language, ask);

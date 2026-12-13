@@ -50,6 +50,12 @@ describe("counting sentences", () => {
     expect(sentencesIn("The rain\nhad stopped. Gulls\n\nflew")).toBe(3);
   });
 
+  it("ends at every line ending when the Work's Paragraphs do, but for one after \\", () => {
+    expect(sentencesIn("The rain\nhad stopped. Gulls\n\nflew", true)).toBe(4);
+    expect(sentencesIn("Roses are red,\\\nviolets are blue.\nThe end", true)).toBe(2);
+    expect(countsOf("One\nTwo", true).sentences).toBe(2);
+  });
+
   it("doesn't count headings, markup or comments", () => {
     expect(sentencesIn("= Chapter one\nIt began. // Not this. Or this.\n#scene-break()\n\nIt ended.")).toBe(2);
     expect(sentencesIn("")).toBe(0);

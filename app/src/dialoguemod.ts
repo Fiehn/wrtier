@@ -8,6 +8,7 @@
 import type { Extension } from "@codemirror/state";
 import { DialogueChecker, RULES, SPEECH_VERBS, type Finding, type Options, type RuleId } from "./dialogue";
 import { markSources, type Mark } from "./marks";
+import { atEveryLine } from "./paragraphgap";
 import type { ModContext, ModSettings } from "./mods";
 
 export const DIALOGUE = "dialogue";
@@ -67,7 +68,7 @@ export function dialogueChecker(ctx: ModContext): Extension {
   const checker = new DialogueChecker(opts);
   return markSources.of({
     mod: DIALOGUE,
-    find: (state) => checker.check(state.doc.toString()).map((f) => toMark(f, opts, ctx)),
+    find: (state) => checker.check(state.doc.toString(), atEveryLine(state)).map((f) => toMark(f, opts, ctx)),
   });
 }
 

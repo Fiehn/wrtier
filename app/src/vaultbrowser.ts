@@ -470,7 +470,8 @@ export class VaultBrowser {
   }
 
   async newWork(name?: string, folder?: string) {
-    const id = name ?? (await askText("What's the new Work called?", folder ? `${folder}/` : "", "Create"));
+    const id = name ?? (await askText("What's the new Work called?", folder ? `${folder}/` : "", "Create",
+      `Leave it blank to name it later: it's called Untitled (1), Untitled (2) and so on. ${FOLDER_HINT}`, "Untitled"));
     if (id === null) return;
     const created = await invoke<OpenedWork>("create_work", { id });
     await this.deps.tabs.add(created);

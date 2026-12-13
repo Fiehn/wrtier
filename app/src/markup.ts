@@ -7,6 +7,8 @@
 // one paragraph gives the same result as parsing the whole Work, and where it disagrees with
 // Typst the text just shows as raw markup.
 
+import { endsParagraph } from "./paragraphs";
+
 export type Span =
   /** `= Title`: `mark` is the `=`s and the space after them. */
   | { kind: "heading"; from: number; to: number; level: number; mark: [number, number] }
@@ -29,8 +31,11 @@ const isIdentChar = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}_-
 /** Code that runs to the end of its line: `#set text(…)`, `#let x = …`. */
 const STATEMENTS = new Set(["let", "set", "show", "import", "include"]);
 
-/** Parses `text`, whose first character is at `base` in the Work's text. Spans come out sorted. */
-export function parseMarkup(text: string, base = 0): Span[] {
+/**
+ * Parses `text`, whose first character is at `base` in the Work's text. Spans come out sorted.
+ * `atLine`: the Work's Paragraphs end at every line ending (paragraphs.ts).
+ */
+export function parseMarkup(text: string, base = 0, atLine = false): Span[] {
   const spans: Span[] = [];
   const n = text.length;
   /** Open `*` and `_` (strong, emphasis) and `[` of content blocks, innermost last. */
@@ -75,9 +80,12 @@ export function parseMarkup(text: string, base = 0): Span[] {
   while (i < n) {
     const c = text[i];
 
-    // A blank line ends a paragraph: nothing open carries over.
+    // A blank line ends a paragraph: nothing open carries over. With `atLine`, a line ending
+    // that ends a Paragraph is one for Typst too (ADR 0024): *strong* and _emphasis_ end there,
+    // though a bracketed body goes on.
     if (c === "\n") {
       if (/^\n[ \t]*\n/.test(text.slice(i, i + 64))) open = [];
+      else if (atLine && endsParagraph(text, i)) open = open.filter((o) => o.kind === "content");
       lineStart = true;
       i++;
       continue;

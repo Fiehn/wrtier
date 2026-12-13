@@ -13,6 +13,8 @@ import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import { standardKeymap } from "@codemirror/commands";
 import { storyElements, type ElementInfo } from "./elements";
+import { paragraphs } from "./paragraphgap";
+import type { Paragraphs } from "./paragraphs";
 import { commentClasses, commentHighlights, rangesOf, setHighlights, type CommentOptions } from "./comments";
 import { inclusions, inclusionsOf, readOnlyInclusions, setInclusions, workBeingDragged, type InclusionView } from "./inclusions";
 import { findExtension } from "./find";
@@ -65,6 +67,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 
 const viewCompartment = new Compartment();
 const elementsCompartment = new Compartment();
+const paragraphsCompartment = new Compartment();
 const commentsCompartment = new Compartment();
 
 export class ReadingPanel {
@@ -163,6 +166,7 @@ export class ReadingPanel {
       }),
       viewCompartment.of(viewExtension(this.formatted)),
       elementsCompartment.of(storyElements([])),
+      paragraphsCompartment.of(paragraphs(false)),
       readOnlyInclusions.of(true),
       inclusions(),
       commentHighlights(() => this.options, (ids) => this.showCard(ids)),
@@ -367,10 +371,19 @@ export class ReadingPanel {
     this.fillChapters();
   }
 
+  /** Its Story elements, and where its Paragraphs end (both from its Preamble). */
   private async setElements(id: string, names: string[] | null) {
     try {
-      const elements = await this.hooks.elements(id, names);
-      if (this.id === id) this.view.dispatch({ effects: elementsCompartment.reconfigure(storyElements(elements)) });
+      const [elements, { preamble }] = await Promise.all([
+        this.hooks.elements(id, names),
+        invoke<{ preamble: { paragraphs: Paragraphs } }>("get_preamble", { id }),
+      ]);
+      if (this.id === id) {
+        this.view.dispatch({ effects: [
+          elementsCompartment.reconfigure(storyElements(elements)),
+          paragraphsCompartment.reconfigure(paragraphs(preamble.paragraphs === "line")),
+        ] });
+      }
     } catch {
       // gone or unreadable right now: it keeps what it had
     }

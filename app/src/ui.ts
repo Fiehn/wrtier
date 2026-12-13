@@ -146,12 +146,15 @@ export const FOLDER_HINT = "Put it in a folder with a slash, e.g. Short stories/
  * Asks for a name (of a Work or folder); null if cancelled. An `initial` ending with a slash
  * (a folder to put it in) leaves the cursor after it; otherwise it's all selected, to replace.
  */
-export async function askText(question: string, initial = "", ok = "OK", hint = FOLDER_HINT): Promise<string | null> {
+/** `blank`: what the field shows when it's empty, if it may be left empty. */
+export async function askText(question: string, initial = "", ok = "OK", hint = FOLDER_HINT, blank?: string): Promise<string | null> {
   $("ask-text-question").textContent = question;
   $("ask-text-ok").textContent = ok;
   $("ask-text-hint").textContent = hint;
   const input = $<HTMLInputElement>("ask-text-input");
   input.value = initial;
+  input.required = blank === undefined;
+  input.placeholder = blank ?? "";
   const dialog = $<HTMLDialogElement>("ask-text");
   const answer = ask(dialog);
   if (initial.endsWith("/")) input.setSelectionRange(initial.length, initial.length);

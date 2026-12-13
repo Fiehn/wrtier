@@ -12,6 +12,7 @@ import { callAt, ElementChip, elementsFacet } from "./elements";
 import { withKey } from "./keys";
 import { footnoteSpans, footnoteText, includedNoteCount, numberFootnotes } from "./footnotes";
 import { inclusionsOf } from "./inclusions";
+import { atEveryLine } from "./paragraphgap";
 
 /** Where the paragraph around `from`..`to` starts and ends (blank lines separate paragraphs). */
 export function paragraphAround(doc: Text, from: number, to: number): [number, number] {
@@ -41,10 +42,15 @@ function mapSpan(span: Span, map: (pos: number) => number): Span {
   return moved;
 }
 
-/** The markup in the whole text, kept up to date by parsing again only the paragraphs an edit touched. */
+/**
+ * The markup in the whole text, kept up to date by parsing again only the paragraphs an edit
+ * touched; all of it again when where the Work's Paragraphs end changes (paragraphgap.ts).
+ */
 const spansField = StateField.define<Span[]>({
-  create: (state) => parseMarkup(state.doc.toString()),
+  create: (state) => parseMarkup(state.doc.toString(), 0, atEveryLine(state)),
   update(spans, tr) {
+    const atLine = atEveryLine(tr.state);
+    if (atLine !== atEveryLine(tr.startState)) return parseMarkup(tr.state.doc.toString(), 0, atLine);
     if (!tr.docChanged) return spans;
     let from = Infinity;
     let to = -Infinity;
@@ -72,7 +78,7 @@ const spansField = StateField.define<Span[]>({
         if (moved.from > end) kept.push(moved);
       }
     }
-    const fresh = parseMarkup(doc.sliceString(start, end), start);
+    const fresh = parseMarkup(doc.sliceString(start, end), start, atLine);
     return [...kept, ...fresh].sort((a, b) => a.from - b.from || b.to - a.to);
   },
 });
@@ -426,7 +432,8 @@ const formatting = ViewPlugin.fromClass(
 
     update(update: ViewUpdate) {
       const refreshed = update.transactions.some((tr) => tr.effects.some((e) => e.is(refresh)));
-      const elementsChanged = update.startState.facet(elementsFacet) !== update.state.facet(elementsFacet);
+      const elementsChanged = update.startState.facet(elementsFacet) !== update.state.facet(elementsFacet)
+        || atEveryLine(update.startState) !== atEveryLine(update.state);
       // An Inclusion's Footnotes count in the numbering.
       const included = inclusionsOf(update.startState) !== inclusionsOf(update.state)
         || update.startState.facet(keepOpen) !== update.state.facet(keepOpen);

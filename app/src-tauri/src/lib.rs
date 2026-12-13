@@ -556,10 +556,14 @@ async fn read_work(handle: AppHandle, work: String, identity: Option<String>, kn
     .map_err(|e| e.to_string())?
 }
 
-/// Makes a new, empty Work and opens it.
+/// Makes a new, empty Work and opens it; left blank, it's "Untitled (n)".
 #[tauri::command]
 fn create_work(state: State<AppState>, id: String) -> Result<OpenedWork, String> {
-    with_app(&state, |app| open_vault_of(app)?.create_work(&id, now_ms()))
+    with_app(&state, |app| {
+        let vault = open_vault_of(app)?;
+        let id = vault.name_or_untitled(&id); // left blank: "Untitled (1)"
+        vault.create_work(&id, now_ms())
+    })
 }
 
 #[tauri::command]
@@ -750,7 +754,7 @@ async fn export_pdf(handle: AppHandle, id: String, look: Option<String>, milesto
             };
             Ok((input, vault.root.join("fonts")))
         })?;
-        let pdf = with_typesetter(&handle, |typesetter| typesetter.export_pdf(&fonts_dir, &input.header, input.text, input.date_ms, &input.ident))?;
+        let pdf = with_typesetter(&handle, |typesetter| typesetter.export_pdf(&fonts_dir, &input.header, input.text, &input.places, input.date_ms, &input.ident))?;
         let name = id.rsplit('/').next().unwrap_or(&id);
         let file_name = match &look {
             Some(look) => format!("{name} ({look}).pdf"),
@@ -797,7 +801,7 @@ async fn export_docx(handle: AppHandle, id: String, look: Option<String>, plain:
         })?;
         let name = id.rsplit('/').next().unwrap_or(&id).to_string();
         let (header, options) = docx::prepare(&input, &name, plain, embed_fonts);
-        let made = with_typesetter(&handle, |typesetter| typesetter.export_docx(&fonts_dir, &header, input.text, &input.inclusions, &options))?;
+        let made = with_typesetter(&handle, |typesetter| typesetter.export_docx(&fonts_dir, &header, input.text, &input.places, &options))?;
         let file_name = match (&look, plain) {
             (_, true) => format!("{name} (prose only).docx"),
             (Some(look), false) => format!("{name} ({look}).docx"),

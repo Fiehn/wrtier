@@ -14,6 +14,9 @@
 // paragraph has a seam.
 
 import { parseMarkup } from "./markup";
+import { paragraphsOf } from "./paragraphs";
+
+export { paragraphsOf };
 
 /** Where nothing is read: a comment, code, a Story element, an Inclusion. Never part of a word or a sentence. */
 export const BREAK = "\u0000";
@@ -154,10 +157,10 @@ export function notesOf(source: string, start: number, end: number): Passage[] {
     .map((f) => ({ start: f.open[1], end: f.close[0], note: true }));
 }
 
-/** Every passage of a Work's text: each paragraph, followed by the text of each Footnote in it. */
-export function passagesOf(source: string): Passage[] {
+/** Every passage of a Work's text: each Paragraph (`atLine`: they end at every line ending, paragraphs.ts), followed by the text of each Footnote in it. */
+export function passagesOf(source: string, atLine = false): Passage[] {
   const out: Passage[] = [];
-  for (const p of paragraphsOf(source)) {
+  for (const p of paragraphsOf(source, atLine)) {
     out.push({ ...p, note: false });
     out.push(...notesOf(source, p.start, p.end));
   }
@@ -221,15 +224,3 @@ export function preview(p: Para, edits: ReadEdit[]): string {
   return (from > 0 ? "…" : "") + text + (to < p.text.length ? "…" : "");
 }
 
-/** The paragraphs of a Work's text: split at blank lines, as the markup is. */
-export function paragraphsOf(source: string): { start: number; end: number }[] {
-  const out: { start: number; end: number }[] = [];
-  const blank = /\n[ \t]*\n\s*/g;
-  let at = 0;
-  for (let m = blank.exec(source); m; m = blank.exec(source)) {
-    if (m.index > at) out.push({ start: at, end: m.index });
-    at = m.index + m[0].length;
-  }
-  if (at < source.length) out.push({ start: at, end: source.length });
-  return out;
-}
