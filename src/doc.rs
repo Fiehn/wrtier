@@ -301,6 +301,31 @@ impl Doc {
         text
     }
 
+    /// The Inclusions in `text()`, in reading order: each one's character, or None for one only
+    /// in the open burst's draft, which has no character in the History yet.
+    pub fn text_inclusions(&self) -> Vec<Option<CharId>> {
+        let Some(burst) = &self.burst else {
+            return self.inclusions().into_iter().map(|(id, _)| Some(id)).collect();
+        };
+        let in_draft = burst.draft.chars().filter(|&c| c == crate::change::INCLUSION).count();
+        let hidden = self.hidden_by(burst);
+        let mut found = Vec::new();
+        let mut shown = 0;
+        for &node in self.visible.iter().filter(|n| !hidden.contains(n)) {
+            if shown == burst.at {
+                found.extend(std::iter::repeat_n(None, in_draft));
+            }
+            if self.tree.char_at(node) == Some(crate::change::INCLUSION) {
+                found.push(Some(self.tree.id_of(node)));
+            }
+            shown += 1;
+        }
+        if shown <= burst.at {
+            found.extend(std::iter::repeat_n(None, in_draft));
+        }
+        found
+    }
+
     /// The length of the text the Author sees, in characters.
     pub fn len(&self) -> usize {
         match &self.burst {

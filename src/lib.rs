@@ -9,5 +9,6 @@ pub mod conflicts;
 pub mod footnotes;
 pub mod images;
 pub mod paragraphs;
+pub mod typst_body;
 #[doc(hidden)]
 pub mod reference; // the slow, simple version the fast one is tested against

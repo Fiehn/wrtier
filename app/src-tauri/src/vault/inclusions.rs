@@ -1300,7 +1300,7 @@ mod tests {
     use crate::vault::tests_support::open;
     use crate::vault::Export;
     use crate::work::Origin;
-    use crate::typeset::Block;
+    use crate::typeset::Body;
 
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()
@@ -1337,9 +1337,9 @@ mod tests {
         v
     }
 
-    fn compiles(header: &crate::preamble::Header, body: String, blocks: Vec<Block>) -> usize {
+    fn compiles(header: &crate::preamble::Header, body: crate::typeset::Body) -> usize {
         let mut t = crate::typeset::Typesetter::new(false);
-        let c = t.compile_body("x", Path::new("none"), header, body, blocks);
+        let c = t.compile("x", Path::new("none"), header, body);
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         c.pages.len()
     }
@@ -1360,11 +1360,12 @@ mod tests {
 
         let views = v.inclusions("Book").unwrap();
         assert_eq!(views[0].paragraphs, preamble::Paragraphs::Line);
-        let (body, header, blocks) = v.typeset_input("Book", None, 12_000).unwrap();
-        assert!(body.starts_with("Book line\njoined.\n\n"), "the Book's own lines stay joined: {body}");
-        assert!(body.contains("One.\n\nTwo."), "the included lines are Paragraphs: {body}");
+        let (body, header) = v.typeset_input("Book", None, 12_000).unwrap();
+        assert!(body.text().starts_with("Book line\njoined.\n\n"), "the Book's own lines stay joined: {}", body.text());
+        assert!(body.text().contains("One.\n\nTwo."), "the included lines are Paragraphs: {}", body.text());
+        let Body::Blocks(_, blocks) = &body else { panic!("a Work with Inclusions still maps through blocks") };
         assert!(blocks.iter().all(|b| b.inclusion), "nothing of the Book's own is written twice");
-        compiles(&header, body, blocks);
+        compiles(&header, body);
     }
 
     #[test]
@@ -1375,9 +1376,9 @@ mod tests {
         assert_eq!(views.len(), 1);
         assert_eq!((views[0].at, views[0].label.as_str(), views[0].text.as_str()), (18, "Rain", RAIN));
         assert!(views[0].whole && views[0].missing.is_none());
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_000).unwrap();
-        assert!(body.contains("The rain had stopped.") && body.contains("lang: \"da\"") && body.contains("\"Rain at Night\""), "{body}");
-        assert!(compiles(&header, body, blocks) >= 2, "the Collection's own page, then the story's");
+        let (body, header) = v.typeset_input("Collected", None, 12_000).unwrap();
+        assert!(body.text().contains("The rain had stopped.") && body.text().contains("lang: \"da\"") && body.text().contains("\"Rain at Night\""), "{}", body.text());
+        assert!(compiles(&header, body) >= 2, "the Collection's own page, then the story's");
     }
 
     #[test]
@@ -1446,12 +1447,12 @@ mod tests {
         v.open_work("Rain", 13_000).unwrap();
         v.edit("Rain", vec![typing(RAIN.len(), " Changed later.")], 13_100).unwrap();
         v.tick(20_000);
-        let (now, _, _) = v.typeset_input("Collected", None, 20_100).unwrap();
-        assert!(now.contains("Changed later."), "the Page preview follows the story");
+        let (now, _) = v.typeset_input("Collected", None, 20_100).unwrap();
+        assert!(now.text().contains("Changed later."), "the Page preview follows the story");
         assert!(v.inclusions("Collected").unwrap()[0].text.ends_with("Changed later."));
-        let (then, header, blocks) = v.typeset_input_at("Collected", &sent, None, 20_200).unwrap();
-        assert!(then.contains("She went home.") && !then.contains("Changed later."), "the Milestone shows what was sent");
-        compiles(&header, then, blocks);
+        let (then, header) = v.typeset_input_at("Collected", &sent, None, 20_200).unwrap();
+        assert!(then.text().contains("She went home.") && !then.text().contains("Changed later."), "the Milestone shows what was sent");
+        compiles(&header, then);
     }
 
     #[test]
@@ -1465,7 +1466,7 @@ mod tests {
         assert!(!file.contains(INCLUSION));
         // It compiles on its own, and opening the Work again finds nothing new in it.
         let mut t = crate::typeset::Typesetter::new(false);
-        let c = t.compile("file", Path::new("none"), file);
+        let c = t.compile("file", Path::new("none"), &Default::default(), wrtier::typst_body::TypstBody::plain(&file));
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         let before = storage::read_all(&dir.path().join("Collected.db")).unwrap().len();
         let opened = v.open_work("Collected", 14_000).unwrap();
@@ -1488,9 +1489,9 @@ mod tests {
         v.tick(20_000);
         let views = v.inclusions("Collected").unwrap();
         assert_eq!(views[0].missing.as_deref(), Some("The Chapter it includes is no longer in Rain."));
-        let (body, header, blocks) = v.typeset_input("Collected", None, 20_100).unwrap();
-        assert!(body.contains("no longer in Rain"));
-        compiles(&header, body, blocks);
+        let (body, header) = v.typeset_input("Collected", None, 20_100).unwrap();
+        assert!(body.text().contains("no longer in Rain"));
+        compiles(&header, body);
     }
 
     #[test]
@@ -1518,9 +1519,9 @@ mod tests {
         assert!(views[0].missing.is_none(), "Rain itself is still shown");
         // Inside it, where Collected would come again (it's what is being shown), a note instead.
         assert_eq!(views[0].text, format!("[Collected: Inclusion loop: Collected would include itself.]{RAIN}"));
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_200).unwrap();
-        assert!(body.contains("Inclusion loop"), "{body}");
-        compiles(&header, body, blocks);
+        let (body, header) = v.typeset_input("Collected", None, 12_200).unwrap();
+        assert!(body.text().contains("Inclusion loop"), "{}", body.text());
+        compiles(&header, body);
         v.close_work("Rain", 12_300);
         v.trash_work("Rain", 12_400).unwrap();
         let views = v.inclusions("Collected").unwrap();
@@ -1573,9 +1574,9 @@ mod tests {
         assert_eq!((note.id.as_str(), note.at, note.ranges.clone(), note.mine), (ann.as_str(), from + 8, vec![(from, from + 8)], true));
         assert_eq!((note.quote.as_str(), note.body.as_str(), note.owner_label.as_str()), ("rain had", "Truant on _this_.", "Collected"));
         // Printed right there, and it compiles.
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_100).unwrap();
-        assert!(body.contains("The rain had#footnote[Truant on _this_.] stopped."), "{body}");
-        compiles(&header, body, blocks);
+        let (body, header) = v.typeset_input("Collected", None, 12_100).unwrap();
+        assert!(body.text().contains("The rain had#footnote[Truant on _this_.] stopped."), "{}", body.text());
+        compiles(&header, body);
         // Kept in "Collected", not in "Rain".
         let rain = storage::load(&dir.path().join("Rain.db"), crate::vault::tests_support::ME).unwrap().1;
         assert!(rain.records("annotation/").is_empty());
@@ -1613,8 +1614,8 @@ mod tests {
         v.edit("Rain", vec![Op::Delete { from: at, to: at + 9, origin: Origin::Input }], 31_000).unwrap();
         v.tick(60_000);
         assert!(v.inclusions("Collected").unwrap()[0].annotations.is_empty());
-        let (body, _, _) = v.typeset_input("Collected", None, 61_000).unwrap();
-        assert!(!body.contains("Where?"));
+        let (body, _) = v.typeset_input("Collected", None, 61_000).unwrap();
+        assert!(!body.text().contains("Where?"));
         let detached = v.detached_annotations("Collected").unwrap();
         assert_eq!(detached.len(), 1);
         assert_eq!((detached[0].id.as_str(), detached[0].quote.as_str(), detached[0].label.as_str()), (ann.as_str(), "went home", "Rain"));
@@ -1667,10 +1668,10 @@ mod tests {
         assert_eq!(notes.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(), vec!["Truant on Zampano.", "Editors on Zampano."]);
         assert_eq!(notes[0].notes[0].body, "Editors on Truant.");
         assert!(notes[1].mine && notes[0].notes[0].owner != owner && notes[0].notes[0].mine);
-        let (body, header, blocks) = v.typeset_input("Book", None, 54_000).unwrap();
-        assert!(body.contains("stopped#footnote[Truant on Zampano.#footnote[Editors on Truant.]]."), "{body}");
-        assert!(body.contains("went#footnote[Editors on Zampano.] home"), "{body}");
-        compiles(&header, body, blocks);
+        let (body, header) = v.typeset_input("Book", None, 54_000).unwrap();
+        assert!(body.text().contains("stopped#footnote[Truant on Zampano.#footnote[Editors on Truant.]]."), "{}", body.text());
+        assert!(body.text().contains("went#footnote[Editors on Zampano.] home"), "{}", body.text());
+        compiles(&header, body);
         // Neither of the Editors' notes is in "Collected".
         v.open_work("Collected", 55_000).unwrap();
         let theirs = v.inclusions("Collected").unwrap();
@@ -1736,15 +1737,15 @@ mod tests {
         v.set_annotation_body("Collected", &ann, "After.", 14_000).unwrap();
         let went = RAIN.find("went").unwrap();
         v.annotate("Collected", 18, went, went + 4, "New.", 14_100).unwrap();
-        let (then, header, blocks) = v.typeset_input_at("Collected", &sent, None, 15_000).unwrap();
-        assert!(then.contains("#footnote[Before.]") && !then.contains("After.") && !then.contains("New."), "{then}");
-        compiles(&header, then, blocks);
+        let (then, header) = v.typeset_input_at("Collected", &sent, None, 15_000).unwrap();
+        assert!(then.text().contains("#footnote[Before.]") && !then.text().contains("After.") && !then.text().contains("New."), "{}", then.text());
+        compiles(&header, then);
         // The Text file prints them too, and still compiles on its own.
         v.close_work("Collected", 16_000);
         let file = std::fs::read_to_string(dir.path().join("Collected.typ")).unwrap();
         assert!(file.contains("rain#footnote[After.]") && file.contains("went#footnote[New.]"), "{file}");
         let mut t = crate::typeset::Typesetter::new(false);
-        assert!(t.compile("file", Path::new("none"), file).errors.is_empty());
+        assert!(t.compile("file", Path::new("none"), &Default::default(), wrtier::typst_body::TypstBody::plain(&file)).errors.is_empty());
     }
 
     /// The text each Word comment in a `.docx` covers, by its comment's text.
@@ -1895,10 +1896,10 @@ mod tests {
         v.set_inclusion_styles("Collected", 18, &["Book text".into()], 12_000).unwrap();
         assert_eq!(v.inclusions("Collected").unwrap()[0].styles, vec!["Book text".to_string()]);
         // Applied inside the Inclusion, in its block (scoped to it there).
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_100).unwrap();
-        let block = &body[body.find("// ---- Included by wrtier").unwrap()..];
+        let (body, header) = v.typeset_input("Collected", None, 12_100).unwrap();
+        let block = &body.text()[body.text().find("// ---- Included by wrtier").unwrap()..];
         assert!(block.contains("first-line-indent: 1.2em"), "{block}");
-        compiles(&header, body, blocks);
+        compiles(&header, body);
         // Its content is recorded in "Collected" at once, so the Text file and Milestones have it.
         let work = &v.works["Collected"];
         assert!(work.doc.field("style/Book text", "content").is_some_and(|c| c.contains("first-line-indent")));
@@ -1953,10 +1954,10 @@ mod tests {
         v.tick(10_000);
         include(&mut v, "Collected", 18, "Rain", None, 11_000);
         // The default Paperback Look has "Inclusion titles", last.
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_000).unwrap();
-        assert!(body.contains("<inclusion-title>") && body.contains("#metadata(\"Ana Lind\")<inclusion-author>"), "{body}");
+        let (body, header) = v.typeset_input("Collected", None, 12_000).unwrap();
+        assert!(body.text().contains("<inclusion-title>") && body.text().contains("#metadata(\"Ana Lind\")<inclusion-author>"), "{}", body.text());
         let mut t = crate::typeset::Typesetter::new(false);
-        let c = t.compile_body("c", Path::new("none"), &header, body, blocks);
+        let c = t.compile("c", Path::new("none"), &header, body);
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         let pages = squeezed(&t.page_texts("c"));
         let title = pages.iter().position(|p| p.contains("RainatNight")).expect("the title is on a page");
@@ -1967,8 +1968,8 @@ mod tests {
         let mut mine = v.preamble("Collected", 13_000).unwrap();
         mine.author = "Ana Lind".into();
         v.set_preamble("Collected", &mine, 13_100).unwrap();
-        let (body, _, _) = v.typeset_input("Collected", None, 13_200).unwrap();
-        assert!(body.contains("<inclusion-title>") && !body.contains("<inclusion-author>"), "{body}");
+        let (body, _) = v.typeset_input("Collected", None, 13_200).unwrap();
+        assert!(body.text().contains("<inclusion-title>") && !body.text().contains("<inclusion-author>"), "{}", body.text());
     }
 
     #[test]
@@ -2014,9 +2015,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut v = collected(dir.path());
         v.edit("Collected", vec![typing(19, "\nAfterword.")], 12_000).unwrap();
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_100).unwrap();
+        let (body, header) = v.typeset_input("Collected", None, 12_100).unwrap();
         let mut t = crate::typeset::Typesetter::new(false);
-        let c = t.compile_body("c", Path::new("none"), &header, body, blocks);
+        let c = t.compile("c", Path::new("none"), &header, body);
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         // "Afterword." is after the Inclusion: its place on the pages and back gives the same spot.
         let at = "My introduction.\n\n\u{FFFC}\nAfter".encode_utf16().count();

@@ -344,9 +344,9 @@ mod tests {
         kept.name
     }
 
-    fn compile(header: &crate::preamble::Header, body: String, blocks: Vec<crate::typeset::Block>) -> crate::typeset::Compiled {
+    fn compile(header: &crate::preamble::Header, body: crate::typeset::Body) -> crate::typeset::Compiled {
         let mut t = crate::typeset::Typesetter::new(false);
-        let c = t.compile_body("x", Path::new("none"), header, body, blocks);
+        let c = t.compile("x", Path::new("none"), header, body);
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         c
     }
@@ -368,9 +368,9 @@ mod tests {
         v.create_work("Rain", 1_000).unwrap();
         let name = add(&mut v, "Rain", "map.png", RED, 0, 2_000);
         assert_eq!(name, "map.png");
-        let (body, header, blocks) = v.typeset_input("Rain", None, 20_000).unwrap();
+        let (body, header) = v.typeset_input("Rain", None, 20_000).unwrap();
         assert!(header.images.get("map.png").is_some());
-        let compiled = compile(&header, body, blocks);
+        let compiled = compile(&header, body);
         assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
         v.leave("Rain", 21_000).unwrap();
         let typ = std::fs::read_to_string(dir.path().join("Rain.typ")).unwrap();
@@ -433,8 +433,8 @@ mod tests {
         let mut v = open(dir.path());
         v.create_work("Rain", 1_000).unwrap();
         v.edit("Rain", vec![typing(0, "Before.\n\n#image(\"mpa.png\")\n")], 2_000).unwrap();
-        let (body, header, blocks) = v.typeset_input("Rain", None, 3_000).unwrap();
-        let compiled = compile(&header, body, blocks);
+        let (body, header) = v.typeset_input("Rain", None, 3_000).unwrap();
+        let compiled = compile(&header, body);
         assert_eq!(compiled.warnings.len(), 1, "{:?}", compiled.warnings);
         assert!(compiled.warnings[0].message.contains("No Image called \"mpa.png\" in this Work"));
         assert_eq!((compiled.warnings[0].line, compiled.warnings[0].from), (Some(3), Some(17)));
@@ -456,11 +456,11 @@ mod tests {
                 Op::Include { at, work: work.into(), chapter: None, target: None },
             ], 41_000 + at as u64).unwrap();
         }
-        let (body, header, blocks) = v.typeset_input("Collected", None, 50_000).unwrap();
+        let (body, header) = v.typeset_input("Collected", None, 50_000).unwrap();
         let hashes: BTreeSet<String> = header.images.paths().filter(|p| p.starts_with(".included/")).map(|p| header.images.get(p).unwrap().hash.clone()).collect();
         assert_eq!(hashes, [stored::hash_of(RED), stored::hash_of(BLUE)].into_iter().collect());
         assert!(header.images.get("map.png").is_none(), "the Collection has no Image of its own");
-        let compiled = compile(&header, body, blocks);
+        let compiled = compile(&header, body);
         assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
         let view = v.images("Collected").unwrap();
         assert_eq!(view.included.iter().map(|g| g.label.as_str()).collect::<Vec<_>>(), vec!["Rain", "Snow"]);
@@ -570,17 +570,17 @@ mod tests {
         v.edit("Rain", vec![Op::SetImage { name: kept.name, hash: kept.hash }], 30_000).unwrap();
         let milestone = v.milestones("Rain", 31_000).unwrap()[0].id.clone();
         // While the Past picture is kept, the Milestone shows it.
-        let (_, header, _) = v.typeset_input_at("Rain", &milestone, None, 32_000).unwrap();
+        let (_, header) = v.typeset_input_at("Rain", &milestone, None, 32_000).unwrap();
         let file = header.images.get("map.png").unwrap();
         assert_eq!((file.hash.clone(), file.stand_in), (stored::hash_of(RED), false));
         // Deleted: the current picture stands in, with a warning.
         let (past, _) = stored::find_past(&dir.path().join("Rain.db"), &stored::hash_of(RED)).unwrap();
         std::fs::remove_file(past).unwrap();
         v.pictures = PictureCache::default(); // as after the app starts again
-        let (body, header, blocks) = v.typeset_input_at("Rain", &milestone, None, 33_000).unwrap();
+        let (body, header) = v.typeset_input_at("Rain", &milestone, None, 33_000).unwrap();
         let file = header.images.get("map.png").unwrap();
         assert_eq!((file.hash.clone(), file.stand_in), (stored::hash_of(BLUE), true));
-        let compiled = compile(&header, body, blocks);
+        let compiled = compile(&header, body);
         assert!(compiled.warnings.iter().any(|w| w.message.contains("was deleted")), "{:?}", compiled.warnings);
     }
 }

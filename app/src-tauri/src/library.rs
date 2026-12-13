@@ -640,7 +640,7 @@ mod tests {
                 .collect();
             let source = format!("{elements}\n{styles}\n#show <epigraph>: set text(fill: red)\n{text}");
             let mut t = Typesetter::new(false);
-            let compiled = t.compile("Rain", Path::new("no-fonts"), source);
+            let compiled = t.compile("Rain", Path::new("no-fonts"), &Default::default(), wrtier::typst_body::TypstBody::plain(&source));
             assert!(compiled.errors.is_empty(), "{}: {:?}", look.name, compiled.errors);
             assert!(compiled.warnings.is_empty(), "{}: {:?}", look.name, compiled.warnings);
             // The dedication's page, the Part's, and the Chapter's.
@@ -774,7 +774,7 @@ Epigraph: <w:wobble/>
         assert_eq!(dream.docx, None, "no role: paragraphs in a style of its own");
         // It compiles, and a Style can restyle it by its label.
         let source = format!("{}\n#show <dream>: set text(style: \"italic\")\n#dream[I was falling.]", read(dir.path(), &path).unwrap());
-        assert!(Typesetter::new(false).compile("Rain", Path::new("x"), source).errors.is_empty());
+        assert!(Typesetter::new(false).compile("Rain", Path::new("x"), &Default::default(), wrtier::typst_body::TypstBody::plain(&source)).errors.is_empty());
         // Never over an existing file, and only sensible names.
         assert!(create(dir.path(), Kind::StoryElement, "dream", Some(NewElement {
             title: String::new(), shown_as: "chip".into(), docx: "left out".into(), description: String::new(),

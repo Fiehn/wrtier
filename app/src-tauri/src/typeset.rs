@@ -24,6 +24,7 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World, WorldExt};
 use typst_kit::fonts::{FontPath, FontStore};
 use crate::preamble::Header;
+use wrtier::typst_body::TypstBody;
 use typst_layout::PagedDocument;
 
 /// A font found on this Device: where it is and what it is, without its data.
@@ -199,8 +200,47 @@ pub struct TextLine {
 struct Preview {
     world: WorkWorld,
     last_good: Option<PagedDocument>,
-    /// The Preamble put before the Work's text, and how far it shifts positions.
+    /// The Preamble put before the Work's text: the body starts at its length.
     header: Header,
+    /// The Work's text as compiled, after the header: every place is mapped through it.
+    body: Mapped,
+}
+
+/// The Work's text as a compile is given it.
+pub enum Body {
+    Typst(TypstBody),
+    /// TEMPORARY, remove with typst-body issues 02 and 03: a Work with Inclusions (its Page
+    /// preview and completions) and every Export still write their body themselves, with
+    /// `Block`s saying where it differs from the text.
+    Blocks(String, Vec<Block>),
+}
+
+impl From<TypstBody> for Body {
+    fn from(body: TypstBody) -> Body {
+        Body::Typst(body)
+    }
+}
+
+impl Body {
+    /// The Typst of the Work's text.
+    pub fn text(&self) -> &str {
+        match self {
+            Body::Typst(body) => body.text(),
+            Body::Blocks(text, _) => text,
+        }
+    }
+}
+
+/// A preview's body, as places are mapped through it.
+enum Mapped {
+    Typst(TypstBody),
+    /// TEMPORARY, remove with `Body::Blocks`.
+    Blocks(BlockMap),
+}
+
+/// TEMPORARY, remove with `Body::Blocks`: where a body written by its caller differs from the
+/// Work's text, and how far the header shifts positions.
+struct BlockMap {
     header_utf16: usize,
     header_lines: usize,
     /// The characters written out as more than themselves, in order.
@@ -211,9 +251,10 @@ struct Preview {
     lines_before: Vec<usize>,
 }
 
-/// A character of the Work's text that the compiled source writes as more than itself: an
-/// Inclusion, written out in full (ADR 0015), or, at every line ending, a line ending written
-/// twice (ADR 0024). Where it is in the text and how long it is in the source (both UTF-16).
+/// TEMPORARY, remove with `Body::Blocks`: a character of the Work's text that the compiled
+/// source writes as more than itself: an Inclusion, written out in full (ADR 0015), or, at every
+/// line ending, a line ending written twice (ADR 0024). Where it is in the text and how long it
+/// is in the source (both UTF-16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
     pub at: usize,
@@ -221,7 +262,7 @@ pub struct Place {
     pub inclusion: bool,
 }
 
-/// A `Place` in the compiled source.
+/// TEMPORARY, remove with `Body::Blocks`: a `Place` in the compiled source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Block {
     /// Where its character is in the Work's text (UTF-16).
@@ -291,33 +332,67 @@ impl Preview {
         found
     }
 
-    /// Sets the blocks, and what they add up to before each.
-    fn set_blocks(&mut self, blocks: &[Block]) {
-        self.blocks = blocks.to_vec();
-        self.shift = Vec::with_capacity(blocks.len() + 1);
-        self.lines_before = Vec::with_capacity(blocks.len() + 1);
-        let (mut shift, mut lines) = (0, 0);
-        for b in blocks {
-            self.shift.push(shift);
-            self.lines_before.push(lines);
-            shift += b.len.saturating_sub(1);
-            lines += b.lines;
-        }
-        self.shift.push(shift);
-        self.lines_before.push(lines);
-    }
-
     /// A place in the Work's text (UTF-16), as a byte offset in the compiled source.
     fn to_source(&self, at: usize) -> Option<usize> {
-        let k = self.blocks.partition_point(|b| b.at < at);
-        self.world.main.lines().utf16_to_byte(at + self.shift[k] + self.header_utf16)
+        match &self.body {
+            Mapped::Typst(body) => Some(self.header.text.len() + body.to_body(at)),
+            Mapped::Blocks(map) => map.to_source(&self.world.main, at),
+        }
     }
 
-    /// A byte offset in the compiled source, as a place in the Work's text (UTF-16), and the
-    /// Inclusion it's inside, if one (the place is then its character); None if it's in the
-    /// Preamble. A place inside a line ending written twice is that line ending.
-    fn locate_text(&self, byte: usize) -> Option<(usize, Option<usize>)> {
-        let at = self.world.main.lines().byte_to_utf16(byte)?.checked_sub(self.header_utf16)?;
+    /// A byte offset in the compiled source, as a place in the Work's text (UTF-16), and whether
+    /// it's inside an Inclusion (the place is then its character); None if it's in the Preamble.
+    fn locate_text(&self, byte: usize) -> Option<(usize, bool)> {
+        match &self.body {
+            Mapped::Typst(body) => Some((body.to_text(byte.checked_sub(self.header.text.len())?).at, false)),
+            Mapped::Blocks(map) => map.locate_text(&self.world.main, byte).map(|(at, inside)| (at, inside.is_some())),
+        }
+    }
+
+    /// A byte offset in the compiled source, as a place in the Work's text (UTF-16); None if
+    /// it's in the Preamble. A place inside an Inclusion is its character.
+    fn to_text(&self, byte: usize) -> Option<usize> {
+        self.locate_text(byte).map(|(at, _)| at)
+    }
+
+    /// The line (from 1) of the Work's text a byte offset in the compiled source is on.
+    fn line_of(&self, byte: usize) -> Option<usize> {
+        match &self.body {
+            Mapped::Typst(body) => Some(body.to_text(byte.checked_sub(self.header.text.len())?).line),
+            Mapped::Blocks(map) => map.line_of(&self.world.main, byte),
+        }
+    }
+}
+
+/// TEMPORARY, remove with `Body::Blocks`.
+impl BlockMap {
+    /// The blocks, and what they add up to before each.
+    fn new(header: &Header, blocks: Vec<Block>) -> BlockMap {
+        let mut shift = Vec::with_capacity(blocks.len() + 1);
+        let mut lines_before = Vec::with_capacity(blocks.len() + 1);
+        let (mut s, mut lines) = (0, 0);
+        for b in &blocks {
+            shift.push(s);
+            lines_before.push(lines);
+            s += b.len.saturating_sub(1);
+            lines += b.lines;
+        }
+        shift.push(s);
+        lines_before.push(lines);
+        BlockMap {
+            header_utf16: header.text.encode_utf16().count(),
+            header_lines: header.text.matches('\n').count(),
+            blocks, shift, lines_before,
+        }
+    }
+
+    fn to_source(&self, source: &Source, at: usize) -> Option<usize> {
+        let k = self.blocks.partition_point(|b| b.at < at);
+        source.lines().utf16_to_byte(at + self.shift[k] + self.header_utf16)
+    }
+
+    fn locate_text(&self, source: &Source, byte: usize) -> Option<(usize, Option<usize>)> {
+        let at = source.lines().byte_to_utf16(byte)?.checked_sub(self.header_utf16)?;
         // The first block that doesn't end before `at`.
         let mut lo = 0;
         let mut hi = self.blocks.len();
@@ -332,19 +407,12 @@ impl Preview {
         }
     }
 
-    /// A byte offset in the compiled source, as a place in the Work's text (UTF-16); None if
-    /// it's in the Preamble. A place inside an Inclusion is its character.
-    fn to_text(&self, byte: usize) -> Option<usize> {
-        self.locate_text(byte).map(|(at, _)| at)
-    }
-
-    /// The line (from 1) of the Work's text a byte offset in the compiled source is on.
-    fn line_of(&self, byte: usize) -> Option<usize> {
-        let lines = self.world.main.lines();
-        let (_, inside) = self.locate_text(byte)?;
+    fn line_of(&self, source: &Source, byte: usize) -> Option<usize> {
+        let lines = source.lines();
+        let (_, inside) = self.locate_text(source, byte)?;
         let (byte, before) = match inside {
-            Some(i) => (self.to_source(self.blocks[i].at)?, i),
-            None => (byte, self.blocks.partition_point(|b| self.to_source(b.at).is_some_and(|s| s < byte))),
+            Some(i) => (self.to_source(source, self.blocks[i].at)?, i),
+            None => (byte, self.blocks.partition_point(|b| self.to_source(source, b.at).is_some_and(|s| s < byte))),
         };
         Some(lines.byte_to_line(byte)? + 1 - self.header_lines - self.lines_before[before])
     }
@@ -512,7 +580,7 @@ impl Typesetter {
     }
 
     /// A Work's preview, made if it has none yet, with its Preamble and its text as they are now.
-    fn preview(&mut self, id: &str, fonts_dir: &Path, header: &Header, text: &str, blocks: &[Block]) -> &mut Preview {
+    fn preview(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: Body) -> &mut Preview {
         let fonts = self.fonts(fonts_dir);
         let preview = self.previews.entry(id.to_string()).or_insert_with(|| Preview {
             world: WorkWorld {
@@ -523,19 +591,16 @@ impl Typesetter {
             },
             last_good: None,
             header: Header::default(),
-            header_utf16: 0,
-            header_lines: 0,
-            blocks: Vec::new(),
-            shift: vec![0],
-            lines_before: vec![0],
+            body: Mapped::Typst(TypstBody::plain("")),
         });
-        preview.world.main.replace(&format!("{}{text}", header.text));
+        preview.world.main.replace(&format!("{}{}", header.text, body.text()));
         preview.world.images = header.images.clone();
-        preview.set_blocks(blocks);
+        preview.body = match body {
+            Body::Typst(body) => Mapped::Typst(body),
+            Body::Blocks(_, blocks) => Mapped::Blocks(BlockMap::new(header, blocks)),
+        };
         if preview.header != *header {
             preview.header = header.clone();
-            preview.header_utf16 = header.text.encode_utf16().count();
-            preview.header_lines = header.text.matches('\n').count();
         }
         preview
     }
@@ -543,8 +608,8 @@ impl Typesetter {
     /// What can go at `at` (UTF-16) in a Work's text as it is now: after a `#`, every Story
     /// element and Typst function in scope there. `explicit`: asked for (Ctrl+Space), not just
     /// typed, so it may also offer completions where nothing was started yet.
-    pub fn complete(&mut self, id: &str, fonts_dir: &Path, header: &Header, text: &str, blocks: &[Block], at: usize, explicit: bool) -> Option<Completions> {
-        let preview = self.preview(id, fonts_dir, header, text, blocks);
+    pub fn complete(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: impl Into<Body>, at: usize, explicit: bool) -> Option<Completions> {
+        let preview = self.preview(id, fonts_dir, header, body.into());
         let cursor = preview.to_source(at)?;
         let source = &preview.world.main;
         let found = catch_unwind(AssertUnwindSafe(|| {
@@ -585,22 +650,12 @@ impl Typesetter {
         Some(Completions { from: preview.to_text(from)?, items })
     }
 
-    /// Compiles a Work's text without a Preamble (Typst's plain defaults).
-    pub fn compile(&mut self, id: &str, fonts_dir: &Path, text: String) -> Compiled {
-        self.compile_with(id, fonts_dir, &Header::default(), text)
-    }
-
-    /// Compiles a Work's text as it is now, after its Preamble. `fonts_dir`: its Vault's
-    /// `fonts/` folder.
-    pub fn compile_with(&mut self, id: &str, fonts_dir: &Path, header: &Header, text: String) -> Compiled {
-        self.compile_body(id, fonts_dir, header, text, Vec::new())
-    }
-
-    /// `compile_with`, for a text with Inclusions written out in it (`blocks` says where).
-    pub fn compile_body(&mut self, id: &str, fonts_dir: &Path, header: &Header, text: String, blocks: Vec<Block>) -> Compiled {
+    /// Compiles a Work's text as it is now, after its Preamble (for Typst's plain defaults, an
+    /// empty one). `fonts_dir`: its Vault's `fonts/` folder.
+    pub fn compile(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: impl Into<Body>) -> Compiled {
         let start = Instant::now();
         let fonts = self.fonts(fonts_dir);
-        let preview = self.preview(id, fonts_dir, header, &text, &blocks);
+        let preview = self.preview(id, fonts_dir, header, body.into());
         let outcome = catch_unwind(AssertUnwindSafe(|| typst::compile::<PagedDocument>(&preview.world)));
         // Forget cached work this compile didn't use, or memory grows with every edit (Phase 0b).
         comemo::evict(1);
@@ -680,11 +735,12 @@ impl Typesetter {
     /// it, never today's), the document's ID comes from `ident` (the Work's own ID), and fonts
     /// come from the Vault or the app (a Device font is flagged in what's returned).
     /// `places`: what in the text was written out as more than itself (see `Block::all`), so an
-    /// error can say which line of the Work's text it's on.
+    /// error can say which line of the Work's text it's on. (TEMPORARY: a `TypstBody` takes
+    /// their place with typst-body issue 03.)
     pub fn export_pdf(&mut self, fonts_dir: &Path, header: &Header, text: String, places: &[Place], date_ms: u64, ident: &str) -> Result<ExportedPdf, String> {
         const KEY: &str = "\u{0}export"; // apart from every Work's preview
         let blocks = Block::all(&text, places);
-        let compiled = self.compile_body(KEY, fonts_dir, header, text, blocks);
+        let compiled = self.compile(KEY, fonts_dir, header, Body::Blocks(text, blocks));
         let result = (|| {
             if let Some(error) = compiled.errors.first() {
                 let line = error.line.map(|l| format!("line {l}: ")).unwrap_or_default();
@@ -708,11 +764,12 @@ impl Typesetter {
     /// A `.docx` of a Work's text after its Preamble (which must hold `typst_docx`'s probe),
     /// refused if it doesn't compile, as the PDF Export is. `places`: what in the text was
     /// written out as more than itself (see `Block::all`), so the report can say which line of the
-    /// Work's text something is on.
+    /// Work's text something is on. (TEMPORARY: a `TypstBody` takes their place with typst-body
+    /// issue 03.)
     pub fn export_docx(&mut self, fonts_dir: &Path, header: &Header, text: String, places: &[Place], options: &typst_docx::Options) -> Result<Converted, String> {
         const KEY: &str = "\u{0}export"; // apart from every Work's preview
         let blocks = Block::all(&text, places);
-        let compiled = self.compile_body(KEY, fonts_dir, header, text, blocks);
+        let compiled = self.compile(KEY, fonts_dir, header, Body::Blocks(text, blocks));
         let result = (|| {
             if let Some(error) = compiled.errors.first() {
                 let line = error.line.map(|l| format!("line {l}: ")).unwrap_or_default();
@@ -724,7 +781,7 @@ impl Typesetter {
             let lines = docx.report.iter().map(|note| match note.what {
                 typst_docx::What::NotCarried { at: Some(at), .. } => {
                     let (_, inside) = preview.locate_text(at)?;
-                    preview.line_of(at).map(|line| TextLine { line, included: inside.is_some() })
+                    preview.line_of(at).map(|line| TextLine { line, included: inside })
                 }
                 _ => None,
             }).collect();
@@ -895,9 +952,10 @@ fn fonts_from_device(fonts: &Fonts, document: &PagedDocument) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wrtier::typst_body::Inclusions;
 
     fn compile(t: &mut Typesetter, text: &str) -> Compiled {
-        t.compile("Rain", Path::new("no-fonts-here"), text.to_string())
+        t.compile("Rain", Path::new("no-fonts-here"), &Header::default(), TypstBody::plain(text))
     }
 
     #[test]
@@ -1045,13 +1103,11 @@ mod tests {
 
     /// The same, with `style` in the header after the Gap's default (as a Look's Style would be).
     fn compile_at_every_line_with(t: &mut Typesetter, text: &str, style: &str) -> Compiled {
-        let places: Vec<Place> = wrtier::paragraphs::written(text).into_iter()
-            .map(|(byte, how)| Place { at: text[..byte].encode_utf16().count(), len: how.typst().encode_utf16().count(), inclusion: false })
-            .collect();
-        let body = wrtier::paragraphs::to_typst(text);
-        let blocks = Block::all(&body, &places);
+        let mut doc = wrtier::doc::Doc::new(wrtier::ids::DeviceId(1));
+        doc.insert_local(0, text, 1_000);
+        doc.set_field_local(wrtier::change::PREAMBLE_RECORD, wrtier::paragraphs::FIELD, wrtier::paragraphs::AT_LINE, 1_000);
         let header = Header { text: format!("{}{style}", crate::preamble::GAP_DEFAULT), ..Header::default() };
-        t.compile_body("Rain", Path::new("no-fonts-here"), &header, body, blocks)
+        t.compile("Rain", Path::new("no-fonts-here"), &header, TypstBody::of(&doc, &Inclusions::new()))
     }
 
     /// Where each line of text on the first page starts (left, in points), top to bottom.
@@ -1193,7 +1249,7 @@ mod tests {
     fn complete(t: &mut Typesetter, text: &str) -> Completions {
         let at = text.find('|').unwrap();
         let text = text.replace('|', "");
-        t.complete("Rain", Path::new("no-fonts-here"), &Header::default(), &text, &[], at, false).expect("completions")
+        t.complete("Rain", Path::new("no-fonts-here"), &Header::default(), TypstBody::plain(&text), at, false).expect("completions")
     }
 
     #[test]
@@ -1217,7 +1273,7 @@ mod tests {
         assert!(c.items.iter().any(|i| i.label == "dream"));
         // Plain prose offers nothing.
         let mut t = Typesetter::new(false);
-        assert!(t.complete("Rain", Path::new("x"), &Header::default(), "The rain had", &[], 12, false).is_none_or(|c| c.items.is_empty()));
+        assert!(t.complete("Rain", Path::new("x"), &Header::default(), TypstBody::plain("The rain had"), 12, false).is_none_or(|c| c.items.is_empty()));
     }
 
     /// A header like a Work's Preamble makes: a Story element, a Style that can go wrong.
@@ -1242,16 +1298,16 @@ mod tests {
         let mut t = Typesetter::new(false);
         let h = header_with("// Style: Odd\n#set text(size: 12pt)\n");
         let text = "Awake.\n\n#dream[I was falling]\n\n#nothing";
-        let c = t.compile_with("Rain", Path::new("x"), &h, text.to_string());
+        let c = t.compile("Rain", Path::new("x"), &h, TypstBody::plain(text));
         let error = &c.errors[0];
         assert_eq!(error.line, Some(5), "lines count from the Work's text");
         assert_eq!(error.from, Some(at(text, "#nothing") + 1));
         // Clicks and the cursor land in the Work's text, not in the Preamble.
         let good = "Awake.\n\n#dream[I was falling]";
-        t.compile_with("Rain", Path::new("x"), &h, good.to_string());
+        t.compile("Rain", Path::new("x"), &h, TypstBody::plain(good));
         round_trip(&t, good, "falling");
         // The Preamble's Story elements come first among the completions.
-        let c = t.complete("Rain", Path::new("x"), &h, "Awake. #dr", &[], 10, false).unwrap();
+        let c = t.complete("Rain", Path::new("x"), &h, TypstBody::plain("Awake. #dr"), 10, false).unwrap();
         assert_eq!(c.from, 8);
         assert!(!c.items.iter().any(|i| i.label.starts_with("wrtier-look")));
         // Picking one types it with its brackets, the cursor inside a body.
@@ -1259,10 +1315,10 @@ mod tests {
         assert!(dream.story_element);
         assert_eq!(dream.apply, "dream[${}]");
         assert_eq!(dream.detail.as_deref(), Some("Dream: A dream."));
-        let c = t.complete("Rain", Path::new("x"), &h, "Awake. #pa", &[], 10, false).unwrap();
+        let c = t.complete("Rain", Path::new("x"), &h, TypstBody::plain("Awake. #pa"), 10, false).unwrap();
         assert_eq!(c.items.iter().find(|i| i.label == "pause").unwrap().apply, "pause()");
         // With a bracket already there, none is added.
-        let c = t.complete("Rain", Path::new("x"), &h, "Awake. #dr[falling]", &[], 10, false).unwrap();
+        let c = t.complete("Rain", Path::new("x"), &h, TypstBody::plain("Awake. #dr[falling]"), 10, false).unwrap();
         assert_eq!(c.items.iter().find(|i| i.label == "dream").unwrap().apply, "dream");
     }
 
@@ -1270,7 +1326,7 @@ mod tests {
     fn an_error_in_the_style_library_names_its_file() {
         let mut t = Typesetter::new(false);
         let h = header_with("// Style: Odd\n// A line.\n#set text(size: twelve)\n");
-        let c = t.compile_with("Rain", Path::new("x"), &h, "Hello.".to_string());
+        let c = t.compile("Rain", Path::new("x"), &h, TypstBody::plain("Hello."));
         let error = &c.errors[0];
         assert!(error.message.starts_with("styles/Odd.typ, line 3: "), "{}", error.message);
         assert_eq!((error.from, error.line), (None, None));

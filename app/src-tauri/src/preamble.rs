@@ -669,7 +669,7 @@ mod tests {
             assert!(epigraph.body);
             assert_eq!(epigraph.detail.as_deref(), Some("Epigraph: A quotation set before a Chapter or Part."));
             let mut t = crate::typeset::Typesetter::new(false);
-            let c = t.compile_with("Rain", Path::new("x"), &h, text.to_string());
+            let c = t.compile("Rain", Path::new("x"), &h, wrtier::typst_body::TypstBody::plain(text));
             assert!(c.errors.is_empty() && c.warnings.is_empty(), "{look}: {:?} {:?}", c.errors, c.warnings);
             // The extra "A4 page" Style sets the page on top of the Look's.
             assert!((c.pages[0].width - 595.3).abs() < 1.0, "{look}: {} pt wide", c.pages[0].width);
