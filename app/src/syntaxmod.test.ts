@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import type { DecorationSet } from "@codemirror/view";
 import { noSettings, type ModContext } from "./mods";
-import { colour, paragraphEdges, styleOf, styleSetting, syntaxHighlighting, typeOf, typeSetting, typesShown, WordTypes, type Tagger, type WordTypeId } from "./syntaxmod";
+import { paragraphs } from "./paragraphview";
+import { colour, styleOf, styleSetting, syntaxHighlighting, typeOf, typeSetting, typesShown, WordTypes, type Tagger, type WordTypeId } from "./syntaxmod";
 
 const TAGS: Record<string, string> = {
   she: "PRON", he: "PRON", walked: "VERB", was: "AUX", ran: "VERB", left: "VERB", slowly: "ADV", quietly: "ADV",
@@ -33,11 +34,14 @@ function coloured(doc: string, decorations: DecorationSet): string[] {
   return out;
 }
 
+/** An editor's state for `doc`, its Paragraphs ending at a blank line (`atLine`: at every line ending). */
+const stateOf = (doc: string, atLine = false) => EditorState.create({ doc, extensions: paragraphs(atLine) });
+
 /** The colours of all of `doc`, once Harper has answered. */
-async function colours(doc: string, shown = ALL) {
+async function colours(doc: string, shown = ALL, atLine = false) {
   const { tagger, asked } = fakeTagger();
   const words = new WordTypes(tagger);
-  const state = EditorState.create({ doc });
+  const state = stateOf(doc, atLine);
   const first = colour(state, 0, doc.length, words, shown);
   await words.ask("en-GB", first.missing);
   return { first, asked, words, state, after: coloured(doc, colour(state, 0, doc.length, words, shown).decorations) };
@@ -86,18 +90,29 @@ describe("Syntax highlighting", () => {
     expect(classes).toEqual(["walked:cm-word cm-word-block-verb", "slowly:cm-word cm-word-block-adverb"]);
   });
 
-  it("asks only about the paragraphs on screen, each Footnote apart", async () => {
+  it("asks only about the passages on screen, whole, each Footnote apart", async () => {
     const doc = "She walked.\n\nHe ran.#footnote[Truly fast.] Then left.\nThe old house.\n\nShe left.";
-    const state = EditorState.create({ doc });
-    const at = doc.indexOf("Then");
-    expect(paragraphEdges(state.doc, at, at)).toEqual([doc.indexOf("He ran"), doc.indexOf("house.") + 6]);
+    const state = stateOf(doc);
+    const [from, to] = [doc.indexOf("ran."), doc.indexOf("Then")];
     const { tagger, asked } = fakeTagger();
     const words = new WordTypes(tagger);
-    const { missing } = colour(state, at, at, words, ALL);
+    const { missing } = colour(state, from, to, words, ALL);
     expect(missing).toEqual(["He ran. Then left. The old house.", "Truly fast."]);
     await words.ask("en-GB", missing);
     expect(asked).toEqual([missing]);
-    expect(coloured(doc, colour(state, at, at, words, ALL).decorations)).toEqual(["ran/verb", "Truly/adverb", "fast/adverb", "Then/adverb", "left/verb", "old/adjective", "house/noun"]);
+    expect(coloured(doc, colour(state, from, to, words, ALL).decorations)).toEqual(["ran/verb", "Truly/adverb", "fast/adverb", "Then/adverb", "left/verb", "old/adjective", "house/noun"]);
+  });
+
+  it("never colours a heading or a Story element's text", async () => {
+    const { first, after } = await colours("= She walked\n\n#epigraph[He ran slowly.] She left.\n\nShe walked.");
+    expect(first.missing).toEqual([" She left.", "She walked."]);
+    expect(after).toEqual(["left/verb", "walked/verb"]);
+  });
+
+  it("follows the Work's Paragraph setting", async () => {
+    const { first, after } = await colours("She walked\nslowly.", ALL, true);
+    expect(first.missing).toEqual(["She walked", "slowly."]);
+    expect(after).toEqual(["walked/verb", "slowly/adverb"]);
   });
 
   it("asks about a passage once, however often it's looked at or in how many Works", async () => {

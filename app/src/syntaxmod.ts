@@ -3,14 +3,15 @@
 // (a run of adverbs, a page of "and"s). English Works only. It only colours the text in the
 // editor: never the Page preview or an Export.
 //
-// The text is read as the Grammar checker reads it (grammar.ts `toSend`): emphasis seen through,
-// headings, Story elements, comments and code left out, each Footnote a passage of its own.
+// The text is read as the Grammar checker reads it, each passage's running read on one line
+// (prose.ts `ReadText.line`): emphasis seen through, headings, Story elements, comments and code
+// left out, each Footnote a passage of its own.
 // Harper (Rust, grammar.rs `word_types`) gives each word's type where it stands, so "record" is a
 // verb in "I will record it" and a noun in "a record". A word Harper doesn't know gets no colour,
 // unless it starts with a capital, when it's taken for a name (a noun).
 //
-// Only what's on screen is asked for, from paragraph edge to paragraph edge, and the answers are
-// kept by the passage's text for every Work, so scrolling back, or a Mod's settings changing,
+// Only the passages on screen are asked about, whole (`Prose.passages(from, to)`), and the answers
+// are kept by the passage's text for every Work, so scrolling back, or a Mod's settings changing,
 // asks nothing again. While the Author types, the colours move with the text; the paragraph
 // being typed is asked about again once the typing pauses, and keeps its old colours until then.
 //
@@ -19,13 +20,11 @@
 // the words' own colour (unset), or a block of colour behind them ("block"), the text as it was.
 
 import { invoke } from "@tauri-apps/api/core";
-import { RangeSetBuilder, StateEffect, type EditorState, type Extension, type Text } from "@codemirror/state";
+import { RangeSetBuilder, StateEffect, type EditorState, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { isEnglish } from "./dialoguemod";
-import { toSend } from "./grammar";
 import type { ModContext, ModSettings } from "./mods";
-import { atEveryLine } from "./paragraphview";
-import { notesOf, paragraphsOf, readPara } from "./prose";
+import { proseOf } from "./paragraphview";
 
 export const SYNTAX = "syntax";
 const TYPE = `${SYNTAX}.type.`;
@@ -128,50 +127,38 @@ const looks = (style: WordStyle) =>
   Object.fromEntries(WORD_TYPES.map((t) => [t.id, Decoration.mark({ class: `cm-word ${classOf(t.id, style)}` })])) as Record<WordTypeId, Decoration>;
 const LOOK: Record<WordStyle, Record<WordTypeId, Decoration>> = { text: looks("text"), block: looks("block") };
 
-const isBlank = (line: string) => /^[ \t]*$/.test(line);
-
-/** From the start of the paragraph at `from` to the end of the paragraph at `to` (blank line to blank line). */
-export function paragraphEdges(doc: Text, from: number, to: number): [number, number] {
-  let first = doc.lineAt(from);
-  while (first.number > 1 && !isBlank(doc.line(first.number - 1).text)) first = doc.line(first.number - 1);
-  let last = doc.lineAt(to);
-  while (last.number < doc.lines && !isBlank(doc.line(last.number + 1).text)) last = doc.line(last.number + 1);
-  return [first.from, last.to];
-}
-
 /**
- * The colours for the text between `from` and `to` (whole paragraphs), as far as `words` knows
- * them, with only the types in `shown`, in `style`. A passage it doesn't know yet keeps the colours `keep`
- * has there; `missing` are their texts, to ask about.
+ * The colours for the passages overlapping `from`..`to` (whole), as far as `words` knows them,
+ * with only the types in `shown`, in `style`. A passage it doesn't know yet keeps the colours
+ * `keep` has there; `missing` are their texts, to ask about.
  */
 export function colour(state: EditorState, from: number, to: number, words: WordTypes, shown: Set<WordTypeId>, keep: DecorationSet = Decoration.none, style: WordStyle = "text"): { decorations: DecorationSet; missing: string[]; texts: Set<string> } {
-  const [start, end] = paragraphEdges(state.doc, from, to);
-  const source = state.doc.sliceString(start, end);
-  const passages = paragraphsOf(source, atEveryLine(state)).flatMap((p) => [p, ...notesOf(source, p.start, p.end)]);
   const found: { from: number; to: number; deco: Decoration }[] = [];
   const missing: string[] = [];
   const texts = new Set<string>();
-  for (const passage of passages) {
-    const s = toSend(readPara(source, passage.start, passage.end));
-    if (!/\p{L}/u.test(s.text)) continue;
-    texts.add(s.text);
-    const known = words.get(s.text);
+  for (const passage of proseOf(state).passages(from, to)) {
+    // Its running read on one line: a heading or a Story element's text is never coloured.
+    const read = passage.read("running");
+    const { text, toRead } = read.line();
+    if (!/\p{L}/u.test(text)) continue;
+    texts.add(text);
+    const known = words.get(text);
     if (!known) {
-      missing.push(s.text);
+      missing.push(text);
       // Its old colours, until Harper answers (a Footnote's inside it too, which may then be coloured twice: see below).
-      const [a, b] = [start + passage.start, start + passage.end];
+      const [a, b] = [passage.from, passage.to];
       keep.between(a, b, (f, t, deco) => {
         if (f >= a && t <= b) found.push({ from: f, to: t, deco });
       });
       continue;
     }
-    const p = s.para;
     for (const w of known) {
       const type = typeOf(w.tag);
-      if (!type || !shown.has(type) || w.from < 0 || w.from >= w.to || w.to > s.at.length) continue;
-      const span = s.at.slice(w.from, w.to);
+      if (!type || !shown.has(type) || w.from < 0 || w.from >= w.to || w.to > toRead.length) continue;
+      const span = toRead.subarray(w.from, w.to);
       if (span.some((i) => i < 0)) continue; // across something left out
-      found.push({ from: start + p.from[span[0]], to: start + p.to[span[span.length - 1]], deco: LOOK[style][type] });
+      const at = read.source(span[0], span[span.length - 1] + 1);
+      found.push({ from: passage.from + at.from, to: passage.from + at.to, deco: LOOK[style][type] });
     }
   }
   // A Footnote's passage comes after its paragraph's, and a kept colour may sit anywhere in its passage.

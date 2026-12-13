@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { levelOf, marksFrom, toSend, type Found } from "./grammar";
+import { levelOf, marksFrom, type Found } from "./grammar";
 import { dialectOf, grammarChecker, OFF_BY_DEFAULT, ruleSetting, rulesOff, type Harper } from "./grammarmod";
 import { markSources, type Mark } from "./marks";
 import { noSettings, type ModContext, type ModSettings } from "./mods";
-import { readPara } from "./prose";
+import { paragraphs } from "./paragraphview";
+import { readProse } from "./prose";
 
 /** A Harper that finds "a apple" (AnA) and "the the" (RepeatedWords), and counts what it's asked. */
 function fakeHarper() {
@@ -26,9 +27,9 @@ function fakeHarper() {
   return { harper, asked };
 }
 
-async function marksOf(doc: string, harper: Harper, settings: Partial<ModSettings> = {}, language = "en-GB") {
+async function marksOf(doc: string, harper: Harper, settings: Partial<ModSettings> = {}, language = "en-GB", atLine = false) {
   const ctx: ModContext = { language, settings: { ...noSettings(), ...settings }, setSetting: () => {} };
-  const state = EditorState.create({ doc, extensions: grammarChecker(ctx, harper) });
+  const state = EditorState.create({ doc, extensions: [paragraphs(atLine), grammarChecker(ctx, harper)] });
   const sources = state.facet(markSources);
   const marks = sources.length ? await sources[0].find(state) : [];
   return { state, marks };
@@ -40,20 +41,12 @@ const brief = (marks: Mark[]) => marks.map((m) => `${m.level}:${m.rule}:${m.from
 const accepted = (state: EditorState, mark: Mark) => state.update({ changes: mark.suggestions[0].edits }).state.doc.toString();
 
 describe("the Grammar checker's reading", () => {
-  it("sends a passage on one line, with a space only where something left out sat between two words", () => {
-    const src = "She saw *a* apple\nand a pear/* note */.\nThen `code` left.";
-    const s = toSend(readPara(src, 0, src.length));
-    expect(s.text).toBe("She saw a apple and a pear. Then left.");
-    expect(s.at.filter((i) => i < 0)).toHaveLength(0);
-    expect(s.at.every((i, n) => i < 0 || s.text[n] === (/\s/.test(s.para.text[i]) ? " " : s.para.text[i]))).toBe(true);
-    const joined = "one#v(1em)two";
-    expect(toSend(readPara(joined, 0, joined.length)).text).toBe("one two");
-  });
+  /** The passage `src` is, read with Paragraphs ending at a blank line. */
+  const passage = (src: string) => readProse(src, "blank").passages()[0];
 
   it("marks the text as typed, and a Suggestion changes only what differs, leaving markup be", () => {
     const src = "She saw *a* apple.";
-    const s = toSend(readPara(src, 0, src.length));
-    const [mark] = marksFrom(s, [{ from: 8, to: 9, rule: "AnA", kind: "Grammar", message: "m", suggestions: [{ kind: "replace", text: "an" }] }], "grammar");
+    const [mark] = marksFrom(passage(src), [{ from: 8, to: 9, rule: "AnA", kind: "Grammar", message: "m", suggestions: [{ kind: "replace", text: "an" }] }], "grammar");
     expect(src.slice(mark.from, mark.to)).toBe("a");
     const state = EditorState.create({ doc: src });
     expect(accepted(state, mark)).toBe("She saw *an* apple.");
@@ -61,9 +54,7 @@ describe("the Grammar checker's reading", () => {
   });
 
   it("marks nothing Harper found across something left out, since accepting it would edit the code", () => {
-    const src = "one#v(1em)two";
-    const s = toSend(readPara(src, 0, src.length));
-    expect(marksFrom(s, [{ from: 0, to: 7, rule: "R", kind: "Grammar", message: "m", suggestions: [] }], "grammar")).toEqual([]);
+    expect(marksFrom(passage("one#v(1em)two"), [{ from: 0, to: 7, rule: "R", kind: "Grammar", message: "m", suggestions: [] }], "grammar")).toEqual([]);
   });
 
   it("makes typos and repeated words Mistakes, grammar Rule breaks, and style Queries", () => {
@@ -81,10 +72,29 @@ describe("the Grammar checker", () => {
     expect(accepted(state, marks[1])).toBe("She bought a apple.\n\nI saw the cat.");
   });
 
+  it("sends each passage on one line, each Footnote apart, and never a heading or a Story element's text", async () => {
+    const { harper, asked } = fakeHarper();
+    const doc = "= A apple\n\n#epigraph[A apple.]\n\nShe saw *a* apple\nand the the pear.#footnote[I ate a apple.]";
+    const { marks } = await marksOf(doc, harper);
+    expect(asked.map((a) => a.paragraphs)).toEqual([["She saw a apple and the the pear.", "I ate a apple."]]);
+    expect(marks.map((m) => [m.rule, doc.slice(m.from, m.to), m.from])).toEqual([
+      ["AnA", "a", doc.indexOf("*a*") + 1],
+      ["RepeatedWords", "the the", doc.indexOf("the the")],
+      ["AnA", "a", doc.indexOf("a apple.]")],
+    ]);
+  });
+
+  it("follows the Work's Paragraph setting", async () => {
+    const { harper, asked } = fakeHarper();
+    const { marks } = await marksOf("She bought\na apple.", harper, {}, "en-GB", true);
+    expect(asked[0].paragraphs).toEqual(["She bought", "a apple."]);
+    expect(brief(marks)).toEqual(["query:AnA:11-12"]);
+  });
+
   it("asks Harper only about passages it hasn't asked about before", async () => {
     const { harper, asked } = fakeHarper();
     const ctx: ModContext = { language: "en-GB", settings: noSettings(), setSetting: () => {} };
-    const ext = grammarChecker(ctx, harper);
+    const ext = [paragraphs(false), grammarChecker(ctx, harper)];
     const look = (doc: string) => {
       const state = EditorState.create({ doc, extensions: ext });
       return state.facet(markSources)[0].find(state);

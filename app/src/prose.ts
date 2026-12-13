@@ -16,8 +16,8 @@
 // Dialogue tag), and a Word never runs across the seam it leaves. Each passage is read on first
 // request and kept by its source text, so after an edit only the passage edited is read again.
 //
-// The older readers below (`readPara`, `passagesOf`, `notesOf`) are still used by the Mods not
-// yet moved onto `Prose`.
+// Every Mod reads through `Prose`. The older public readers below (`readPara`, `passagesOf`,
+// `notesOf`) have no callers left but their own tests; `readPara` is also what a passage is read with.
 
 import { parseMarkup } from "./markup";
 import { continues, endsParagraph, isProse, paragraphBreak, paragraphsOf, type Paragraphs } from "./paragraphs";
@@ -224,9 +224,42 @@ export interface ReadText {
   source(at: number, end: number): { from: number; to: number };
   /** A Suggestion making `edits`: the same edits to the source, and a label showing the text around them as it reads after them. */
   suggestion(edits: ReadEdit[]): { label: string; edits: SourceEdit[] };
+  /**
+   * It on one line, as Harper is sent it: every blank a space, and where something not read sat
+   * between two words, a stand-in space (else nothing, and never two spaces). `toRead[i]`: where
+   * `text[i]` is in the text as it reads; -1 for a stand-in space. The same object each time.
+   */
+  line(): OneLine;
+}
+
+/** Text as it reads on one line (`ReadText.line`). */
+export type OneLine = { readonly text: string; readonly toRead: Int32Array };
+
+const WORDY = /[\p{L}\p{M}\p{N}]/u;
+
+function oneLine(t: string): OneLine {
+  let text = "";
+  const toRead: number[] = [];
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] !== BREAK) {
+      text += isSpace(t[i]) ? " " : t[i];
+      toRead.push(i);
+      continue;
+    }
+    while (i + 1 < t.length && t[i + 1] === BREAK) i++;
+    if (WORDY.test(text.slice(-1)) && WORDY.test(t[i + 1] ?? "")) {
+      text += " ";
+      toRead.push(-1);
+    } else if (text.endsWith(" ")) {
+      while (i + 1 < t.length && isSpace(t[i + 1])) i++;
+    }
+  }
+  return { text, toRead: Int32Array.from(toRead) };
 }
 
 class MappedText implements ReadText {
+  private oneLine: OneLine | null = null;
+
   constructor(
     readonly text: string,
     /** Where each character starts and ends in the source. */
@@ -251,6 +284,10 @@ class MappedText implements ReadText {
   suggestion(edits: ReadEdit[]): { label: string; edits: SourceEdit[] } {
     const out = edits.map((e) => ({ ...this.source(e.at, e.to), insert: e.insert }));
     return { label: this.label(edits), edits: out };
+  }
+
+  line(): OneLine {
+    return (this.oneLine ??= oneLine(this.text));
   }
 
   /** What the text around the edits reads like after them: `"Hi," she said.` */
@@ -284,9 +321,6 @@ class MappedText implements ReadText {
     return (from > 0 ? "…" : "") + text + (to < t.length ? "…" : "");
   }
 }
-
-/** A paragraph read by the older reader (`readPara`), as `ReadText`: for the Grammar checker until it moves onto `Prose`. */
-export const readTextOf = (p: Para): ReadText => new MappedText(p.text, p.from, p.to, p.start);
 
 // ---- The core: a Work's passages and Words ----
 

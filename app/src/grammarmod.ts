@@ -11,11 +11,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Extension } from "@codemirror/state";
 import { isEnglish } from "./dialoguemod";
-import { marksFrom, toSend, type Found } from "./grammar";
+import { marksFrom, type Found } from "./grammar";
 import { markSources } from "./marks";
 import type { ModContext, ModSettings } from "./mods";
-import { atEveryLine } from "./paragraphview";
-import { passagesOf, readPara } from "./prose";
+import { proseOf } from "./paragraphview";
 
 export const GRAMMAR = "grammar";
 const RULE = `${GRAMMAR}.rule.`;
@@ -74,15 +73,17 @@ export function grammarChecker(ctx: ModContext, harper: Harper = rust): Extensio
   return markSources.of({
     mod: GRAMMAR,
     async find(state) {
-      const source = state.doc.toString();
-      const sent = passagesOf(source, atEveryLine(state)).map((r) => toSend(readPara(source, r.start, r.end))).filter((s) => /\p{L}/u.test(s.text));
+      // Each passage's running read on one line: headings and Story elements' text are never sent.
+      const sent = proseOf(state).passages()
+        .map((passage) => ({ passage, text: passage.read("running").line().text }))
+        .filter((s) => /\p{L}/u.test(s.text));
       const texts = new Set(sent.map((s) => s.text));
       // What the Work no longer has is forgotten; what it has and Harper hasn't seen is asked about.
       for (const t of [...known.keys()]) if (!texts.has(t)) known.delete(t);
       const missing = [...texts].filter((t) => !known.has(t) && !asking.has(t));
       for (let i = 0; i < missing.length; i += BATCH) ask(missing.slice(i, i + BATCH));
       await Promise.all([...texts].map((t) => asking.get(t)));
-      return sent.flatMap((s) => marksFrom(s, known.get(s.text) ?? [], GRAMMAR));
+      return sent.flatMap((s) => marksFrom(s.passage, known.get(s.text) ?? [], GRAMMAR));
     },
   });
 }

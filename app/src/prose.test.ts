@@ -382,3 +382,60 @@ describe("text as it reads", () => {
     expect(() => read.suggestion([{ at: n, to: n + 2, insert: "x" }])).toThrow(RangeError);
   });
 });
+
+/**
+ * Each passage's running read on one line, as Harper is sent it, with Paragraphs ending at a blank
+ * line: `·` for a stand-in space (where something not read sat between two words).
+ */
+const ON_ONE_LINE: Record<string, { text: string; lines: string[] }> = {
+  "Line endings and tabs are spaces; markup is seen through": {
+    text: "She saw *a* apple\nand\ta pear.",
+    lines: ["She saw a apple and a pear."],
+  },
+  "Something not read between two words is a stand-in space": {
+    text: "one#v(1em)two",
+    lines: ["one·two"],
+  },
+  "Something not read beside a space or a mark leaves nothing, and never two spaces": {
+    text: "and a pear/* note */.\nThen `code` left $x$ $y$ now.",
+    lines: ["and a pear. Then left now."],
+  },
+  "A run of things not read is one stand-in space": {
+    text: "one$x$`y`#v(1em)two",
+    lines: ["one·two"],
+  },
+  "A Footnote's text is a line of its own; the sentence around it reads as if it weren't there": {
+    text: "He ran.#footnote[Truly fast.] Then left.",
+    lines: ["He ran. Then left.", "Truly fast."],
+  },
+  "Headings and Story elements, their text too, aren't sent": {
+    text: "= Title\n\n#epigraph[Quoted.] She ran.\n\nabc#letter[def]ghi",
+    lines: ["", " She ran.", "abc·ghi"],
+  },
+};
+
+describe("a passage on one line, as Harper is sent it", () => {
+  for (const [name, row] of Object.entries(ON_ONE_LINE)) {
+    it(name, () => {
+      const passages = readProse(row.text, "blank").passages();
+      const lines = passages.map((p) => p.read("running").line());
+      expect(lines.map((l) => [...l.text].map((c, i) => (l.toRead[i] < 0 ? "·" : c)).join(""))).toEqual(row.lines);
+      // Each character maps back to the one it stands for in the text as it reads (a space for any blank), a stand-in space to -1.
+      passages.forEach((p, n) => {
+        const { text } = p.read("running");
+        const l = lines[n];
+        expect(l.toRead).toHaveLength(l.text.length);
+        for (let i = 0; i < l.text.length; i++) {
+          const at = l.toRead[i];
+          if (at < 0) expect(l.text[i]).toBe(" ");
+          else expect(l.text[i]).toBe(/\s/.test(text[at]) ? " " : text[at]);
+        }
+      });
+    });
+  }
+
+  it("is the same object each time it's asked for", () => {
+    const read = readProse("one#v(1em)two", "blank").passages()[0].read("running");
+    expect(read.line()).toBe(read.line());
+  });
+});
