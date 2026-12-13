@@ -160,10 +160,14 @@ export function notesOf(source: string, start: number, end: number): Passage[] {
     .map((f) => ({ start: f.open[1], end: f.close[0], note: true }));
 }
 
-/** Every passage of a Work's text: each Paragraph (`atLine`: they end at every line ending, paragraphs.ts), followed by the text of each Footnote in it. */
-export function passagesOf(source: string, atLine = false): Passage[] {
+/**
+ * Every passage of a Work's text: each Paragraph (`atLine`: they end at every line ending,
+ * paragraphs.ts), followed by the text of each Footnote in it. `withGaps`: each says whether a
+ * Gap comes before it.
+ */
+export function passagesOf(source: string, atLine = false, withGaps = false): Passage[] {
   const out: Passage[] = [];
-  for (const p of paragraphsOf(source, atLine)) {
+  for (const p of paragraphsOf(source, atLine, withGaps)) {
     out.push({ ...p, note: false });
     out.push(...notesOf(source, p.start, p.end));
   }

@@ -322,7 +322,7 @@ export class DialogueChecker {
       this.atLine = atLine;
     }
     // Paragraphs, and each Footnote's text as a paragraph of its own (prose.ts).
-    const ranges = passagesOf(source, atLine);
+    const ranges = passagesOf(source, atLine, true); // with Gaps: a quote never goes on past one
     const texts = ranges.map((r) => source.slice(r.start, r.end));
     /** The paragraph after passage `i`: the next one that isn't a Footnote; a Footnote has none, and nor does one before a Gap. */
     const after = (i: number) => {

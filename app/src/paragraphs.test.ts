@@ -31,7 +31,8 @@ describe("Gaps, at every line ending", () => {
     expect(gapsOf("One.\n\nTwo.")).toEqual([{ at: 4, end: 6 }]);
     expect(gapsOf("One.\n\n\n  Two.\nThree.")).toEqual([{ at: 4, end: 9 }]);
     const source = "One.\nTwo.\n\nThree.";
-    expect(paragraphsOf(source, true)).toEqual([{ start: 0, end: 4 }, { start: 5, end: 9 }, { start: 11, end: 17, gapBefore: true }]);
+    expect(paragraphsOf(source, true, true)).toEqual([{ start: 0, end: 4 }, { start: 5, end: 9 }, { start: 11, end: 17, gapBefore: true }]);
+    expect(paragraphsOf(source, true).some((p) => p.gapBefore), "only when asked").toBe(false);
   });
   it("aren't blank lines anywhere else (as paragraphs.rs reads them)", () => {
     for (const text of [

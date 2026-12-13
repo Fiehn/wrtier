@@ -236,6 +236,36 @@ mod test {
         assert_eq!(from_typst("One.\n\nTwo.\nThree."), "One.\nTwo.\nThree.");
     }
 
+    /// About a novel's worth of prose (~1 MB) at every line ending, with Gaps, scene breaks and
+    /// Footnotes. Run on its own: `cargo test -p wrtier --release paragraphs_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn paragraphs_timing() {
+        let mut text = String::new();
+        for chapter in 0..40 {
+            text.push_str(&format!("= Chapter {chapter}\n\n"));
+            for p in 0..120 {
+                text.push_str("She walked down to the harbour where the boats lay quiet under a grey sky, and nobody spoke of it again.");
+                if p % 17 == 0 { text.push_str("#footnote[A note.]"); }
+                text.push('\n');
+                if p % 40 == 39 { text.push_str("\n#scene-break()\n\n"); } else if p % 13 == 12 { text.push('\n'); }
+            }
+        }
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let parsed = typst_syntax::parse(&text);
+            let parse = start.elapsed();
+            let start = std::time::Instant::now();
+            let mut runs = Vec::new();
+            walk(&parsed, 0, true, &mut runs);
+            let walk_time = start.elapsed();
+            let start = std::time::Instant::now();
+            let written = written(&text);
+            let all = start.elapsed();
+            eprintln!("{} KB: parse {parse:?}, walk {walk_time:?}, written (all) {all:?}, {} rewritten", text.len() / 1024, written.len());
+        }
+    }
+
     proptest! {
         #[test]
         fn prose_comes_back_exactly(lines in proptest::collection::vec("[A-Za-z ,.\"'!?-]{0,20}(\\\\)?", 0..8)) {

@@ -11,8 +11,10 @@ export const continues = (text: string) => /(^|[^\\])\\[ \t]*$/.test(text);
 
 /** At every line ending: does the line ending at `at` in `source` end a Paragraph? It does unless its line goes on. */
 export function endsParagraph(source: string, at: number): boolean {
-  const lineStart = source.lastIndexOf("\n", at - 1) + 1;
-  return !continues(source.slice(lineStart, at));
+  // As `continues`, looking back from the line ending without copying the line.
+  let i = at - 1;
+  while (i >= 0 && (source[i] === " " || source[i] === "\t")) i--;
+  return !(source[i] === "\\" && source[i - 1] !== "\\");
 }
 
 /** A Paragraph's place in the text; `gapBefore`: a Gap comes right before it. */
@@ -21,11 +23,12 @@ export type ParagraphRange = { start: number; end: number; gapBefore?: boolean }
 /**
  * The Paragraphs of a Work's text, without the blank lines and spaces around them. A blank line
  * always ends one; with `atLine`, so does every line ending, except one after `\`, and a blank
- * line between two of prose is a Gap (`gapsOf`).
+ * line between two of prose is a Gap (`gapsOf`), which with `withGaps` the Paragraph after it
+ * says (it costs a second look through the text, so only what needs it asks).
  */
-export function paragraphsOf(source: string, atLine = false): ParagraphRange[] {
+export function paragraphsOf(source: string, atLine = false, withGaps = false): ParagraphRange[] {
   const out: ParagraphRange[] = [];
-  const gaps = atLine ? new Set(gapsOf(source).map((g) => g.at)) : new Set<number>();
+  const gaps = atLine && withGaps ? new Set(gapsOf(source).map((g) => g.at)) : new Set<number>();
   const breaks = atLine ? /\n\s*/g : /\n[ \t]*\n\s*/g;
   let at = 0;
   let gapBefore = false;
