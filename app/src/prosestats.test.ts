@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { readProse } from "./prose";
+import { CountedWork } from "./countline";
+import { paragraphs } from "./paragraphview";
+import type { Paragraphs } from "./prose";
 import { inclusions, readerOf, setInclusions, type InclusionView, type Reader } from "./inclusions";
 import { hiddenWords, hideSetting, namesOf, placeAt, placeSpan, read, statsOf, windowOf, type Options, type TagWord } from "./prosestats";
 
 /** A Work's own text, all of it, as the reader text. */
-const own = (text: string): Reader => ({ text, pieces: [{ from: 0, to: text.length, at: 0, inclusion: null }] });
+const own = (text: string, setting: Paragraphs = "blank"): Reader => ({ text, pieces: [{ from: 0, to: text.length, at: 0, inclusion: null }], paragraphs: setting });
 
 /** Harper's word types, as far as these tests need: the words in `common` are pronouns or determiners, the rest nouns. */
 function fakeTags(common: string[]): (text: string) => TagWord[] {
@@ -40,12 +42,19 @@ describe("reading the text as the word count does", () => {
     "",
   ];
 
-  it("finds the same words and sentences the word count counts", () => {
-    for (const text of samples) {
-      const counts = readProse(text, "blank").counts();
-      const reading = read(own(text));
-      expect(reading.tokens, text).toHaveLength(counts.words);
-      expect(reading.sentences, text).toHaveLength(counts.sentences);
+  it("finds the same words and sentences the count line counts, under either Paragraph setting", () => {
+    const more = [
+      'The sum $x + y$ is `raw code` at https://example.com and #epigraph(from: "Anan Ito")[Rain fell.]',
+      "He ran.#footnote[She said, \"Wait here.\" Then left.] Away <here> @there.",
+    ];
+    for (const atLine of [false, true]) {
+      for (const text of [...samples, ...more]) {
+        const reader = readerOf(EditorState.create({ doc: text, extensions: [paragraphs(atLine), inclusions()] }));
+        const counts = new CountedWork(reader).all;
+        const reading = read(reader);
+        expect(reading.tokens, text).toHaveLength(counts.words);
+        expect(reading.sentences, text).toHaveLength(counts.sentences);
+      }
     }
     expect(read(own("She left. He stayed!")).sentences.map((s) => s.text)).toEqual(["She left.", "He stayed!"]);
   });
@@ -115,9 +124,23 @@ describe("Echoes", () => {
   });
 
   it("runs across Paragraphs at every line ending, but never across a Gap", () => {
-    const atLine = (text: string) => statsIn(text, {}, { ...own(text), atLine: true }).echoes;
+    const atLine = (text: string) => statsIn(text, {}, own(text, "line")).echoes;
     expect(atLine("He looked.\nShe looked.")).toHaveLength(1);
     expect(atLine("He looked.\n\nShe looked.")).toHaveLength(0);
+    // A `[` in a comment or raw text hides no Gap: they're found as the Page preview prints them.
+    expect(atLine("He looked. /* [ */\n\nShe looked.")).toHaveLength(0);
+    expect(atLine("He looked at `[`.\n\nShe looked.")).toHaveLength(0);
+  });
+
+  it("never runs across an Inclusion's edge", () => {
+    const view: InclusionView = { at: 11, work: "Storm", label: "Storm", text: "They looked.", missing: null, language: "", whole: true, starts: 0, comments: [] };
+    let state = EditorState.create({ doc: "He looked.\n￼\nShe looked.", extensions: inclusions() });
+    state = state.update({ effects: setInclusions.of([view]) }).state;
+    const reader = readerOf(state);
+    expect(reader.text).toBe("He looked.\nThey looked.\nShe looked.");
+    expect(statsIn(reader.text, {}, reader).echoes).toHaveLength(0);
+    // The same text as the Work's own: one stretch.
+    expect(statsIn(reader.text).echoes).toHaveLength(1);
   });
 
   it("leaves out common words and Hidden words", () => {

@@ -51,9 +51,11 @@ export class ProseEngine {
 
   /** A text read, or the same reading as last time if it hasn't changed. */
   private readingOf(reader: Reader): Reading {
-    const same = this.readings.find((r) => r.reader.text === reader.text && JSON.stringify(r.reader.pieces) === JSON.stringify(reader.pieces));
+    const same = this.readings.find((r) => r.reader.text === reader.text && r.reader.paragraphs === reader.paragraphs
+      && JSON.stringify(r.reader.pieces) === JSON.stringify(reader.pieces));
     if (same) return same.reading;
-    const reading = read(reader);
+    // The passages the last reading has are taken over, not read again.
+    const reading = read(reader, this.readings[this.readings.length - 1]?.reading);
     this.readings = [...this.readings.slice(-3), { reader, reading }];
     return reading;
   }
@@ -68,7 +70,7 @@ export class ProseEngine {
     if (!isEnglishLanguage(language)) return { words: [], passages: [], common: this.commons.has(language) ? null : language };
     return {
       words: [...new Set(reading.tokens.map((t) => t.key))].filter((w) => !this.families.has(w)),
-      passages: [...new Set(reading.passages.map((p) => p.text))].filter((t) => !this.tags.has(t)),
+      passages: [...new Set(reading.passages)].filter((t) => !this.tags.has(t)),
       common: null,
     };
   }
@@ -85,7 +87,7 @@ export class ProseEngine {
       if (need.common !== null) this.commons.set(need.common, answer.common ? new Set(answer.common.map((w) => w.toLowerCase())) : null);
     }
     if (this.tags.size > KEEP) {
-      const keep = new Set([...whole.passages, ...reading.passages].map((p) => p.text));
+      const keep = new Set([...whole.passages, ...reading.passages]);
       for (const t of [...this.tags.keys()]) if (!keep.has(t)) this.tags.delete(t);
     }
     return statsOf(reading, {

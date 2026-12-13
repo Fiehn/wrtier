@@ -1,17 +1,17 @@
 // Prose stats (GLOSSARY.md): how a Work uses its words and builds its sentences. Pure: what Harper
 // says (each word's type, each word's Word family) is asked for by prosemod.ts and handed in.
 //
-// The text is read by the older regex reader below, until Prose stats reads through `readProse`
-// (prose.ts) as the word count does: the reader text, with Inclusions written out and
-// Annotations as the Footnotes they print as, markup and comments taken out.
-// Every word keeps where it is in the editor (`Place`): in the Work's own text, or on the
-// character of the Inclusion that shows it.
+// The text is the reader text (Inclusions written out, Annotations as the Footnotes they print
+// as), read through `readProse` (prose.ts) as the word count reads it: its Words, its sentences
+// and its passages are the core's, and so are its edges (each Word's `stretch`), with an
+// Inclusion's edge added from the reader's pieces. Every word keeps where it is in the editor
+// (`Place`): in the Work's own text, or on the character of the Inclusion that shows it.
 //
 // - The frequency list: each Word family (English) or spelling (any other language) with how
 //   many times it's used, leaving out Hidden words and, unless asked, common words.
-// - Echoes: a Word family used again within `window` words. Never across the start of a Chapter
-//   (any heading), a Story element, a Footnote's edge or an Inclusion's edge; three or more uses
-//   close together are one Echo.
+// - Echoes: a Word family used again within `window` words. Never across a heading, a Story
+//   element, a Gap, a Footnote's edge or an Inclusion's edge; three or more uses close together
+//   are one Echo.
 // - Repeated phrases: three to six words in a row, spelt the same whatever their capitals, used at
 //   least three times, with at least one word that isn't common; never across a sentence's end,
 //   punctuation, or any of the edges above. The longest wins: a phrase inside a longer one listed
@@ -19,13 +19,13 @@
 // - Sentences: how many, how long on average (as the word count's tooltip says), how many of
 //   each length, the longest, and the words that start them most.
 //
-// A word is a name if it's capitalised in the middle of a sentence somewhere in the Work, as the
+// A word is a name if it's capitalised where no capital is expected somewhere in the Work, as the
 // Spellchecker says (spelling.ts); a name is counted apart from the same word in lowercase
-// ("Will" and "will") and is never a common word. At the start of a sentence, a capitalised word
+// ("Will" and "will") and is never a common word. Where a capital is expected, a capitalised word
 // is only a name if the Work never has it in lowercase.
 
 import type { Reader } from "./inclusions";
-import { gapsOf, paragraphsOf } from "./paragraphs";
+import { readProse, type Passage, type Prose, type Sentence, type Word } from "./prose";
 
 /** Harper's word types that make a use of a word a common one: "the", "she", "of", "and", "was", "to". */
 export const COMMON_TAGS = new Set(["DET", "PRON", "ADP", "CCONJ", "SCONJ", "AUX", "PART"]);
@@ -33,42 +33,30 @@ export const COMMON_TAGS = new Set(["DET", "PRON", "ADP", "CCONJ", "SCONJ", "AUX
 /** A word and its type where it stands, as Harper reads a passage (grammar.rs `Word`). */
 export type TagWord = { from: number; to: number; tag: string };
 
-/** Content blocks that are only formatting, read through: no edge there (prose.ts). */
-const TRANSPARENT = new Set(["emph", "strong", "smallcaps", "underline", "strike", "overline", "highlight", "sub", "super", "text"]);
-
-/** A word of the text. */
+/** A Word of the text, as the stats count it. */
 export type Token = {
-  /** Where it is in the reader text. */
-  from: number;
-  to: number;
-  /** Where it is in the prose (the text with its markup taken out). */
-  pfrom: number;
-  /** As it reads, with straight apostrophes and none at either edge ("'Hello'" → "Hello"). */
-  text: string;
-  /** `text` in lowercase. */
+  word: Word;
+  /** Its text in lowercase. */
   key: string;
   letters: boolean;
   /** Starts with a capital, and isn't all capitals. */
   capital: boolean;
-  /** A sentence starts right before it, as the Spellchecker reads it. */
-  starts: boolean;
-  /** The sentence it's in (-1: a heading), its stretch between edges, and its passage. */
+  /** The sentence it's in (-1: a heading), and its stretch between edges (Inclusions' too). */
   sentence: number;
   segment: number;
+  /** The passage Harper types it in (an index into `Reading.passages`), and where it starts in that text. */
   passage: number;
+  inPassage: number;
 };
 
-/** A stretch of the prose as Harper is sent it, to type its words. */
-export type Passage = { from: number; text: string };
-
-/** The text read: its words, sentences and passages. */
+/** The text read: its words, sentences, and the passages Harper is sent to type them (`ReadText.line`). */
 export type Reading = {
   reader: Reader;
-  prose: Mapped;
+  prose: Prose;
   tokens: Token[];
   /** Each sentence: where it is in the reader text, and its words (indexes into `tokens`). */
   sentences: { from: number; to: number; text: string; words: number[] }[];
-  passages: Passage[];
+  passages: string[];
 };
 
 const WORD_CHAR = /[\p{Alphabetic}\p{N}]/u;
@@ -88,245 +76,86 @@ function lowerBound(list: ArrayLike<number>, x: number): number {
   return lo;
 }
 
-// ---- The older regex reader, kept until Prose stats reads through `readProse` (prose.ts) ----
-
-/** Text taken out of some text, with where each of its characters was there. */
-export type Mapped = { text: string; at: Int32Array };
-
-type Step = [RegExp, (match: string, ...rest: unknown[]) => string];
-
-/** What's taken out of the text, in order. */
-const PROSE_STEPS: Step[] = [
-  [/\/\*[\s\S]*?\*\//g, () => " "],
-  [/\/\/[^\n]*/g, () => ""],
-  [/#[A-Za-z][\w-]*(\(\))?/g, () => ""],
-  [/^[ \t]*=+[ \t]+/gm, () => ""],
-  // Emphasis marks and brackets go; an escaped character (`\*`) is text and stays.
-  [/\\(.)|[*_[\]]/g, (_, escaped) => (typeof escaped === "string" ? escaped : "")],
-  [/[ \t]+$/gm, () => ""], // spaces left at a line's end (before a comment, say) aren't seen
-];
-
-/** Heading lines, which aren't sentences (a Chapter's title). */
-const HEADINGS: Step = [/^[ \t]*=+[ \t]+[^\n]*/gm, () => ""];
+/** A sentence as the longest are shown: on one line, a run of what isn't read (`BREAK`) a space. */
+const shown = (s: Sentence) => s.passage.read().text.slice(s.at, s.end).replace(/[\s\u0000]+/g, " ").trim();
 
 /**
- * `String.replace` with a function, keeping where each character came from: one kept from the
- * match keeps its place, one made up takes the match's start. No step makes the text longer.
+ * Reads a Work's text (or some of it): its words, its sentences, and the passages Harper types.
+ * `previous`: an earlier reading of the same Work, whose passages still here aren't read again.
  */
-function replaceMapped(m: Mapped, [re, f]: Step): Mapped {
-  const parts: string[] = [];
-  const at = new Int32Array(m.text.length);
-  let n = 0;
-  let last = 0;
-  let found = false;
-  for (const match of m.text.matchAll(re)) {
-    found = true;
-    const i = match.index;
-    parts.push(m.text.slice(last, i));
-    at.set(m.at.subarray(last, i), n);
-    n += i - last;
-    const out = f(match[0], ...match.slice(1), i, m.text);
-    let from = 0;
-    for (let k = 0; k < out.length; k++) {
-      const j = match[0].indexOf(out[k], from);
-      if (j >= 0) from = j + 1;
-      at[n++] = m.at[i + (j >= 0 ? j : 0)];
+export function read(reader: Reader, previous?: Reading): Reading {
+  const prose = readProse(reader.text, reader.paragraphs, previous?.prose);
+  // Where an Inclusion's text starts and ends: no Echo or Repeated phrase runs across.
+  const inclusionEdges = reader.pieces.filter((p) => p.inclusion).flatMap((p) => [p.from, p.to]).sort((a, b) => a - b);
+
+  const sentenceIndex = new Map<Sentence, number>();
+  const sentences: Reading["sentences"] = prose.sentences().map((s, i) => {
+    sentenceIndex.set(s, i);
+    return { from: s.from, to: s.to, text: shown(s), words: [] };
+  });
+
+  // Each passage on one line, as Harper is sent it, with where each read character is on it.
+  const passages: string[] = [];
+  const sent = new Map<Passage, { index: number; onLine: Int32Array }>();
+  const sentOf = (p: Passage) => {
+    let s = sent.get(p);
+    if (!s) {
+      const line = p.read().line();
+      const onLine = new Int32Array(p.read().text.length).fill(-1);
+      line.toRead.forEach((r, i) => { if (r >= 0) onLine[r] = i; });
+      const index = LETTER.test(line.text) ? passages.push(line.text) - 1 : -1;
+      sent.set(p, (s = { index, onLine }));
     }
-    parts.push(out);
-    last = i + match[0].length;
-  }
-  if (!found) return m;
-  parts.push(m.text.slice(last));
-  at.set(m.at.subarray(last), n);
-  n += m.text.length - last;
-  return { text: parts.join(""), at: at.subarray(0, n) };
-}
-
-/** The text with its markup and comments taken out (or, `withoutHeadings`, what sentences are found in), with where each character of it is in `text`. */
-function mappedProse(text: string, withoutHeadings = false): Mapped {
-  const at = new Int32Array(text.length);
-  for (let i = 0; i < at.length; i++) at[i] = i;
-  let m: Mapped = { text, at };
-  if (withoutHeadings) m = replaceMapped(m, HEADINGS);
-  for (const step of PROSE_STEPS) m = replaceMapped(m, step);
-  return m;
-}
-
-/** A run of word characters; a word only if it has a letter or digit (`WORD_CHAR`). */
-const PROSE_WORD = /[\p{Alphabetic}\p{N}'’]+/gu;
-
-/** Where each word is in some text with its markup taken out. */
-function wordSpans(prose: string): { from: number; to: number }[] {
-  const out: { from: number; to: number }[] = [];
-  for (const m of prose.matchAll(PROSE_WORD)) if (WORD_CHAR.test(m[0])) out.push({ from: m.index, to: m.index + m[0].length });
-  return out;
-}
-
-/** Titles that end in a full stop without ending a sentence ("Mr. Holm"). */
-const TITLES = new Set(["mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "mt", "vs", "etc", "no", "vol", "ch", "fig"]);
-const SENTENCE_END = /[.!?…]+["'”’»)\]]*/gu;
-const SENTENCE_START = /^[\p{Lu}\p{Lt}\p{N}"'“‘«„(\[¿¡—–-]/u;
-
-/** Where each sentence is in some text with its markup taken out, without the spaces around it. `atLine`: its Paragraphs end at every line ending. */
-function sentenceSpans(prose: string, atLine = false): [number, number][] {
-  const spans: [number, number][] = [];
-  const add = (from: number, to: number) => {
-    while (from < to && /\s/.test(prose[from])) from++;
-    while (to > from && /\s/.test(prose[to - 1])) to--;
-    spans.push([from, to]);
+    return s;
   };
-  for (const { start, end } of paragraphsOf(prose, atLine)) {
-    const text = prose.slice(start, end);
-    let from = 0;
-    for (const m of text.matchAll(SENTENCE_END)) {
-      const stop = m.index + m[0].length;
-      const rest = text.slice(stop);
-      if (rest.trim() !== "" && !/^\s/.test(rest)) continue; // inside a word or a number: "U.S." "3.5"
-      const next = rest.trimStart();
-      if (next !== "" && !SENTENCE_START.test(next)) continue;
-      if (m[0] === ".") {
-        const before = text.slice(from, m.index).match(/(\p{L}+)$/u)?.[1] ?? "";
-        if (TITLES.has(before.toLowerCase()) || /^\p{Lu}$/u.test(before)) continue;
-      }
-      if (WORD_CHAR.test(text.slice(from, stop))) add(start + from, start + stop);
-      from = stop;
-    }
-    if (WORD_CHAR.test(text.slice(from))) add(start + from, end);
-  }
-  return spans;
-}
-
-// ---- Edges ----
-
-/** Where `open` at `at` closes in `text` (the index after it), skipping escapes and strings; the end if it never does. */
-function closing(text: string, at: number, open: string, close: string): number {
-  let depth = 0;
-  for (let i = at; i < text.length; i++) {
-    const c = text[i];
-    if (c === "\\") i++;
-    else if (c === '"' && open === "(") {
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++;
-    } else if (c === open) depth++;
-    else if (c === close && --depth === 0) return i + 1;
-  }
-  return text.length;
-}
-
-/** Where no Echo or Repeated phrase runs across, in the reader text: headings, Story elements, Gaps, Footnotes and Inclusions' edges. */
-export function edgesOf(reader: Reader): number[] {
-  const text = reader.text;
-  const cuts: number[] = [];
-  if (reader.atLine) for (const g of gapsOf(text)) cuts.push(g.at, g.end);
-  for (const m of text.matchAll(/^[ \t]*=+[ \t][^\n]*/gm)) cuts.push(m.index, m.index + m[0].length);
-  for (const m of text.matchAll(/#([A-Za-z][\w-]*)/g)) {
-    if (TRANSPARENT.has(m[1])) continue;
-    cuts.push(m.index);
-    let end = m.index + m[0].length;
-    if (text[end] === "(") end = closing(text, end, "(", ")");
-    if (text[end] === "[") end = closing(text, end, "[", "]");
-    cuts.push(end);
-  }
-  for (const p of reader.pieces) if (p.inclusion) cuts.push(p.from, p.to);
-  return [...new Set(cuts)].sort((a, b) => a - b);
-}
-
-/** Does a sentence start right before `at` in `text`: nothing before it, or a sentence's end, a quote or a bracket? (spelling.ts) */
-function startsAt(text: string, at: number): boolean {
-  let j = at - 1;
-  while (j >= 0 && /\s/.test(text[j])) j--;
-  return j < 0 || /[.!?…:;"“”'‘—–(\[]/.test(text[j]);
-}
-
-/** Reads a Work's text (or some of it): its words, its sentences, and the passages Harper types. */
-export function read(reader: Reader): Reading {
-  const prose = mappedProse(reader.text);
-  const bare = mappedProse(reader.text, true);
-  const cuts = edgesOf(reader);
-  // Where the cuts are in the prose.
-  const proseCuts = cuts.map((c) => lowerBound(prose.at, c));
-
-  // Passages: Paragraphs (paragraphs.ts), cut at the edges.
-  const atLine = reader.atLine ?? false;
-  const passages: Passage[] = [];
-  const bounds = new Set<number>(proseCuts);
-  for (const p of paragraphsOf(prose.text, atLine)) bounds.add(p.end);
-  const sorted = [0, ...[...bounds].sort((a, b) => a - b), prose.text.length];
-  for (let i = 0; i + 1 < sorted.length; i++) {
-    // Without the spaces around it, so the same paragraph is the same passage wherever it is.
-    let [a, b] = [sorted[i], sorted[i + 1]];
-    while (a < b && /\s/.test(prose.text[a])) a++;
-    while (b > a && /\s/.test(prose.text[b - 1])) b--;
-    const text = prose.text.slice(a, b).replace(/\n/g, " ");
-    if (b > a && LETTER.test(text)) passages.push({ from: a, text });
-  }
-
-  // Sentences, in the reader text.
-  const sentences: Reading["sentences"] = sentenceSpans(bare.text, atLine).map(([a, b]) => ({
-    from: bare.at[a],
-    to: bare.at[b - 1] + 1,
-    text: bare.text.slice(a, b).replace(/\s+/g, " "),
-    words: [],
-  }));
 
   const tokens: Token[] = [];
-  let s = 0;
-  let pi = 0;
-  for (const w of wordSpans(prose.text)) {
-    let { from: a, to: b } = w;
-    const raw = prose.text.slice(a, b);
-    const lead = raw.length - raw.replace(/^['’]+/, "").length;
-    const trail = raw.length - raw.replace(/['’]+$/, "").length;
-    a += lead;
-    b -= trail;
-    if (b <= a) continue;
-    const text = prose.text.slice(a, b).replace(/’/g, "'");
-    const from = prose.at[a];
-    const to = prose.at[b - 1] + 1;
-    while (s < sentences.length && sentences[s].to <= from) s++;
-    const sentence = s < sentences.length && sentences[s].from <= from ? s : -1;
-    while (pi + 1 < passages.length && passages[pi + 1].from <= a) pi++;
-    const t: Token = {
-      from,
-      to,
-      pfrom: a,
-      text,
-      key: text.toLowerCase(),
-      letters: LETTER.test(text),
-      capital: isUpper(text[0]) && !isAllCaps(text),
-      starts: lead > 0 || startsAt(prose.text, a),
-      sentence,
-      segment: lowerBound(cuts, from + 1),
-      passage: pi,
-    };
+  let segment = -1;
+  let before: { stretch: number; side: number } | null = null;
+  for (const word of prose.words()) {
+    const side = lowerBound(inclusionEdges, word.from + 1);
+    if (!before || before.stretch !== word.stretch || before.side !== side) segment++;
+    before = { stretch: word.stretch, side };
+    const sentence = word.sentence ? sentenceIndex.get(word.sentence) ?? -1 : -1;
+    const { index, onLine } = sentOf(word.passage);
     if (sentence >= 0) sentences[sentence].words.push(tokens.length);
-    tokens.push(t);
+    tokens.push({
+      word,
+      key: word.text.toLowerCase(),
+      letters: LETTER.test(word.text),
+      capital: isUpper(word.text[0]) && !isAllCaps(word.text),
+      sentence,
+      segment,
+      passage: index,
+      inPassage: onLine[word.at],
+    });
   }
   return { reader, prose, tokens, sentences, passages };
 }
 
 // ---- Names ----
 
-/** A Work's names: the capitalised words it has in the middle of a sentence, and the words it has in lowercase. */
+/** A Work's names: the capitalised words it has where no capital is expected, and the words it has in lowercase. */
 export type Names = { names: Set<string>; lower: Set<string> };
 
 /** A word as a name is kept: as typed, without an English possessive ("Anna's" → "Anna"). */
-const nameForm = (t: Token, english: boolean) => (english ? t.text.replace(/'s$|'$/, "") : t.text);
+const nameForm = (t: Token, english: boolean) => (english ? t.word.text.replace(/'s$|'$/, "") : t.word.text);
 
 export function namesOf(reading: Reading, english: boolean): Names {
   const names = new Set<string>();
   const lower = new Set<string>();
   for (const t of reading.tokens) {
-    if (t.capital && !t.starts) names.add(nameForm(t, english));
+    if (t.capital && !t.word.capitalExpected) names.add(nameForm(t, english));
     else if (!t.capital) lower.add(nameForm(t, english).toLowerCase());
   }
   return { names, lower };
 }
 
-/** Is this word a name: one of the Work's, and not a word it also has in lowercase at a sentence's start? */
+/** Is this word a name: one of the Work's, and, where a capital is expected, not a word it also has in lowercase? */
 function isName(t: Token, names: Names, english: boolean): boolean {
   if (!t.capital) return false;
   const form = nameForm(t, english);
-  return names.names.has(form) && (!t.starts || !names.lower.has(form.toLowerCase()));
+  return names.names.has(form) && (!t.word.capitalExpected || !names.lower.has(form.toLowerCase()));
 }
 
 // ---- What the stats are ----
@@ -428,14 +257,14 @@ function tagsOf(reading: Reading, opts: Options): (string | undefined)[] {
   let words: TagWord[] = [];
   let k = 0;
   reading.tokens.forEach((t, i) => {
+    if (t.passage < 0) return;
     if (t.passage !== at) {
       at = t.passage;
-      words = opts.tags(reading.passages[at]?.text ?? "") ?? [];
+      words = opts.tags(reading.passages[at]) ?? [];
       k = 0;
     }
-    const pin = t.pfrom - (reading.passages[at]?.from ?? 0);
-    while (k < words.length && words[k].to <= pin) k++;
-    if (k < words.length && words[k].from <= pin) out[i] = words[k].tag;
+    while (k < words.length && words[k].to <= t.inPassage) k++;
+    if (k < words.length && words[k].from <= t.inPassage) out[i] = words[k].tag;
   });
   return out;
 }
@@ -461,7 +290,7 @@ export function statsOf(reading: Reading, opts: Options): Stats {
     let e = entries.get(family[i]);
     if (!e) entries.set(family[i], (e = { count: 0, forms: new Map(), at: [] }));
     e.count++;
-    const form = name[i] ? t.text : t.key;
+    const form = name[i] ? t.word.text : t.key;
     e.forms.set(form, (e.forms.get(form) ?? 0) + 1);
     e.at.push(i);
   });
@@ -526,7 +355,7 @@ function positionsOf(reading: Reading): Positions {
   const positions: Positions = { from: new Int32Array(n), to: new Int32Array(n), inc: new Int32Array(n), labels: [] };
   const label = new Map<string, number>();
   tokens.forEach((t, i) => {
-    const p = placeOf(reader, t.from, t.to);
+    const p = placeOf(reader, t.word.from, t.word.to);
     positions.from[i] = p.from;
     positions.to[i] = p.to;
     let inc = -1;
@@ -550,13 +379,13 @@ const MIN_USES = 3;
 
 /** Runs of words with nothing but spaces (or a hyphen) between them, in one sentence and one stretch between edges. */
 function runsOf(reading: Reading): number[][] {
-  const { tokens, prose } = reading;
+  const { tokens } = reading;
   const runs: number[][] = [];
   let run: number[] = [];
   tokens.forEach((t, i) => {
     const prev = tokens[i - 1];
     const joined = prev && t.sentence >= 0 && prev.sentence === t.sentence && prev.segment === t.segment
-      && /^[\s-]*$/.test(prose.text.slice(prev.pfrom + prev.text.length, t.pfrom));
+      && /^[\s-]*$/.test(t.word.passage.read().text.slice(prev.word.end, t.word.at));
     if (!joined) {
       if (run.length >= MIN_PHRASE) runs.push(run);
       run = [];

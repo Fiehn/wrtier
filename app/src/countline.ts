@@ -21,7 +21,7 @@ export class CountedWork {
   readonly included: number;
 
   constructor(private readonly reader: Reader) {
-    this.prose = readProse(reader.text, reader.atLine ? "line" : "blank");
+    this.prose = readProse(reader.text, reader.paragraphs);
     this.all = this.prose.counts();
     this.included = reader.pieces
       .filter((p) => p.inclusion && !p.mine)

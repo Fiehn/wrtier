@@ -590,8 +590,8 @@ function readAs(v: InclusionView, atLine: boolean): string {
  */
 export type ReaderPiece = { from: number; to: number; at: number; inclusion: { work: string | null; label: string } | null; mine?: boolean };
 
-/** The reader text, with where each stretch of it is in the editor, and whether its Paragraphs end at every line ending (paragraphs.ts). */
-export type Reader = { text: string; pieces: ReaderPiece[]; atLine?: boolean };
+/** The reader text, with where each stretch of it is in the editor, and where its Paragraphs end (paragraphs.ts). */
+export type Reader = { text: string; pieces: ReaderPiece[]; paragraphs: Paragraphs };
 
 /**
  * Some of the editor's text as a reader sees it (what the counts and Prose stats read), piece by
@@ -630,7 +630,7 @@ export function readerOf(state: EditorState, from = 0, to = state.doc.length): R
     at = v.at + 1;
   }
   own(at, to);
-  return { text, pieces, atLine };
+  return { text, pieces, paragraphs: atLine ? "line" : "blank" };
 }
 
 /**
