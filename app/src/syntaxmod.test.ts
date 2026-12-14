@@ -124,6 +124,24 @@ describe("Syntax highlighting", () => {
     expect(asked()).toEqual([["She left."], ["He ran."]]);
   });
 
+  it("a passage already being asked about is waited for, not taken as answered", async () => {
+    // Harper takes its time (it loads on the first question). An editor that looks again
+    // meanwhile used to be told at once that its passages were answered; it looked again,
+    // asked again, was told at once again… and the page never got to take Harper's answer in.
+    let answer!: () => void;
+    memory.handle("word_types", ({ paragraphs }) => new Promise((done) => (answer = () => done(paragraphs.map(() => [])))));
+    const words = new WordTypes();
+    const first = words.ask("en", ["She left."]);
+    let settled = false;
+    const second = words.ask("en", ["She left."]).then(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 0)); // every microtask run, and some
+    expect(settled).toBe(false);
+    answer();
+    await Promise.all([first, second]);
+    expect(words.get("She left.")).toEqual([]);
+    expect(asked()).toEqual([["She left."]]);
+  });
+
   it("asks again after a failed answer", async () => {
     let fail = true;
     memory.handle("word_types", ({ paragraphs }) => {

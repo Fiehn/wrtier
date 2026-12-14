@@ -1,0 +1,14 @@
+# What `tauri dev` does NOT rebuild and restart the app for. The app depends on the History
+# engine at the repo root (app/src-tauri/Cargo.toml: `wrtier = { path = "../.." }`), so the
+# watcher sees the whole repo, and it reads only .taurignore files (never .gitignore).
+# Everything is ignored but what goes into the app's binary. The interface (app/src, its
+# node_modules, Vite's temp files) is Vite's to reload, not a reason to restart the app.
+/*
+!/Cargo.toml
+!/Cargo.lock
+!/src/
+!/patches/
+!/typst-docx/
+!/app/
+/app/*
+!/app/src-tauri/

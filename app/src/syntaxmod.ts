@@ -75,31 +75,40 @@ const BATCH = 40;
 /** How long the typing must pause before the paragraph being typed is asked about again. */
 const SETTLE_MS = 400;
 
-/** What Harper said about each passage it was asked about (by its text), and what's still being asked. */
+/** What Harper said about each passage it was asked about (by its text), and the answers still awaited. */
 export class WordTypes {
   private known = new Map<string, Word[]>();
-  private asking = new Set<string>();
+  private asking = new Map<string, Promise<void>>();
 
   get(text: string): Word[] | undefined {
     return this.known.get(text);
   }
 
-  /** Asks about those of `texts` not known or being asked; resolves when all of those are answered. */
+  /**
+   * Asks about those of `texts` not known or being asked; resolves when all of `texts` not known
+   * are answered (or failed), those already being asked too. Never at once for a passage still
+   * being asked: an editor would take that for an answer and look again, ask again, be told at
+   * once again… and the page would never get to take Harper's answer in.
+   */
   ask(language: string, texts: string[]): Promise<void> {
-    const missing = [...new Set(texts)].filter((t) => !this.known.has(t) && !this.asking.has(t));
-    const asked: Promise<void>[] = [];
+    const waits = new Set<Promise<void>>();
+    const missing: string[] = [];
+    for (const t of new Set(texts)) {
+      if (this.known.has(t)) continue;
+      const answer = this.asking.get(t);
+      if (answer) waits.add(answer);
+      else missing.push(t);
+    }
     for (let i = 0; i < missing.length; i += BATCH) {
       const batch = missing.slice(i, i + BATCH);
-      batch.forEach((t) => this.asking.add(t));
-      asked.push(backend.word_types({ language, paragraphs: batch }).then(
-        (words) => batch.forEach((t, n) => {
-          this.known.set(t, words?.[n] ?? []);
-          this.asking.delete(t);
-        }),
-        () => batch.forEach((t) => this.asking.delete(t)), // asked again at the next look
-      ));
+      const answer = backend.word_types({ language, paragraphs: batch }).then(
+        (words) => batch.forEach((t, n) => this.known.set(t, words?.[n] ?? [])),
+        () => {}, // asked again at the next look
+      ).finally(() => batch.forEach((t) => this.asking.delete(t)));
+      batch.forEach((t) => this.asking.set(t, answer));
+      waits.add(answer);
     }
-    return Promise.all(asked).then(() => {});
+    return Promise.all(waits).then(() => {});
   }
 
   /** Forgets all but `keep` once too much is kept. */
@@ -206,9 +215,11 @@ export function syntaxHighlighting(ctx: ModContext, words: WordTypes = shared): 
       const { decorations, missing, texts } = colour(this.view.state, from, to, words, shown, this.decorations, style);
       this.decorations = decorations;
       words.prune(texts);
-      // An answer while the Author types waits for the pause, which looks again anyway.
+      // An answer while the Author types waits for the pause, which looks again anyway. Only
+      // an answer that taught something looks again: one that failed is asked for at the next
+      // look (a scroll, the next pause), not at once, over and over.
       if (missing.length) void words.ask(language, missing).then(() => {
-        if (this.timer === undefined && !this.gone) this.view.dispatch({ effects: answered.of(null) });
+        if (this.timer === undefined && !this.gone && missing.some((t) => words.get(t))) this.view.dispatch({ effects: answered.of(null) });
       });
     }
 
