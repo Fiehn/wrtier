@@ -2,18 +2,16 @@
 // key it has. Click a key, then press the new one. Shortcuts are a Vault setting, so every
 // Device has the same, unless one has its own (a different keyboard).
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
+import type { Settings } from "./bindings/Settings";
 import {
   bindings, COMMANDS, commandWith, display, keyOfEvent, mayBeAltGr, normalize, problemWith, setRecording, type Command, type CommandId,
 } from "./keys";
 import { MODS } from "./mods";
 
-/** The part of the settings that's about shortcuts (vault/settings.rs). */
-type ShortcutSettings = { shortcuts: Record<string, string>; shortcutsHere: boolean };
-
-export type ShortcutsHooks<S extends ShortcutSettings> = {
+export type ShortcutsHooks = {
   /** Uses settings Rust sent back (the keys change everywhere at once). */
-  apply(settings: S): void;
+  apply(settings: Settings): void;
   confirm(text: string, yes: string): Promise<boolean>;
 };
 
@@ -31,8 +29,8 @@ const GROUPS: { title: string; has: (c: Command) => boolean }[] = [
  * Sets up the tab, once, inside `dialog` (Settings). `show` fills it in with the settings as they
  * are; `hide` stops any recording, when another tab is shown or Settings closes.
  */
-export function shortcutsTab<S extends ShortcutSettings>(dialog: HTMLDialogElement, hooks: ShortcutsHooks<S>): { show(settings: S): void; hide(): void } {
-  let settings: S;
+export function shortcutsTab(dialog: HTMLDialogElement, hooks: ShortcutsHooks): { show(settings: Settings): void; hide(): void } {
+  let settings: Settings;
   const list = $("shortcuts-list");
   const error = $("shortcuts-error");
   const here = $<HTMLInputElement>("shortcuts-here");
@@ -44,7 +42,7 @@ export function shortcutsTab<S extends ShortcutSettings>(dialog: HTMLDialogEleme
   };
 
   async function save(keys: [string, string][]) {
-    hooks.apply(await invoke<S>("set_shortcuts", { keys }));
+    hooks.apply(await backend.set_shortcuts({ keys }));
   }
 
   function render() {
@@ -162,12 +160,12 @@ export function shortcutsTab<S extends ShortcutSettings>(dialog: HTMLDialogEleme
   };
 
   const onHere = () => void run(async () => {
-    settings = await invoke<S>("set_shortcuts_here", { here: here.checked });
+    settings = await backend.set_shortcuts_here({ here: here.checked });
     hooks.apply(settings);
   });
   const onReset = () => void run(async () => {
     if (!(await hooks.confirm("Put every shortcut back to the app's default?", "Reset all"))) return;
-    settings = await invoke<S>("reset_shortcuts");
+    settings = await backend.reset_shortcuts();
     hooks.apply(settings);
   });
 
@@ -177,7 +175,7 @@ export function shortcutsTab<S extends ShortcutSettings>(dialog: HTMLDialogEleme
   $("shortcuts-reset").addEventListener("click", onReset);
 
   return {
-    show(now: S) {
+    show(now: Settings) {
       settings = now;
       showError(null);
       render();

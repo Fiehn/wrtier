@@ -2,18 +2,8 @@
 // problem or error that a newer version of the app caused. Rust finds, downloads, checks and
 // installs the update (update.rs); on Android the APK goes to Android's installer.
 
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { backend } from "./backend";
 import { ensureInstallAccess, installApk, onAndroid } from "./android";
-
-type Checked =
-  | { kind: "newest"; current: string }
-  | { kind: "available"; current: string; version: string }
-  | { kind: "noBuild"; current: string; version: string };
-
-type Installed = { kind: "restarting" } | { kind: "apk"; path: string };
-
-type Progress = { done: number; total: number | null };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -41,7 +31,7 @@ export class UpdateDialog {
       if (this.busy) e.preventDefault();
     });
     $("update-whats-new").addEventListener("click", () => {
-      if (this.version) invoke("open_release_page", { version: this.version }).catch((e) => this.fail(e));
+      if (this.version) backend.open_release_page({ version: this.version }).catch((e) => this.fail(e));
     });
     this.install.addEventListener("click", () => void this.download());
   }
@@ -60,7 +50,7 @@ export class UpdateDialog {
     this.close.textContent = "Close";
     if (!this.dialog.open) this.dialog.showModal();
     try {
-      const found = await invoke<Checked>("check_update");
+      const found = await backend.check_update();
       switch (found.kind) {
         case "newest":
           this.show(`You have the newest version (${found.current}).`);
@@ -105,7 +95,7 @@ export class UpdateDialog {
     this.install.disabled = true;
     this.close.disabled = true;
     this.show("Saving…");
-    const unlisten = await listen<Progress>("update-progress", ({ payload: { done, total } }) => {
+    const stopListening = backend.on("update-progress", ({ done, total }) => {
       this.progress.hidden = false;
       if (total) {
         this.progress.max = total;
@@ -122,7 +112,7 @@ export class UpdateDialog {
     try {
       await this.saveAll();
       this.show("Downloading…");
-      const installed = await invoke<Installed>("install_update", { version });
+      const installed = await backend.install_update({ version });
       if (installed.kind === "restarting") {
         this.show("Starting the new version…"); // the app quits in a moment
         return;
@@ -142,7 +132,7 @@ export class UpdateDialog {
       this.show(`Version ${version} is available.`);
       this.fail(e);
     } finally {
-      unlisten();
+      stopListening();
     }
   }
 }

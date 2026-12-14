@@ -36,7 +36,7 @@ pub struct KnownVault {
 }
 
 /// The tabs open in a Vault, which one is in front, and where the cursor was in each Work.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Layout {
     pub tabs: Vec<String>,
@@ -50,7 +50,7 @@ pub struct Layout {
 }
 
 /// The Work being read in the Reading panel, and where it's scrolled to.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadingPlace {
     /// Its ID in the Vault when last seen.

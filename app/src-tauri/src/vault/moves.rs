@@ -11,7 +11,7 @@ use super::*;
 pub const TRASH: &str = ".trash";
 
 /// A Work in the trash.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 pub struct TrashedWork {
     /// Its path inside the trash, without the extension (where it goes back to when restored).
     pub id: String,

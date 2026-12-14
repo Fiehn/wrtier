@@ -19,16 +19,28 @@ const noMemoryBackend = (): Plugin => ({
   },
 });
 
+/** The in-memory backend's start in e2e mode: before the app's own code, so that Tauri's stand-in
+ *  internals are there for whatever reaches for them first. */
+const E2E_START = "/src/backend/memory/e2e.ts";
+
+/** In e2e mode, the page starts the in-memory backend before the app. */
+const e2eStart = (): Plugin => ({
+  name: "e2e-start",
+  transformIndexHtml: () => [{ tag: "script", attrs: { type: "module", src: E2E_START }, injectTo: "head-prepend" }],
+});
+
+/** What answers the backend's commands (src/backend/index.ts), by Vite's mode: Tauri in the app,
+ *  the in-memory Vault in the unit tests ("test") and Playwright's WebKit tests ("e2e"). */
+const ADAPTERS: Record<string, string> = { test: "/src/backend/memory.ts", e2e: E2E_START };
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
   resolve: {
     alias: {
-      // What answers the backend's commands (src/backend/index.ts): Tauri in the app, the
-      // in-memory Vault in the unit tests.
-      "backend-adapter": mode === "test" ? "/src/backend/memory.ts" : "/src/backend/tauri.ts",
+      "backend-adapter": ADAPTERS[mode] ?? "/src/backend/tauri.ts",
     },
   },
-  plugins: mode === "test" ? [] : [noMemoryBackend()],
+  plugins: mode === "test" ? [] : mode === "e2e" ? [e2eStart()] : [noMemoryBackend()],
   test: {
     setupFiles: ["src/backend/setup.ts"],
   },

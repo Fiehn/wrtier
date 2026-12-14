@@ -48,13 +48,14 @@ const BUILT_IN: &[(&str, &str, &str)] = &[
 ];
 
 /// A Dictionary the app offers to download.
-#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Offered {
     /// Ours: the language, then the region in capitals ("en-GB", "de-CH", "da").
     pub code: String,
     /// Its folder in wooorm/dictionaries.
     #[serde(skip_serializing)]
+    #[ts(skip)]
     pub source: String,
     /// "English (United Kingdom)".
     pub name: String,
@@ -63,8 +64,10 @@ pub struct Offered {
     /// Bytes, both files.
     pub size: u64,
     #[serde(skip_serializing)]
+    #[ts(skip)]
     pub aff: String,
     #[serde(skip_serializing)]
+    #[ts(skip)]
     pub dic: String,
 }
 
@@ -162,7 +165,7 @@ fn resolve(root: &Path, language: &str) -> Option<(String, Source, Option<String
 }
 
 /// What the Mods dialog says about a Work's Dictionary.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DictionaryFor {
     /// The Dictionary used, if any: its code and name, and whether it ships with the app.
@@ -276,7 +279,7 @@ pub fn common_words(root: &Path, language: &str) -> Option<Vec<String>> {
 // ---- Downloading, listing and removing ----
 
 /// A Dictionary in the Vault.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Kept {
     pub code: String,
@@ -288,7 +291,7 @@ pub struct Kept {
 }
 
 /// Settings' list: the Dictionaries in the Vault, those built in, and those the app offers.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Dictionaries {
     pub in_vault: Vec<Kept>,

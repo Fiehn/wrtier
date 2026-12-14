@@ -25,7 +25,7 @@ const SHARED: &str = "settings";
 
 /// Which Mods a Work has, which new Works get, which Vault Mods the Vault has, and which this
 /// Device hides. Each holds only the Mods switched on; a Mod this app doesn't know is listed too.
-#[derive(Serialize, Debug, PartialEq, Default)]
+#[derive(Serialize, Debug, PartialEq, Default, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Mods {
     /// The Work's Mods (empty when no Work was asked about).

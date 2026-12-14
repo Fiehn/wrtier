@@ -184,7 +184,7 @@ fn lint(group: &mut LintGroup, dictionary: &FstDictionary, text: &str) -> Vec<Fo
 
 /// A word and its type where it stands, as Harper reads it: `from`..`to` in UTF-16 units of the
 /// paragraph as sent.
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq, ts_rs::TS)]
 pub struct Word {
     pub from: usize,
     pub to: usize,

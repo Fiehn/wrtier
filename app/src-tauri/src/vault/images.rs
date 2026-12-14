@@ -39,7 +39,7 @@ impl PictureCache {
 }
 
 /// A picture taken in from a file and kept in the Work's History, ready for `Op::SetImage`.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct KeptPicture {
     pub hash: String,
@@ -57,7 +57,7 @@ pub struct KeptPicture {
 }
 
 /// One Image, as the Images tab lists it.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageRow {
     pub name: String,
@@ -76,7 +76,7 @@ pub struct ImageRow {
 }
 
 /// A Past picture of an Image (ADR 0021), still kept in the Past pictures folder.
-#[derive(Serialize, Debug, PartialEq, Clone)]
+#[derive(Serialize, Debug, PartialEq, Clone, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PastPicture {
     pub hash: String,
@@ -87,7 +87,7 @@ pub struct PastPicture {
 }
 
 /// The Images of one included Work, under its name.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IncludedImages {
     /// Its ID in the Vault, to open it.
@@ -97,7 +97,7 @@ pub struct IncludedImages {
 }
 
 /// What the Images tab shows for the Work in front.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ImagesView {
     pub own: Vec<ImageRow>,

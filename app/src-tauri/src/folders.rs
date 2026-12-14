@@ -9,7 +9,7 @@ use std::path::Path;
 /// The folder Syncthing puts in every folder it shares.
 const SYNCTHING_MARK: &str = ".stfolder";
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Folder {
     pub name: String,
@@ -20,7 +20,7 @@ pub struct Folder {
     pub syncthing: bool,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderListing {
     pub path: String,

@@ -3,11 +3,60 @@
 // see app/src-tauri/src/bindings.rs), so a changed struct shows up here as a type error.
 //
 // What a command takes is written here by hand, as Tauri names a command's arguments: each
-// Rust parameter in camelCase.
+// Rust parameter in camelCase. A Rust `Option` is `| null`. A command answering `()` answers
+// null; one answering raw bytes (`tauri::ipc::Response`) answers an ArrayBuffer.
+//
+// The events Rust sends are here too, each with what it carries (an event carrying `()` carries
+// nothing a handler needs: void).
 
-import type { PreambleView } from "../bindings/PreambleView";
+import type { AppInfo } from "../bindings/AppInfo";
+import type { ChapterChoice } from "../bindings/ChapterChoice";
+import type { Checked } from "../bindings/Checked";
+import type { Colour } from "../bindings/Colour";
+import type { Compiled } from "../bindings/Compiled";
+import type { Completions } from "../bindings/Completions";
+import type { DetachedView } from "../bindings/DetachedView";
+import type { Dictionaries } from "../bindings/Dictionaries";
+import type { DictionaryFor } from "../bindings/DictionaryFor";
+import type { DownloadProgress } from "../bindings/DownloadProgress";
+import type { Exported } from "../bindings/Exported";
+import type { FolderListing } from "../bindings/FolderListing";
+import type { HistoryView } from "../bindings/HistoryView";
+import type { ImagesView } from "../bindings/ImagesView";
+import type { Imported } from "../bindings/Imported";
+import type { InclusionView } from "../bindings/InclusionView";
+import type { Installed } from "../bindings/Installed";
+import type { KeptPicture } from "../bindings/KeptPicture";
+import type { KnownVaultRow } from "../bindings/KnownVaultRow";
+import type { Layout } from "../bindings/Layout";
+import type { Library } from "../bindings/Library";
+import type { Listing } from "../bindings/Listing";
+import type { MilestoneInfo } from "../bindings/MilestoneInfo";
+import type { Mods } from "../bindings/Mods";
+import type { ModSettings } from "../bindings/ModSettings";
+import type { Offer } from "../bindings/Offer";
+import type { Op } from "../bindings/Op";
+import type { OpenedWork } from "../bindings/OpenedWork";
+import type { PagePicture } from "../bindings/PagePicture";
 import type { Preamble } from "../bindings/Preamble";
+import type { PreambleView } from "../bindings/PreambleView";
+import type { Reading } from "../bindings/Reading";
+import type { Reviewer } from "../bindings/Reviewer";
+import type { Settings } from "../bindings/Settings";
+import type { Spot } from "../bindings/Spot";
+import type { Startup } from "../bindings/Startup";
+import type { SyncStatus } from "../bindings/SyncStatus";
+import type { SyncthingAt } from "../bindings/SyncthingAt";
+import type { TextForFinding } from "../bindings/TextForFinding";
+import type { Themes } from "../bindings/Themes";
+import type { TrashedWork } from "../bindings/TrashedWork";
+import type { UninstallCheck } from "../bindings/UninstallCheck";
+import type { VaultFolder } from "../bindings/VaultFolder";
+import type { VaultOpened } from "../bindings/VaultOpened";
+import type { Word } from "../bindings/Word";
 import type { WorkState } from "../bindings/WorkState";
+import type { WorkStatus } from "../bindings/WorkStatus";
+import type { WorkText } from "../bindings/WorkText";
 
 declare const shape: unique symbol;
 /** A command taking `A` (void: nothing) and answering `R`. Only a type: nothing is in it. */
@@ -15,10 +64,151 @@ export type Cmd<A, R> = { readonly [shape]: (args: A) => R };
 const cmd = <A, R>() => ({}) as Cmd<A, R>;
 
 export const commands = {
+  // ---- The app, and which Vault is open ----
+  /** What the app opens at the start. */
+  startup: cmd<void, Startup>(),
+  app_info: cmd<void, AppInfo>(),
+  /** Saves every open Work's edits as the app goes out of sight; answers their states. */
+  app_hidden: cmd<void, WorkStatus[]>(),
+  /** Whether a folder is a Vault yet, and how many files it has. */
+  vault_folder: cmd<{ path: string }, VaultFolder>(),
+  open_vault: cmd<{ path: string; create: boolean }, VaultOpened>(),
+  /** This Device's Known Vaults, the most recently opened first. */
+  known_vaults: cmd<void, KnownVaultRow[]>(),
+  syncthing_at: cmd<{ path: string }, SyncthingAt>(),
+  /** This Device's Syncthing label follows the Vault's name. */
+  follow_vault_name: cmd<void, null>(),
+  /** Android's folder browser: the folders in one. */
+  list_folders: cmd<{ path: string }, FolderListing>(),
+  get_layout: cmd<void, Layout>(),
+  save_layout: cmd<{ layout: Layout }, null>(),
+  sync_status: cmd<void, SyncStatus>(),
+
+  // ---- Settings, Themes, updates ----
+  get_settings: cmd<void, Settings>(),
+  set_setting: cmd<{ name: string; value: string; here: boolean }, Settings>(),
+  set_setting_here: cmd<{ name: string; here: boolean }, Settings>(),
+  /** This Device keeps its own list of Hidden folders, or goes back to the Vault's. */
+  set_hidden_folders_here: cmd<{ here: boolean }, Settings>(),
+  /** Each [command, key]: "none" for no key, "" for its default. */
+  set_shortcuts: cmd<{ keys: [string, string][] }, Settings>(),
+  set_shortcuts_here: cmd<{ here: boolean }, Settings>(),
+  reset_shortcuts: cmd<void, Settings>(),
+  list_themes: cmd<void, Themes>(),
+  /** A Vault theme's CSS. */
+  read_theme: cmd<{ file: string }, string>(),
+  /** Picks a theme's file to import (null: cancelled). */
+  pick_theme_file: cmd<void, string | null>(),
+  import_theme: cmd<{ path: string; replace: boolean }, Imported>(),
+  /** The window's frame from the next start: the system's (`native`) or the app's. */
+  set_window_frame: cmd<{ native: boolean }, null>(),
+  check_update: cmd<void, Checked>(),
+  install_update: cmd<{ version: string }, Installed>(),
+  open_release_page: cmd<{ version: string }, null>(),
+  uninstall_check: cmd<void, UninstallCheck>(),
+  uninstall: cmd<void, null>(),
+
+  // ---- The Vault's Works ----
+  list_works: cmd<void, Listing>(),
+  list_trash: cmd<void, TrashedWork[]>(),
+  /** Renames (or moves) a Work; answers its new ID. */
+  rename_work: cmd<{ id: string; name: string }, string>(),
+  /** Renames (or moves) a folder; answers the old and new ID of each Work open in it. */
+  rename_folder: cmd<{ path: string; name: string }, [string, string][]>(),
+  /** Gives a Work a colour, or none (""). */
+  set_work_colour: cmd<{ id: string; colour: string }, null>(),
+  get_library: cmd<void, Library>(),
+  /** Newer versions of the app's default Styles, to offer. */
+  default_offers: cmd<void, Offer[]>(),
+  get_reviewers: cmd<void, Reviewer[]>(),
+  /** Find in Vault: a Work's text, unless it's the one `known` stamps. */
+  text_for_finding: cmd<{ id: string; known: string | null }, TextForFinding>(),
+  /** The Reading panel: a Work's text, read without opening it. */
+  read_work: cmd<{ work: string; identity: string | null; known: string | null }, Reading>(),
+
+  // ---- An open Work ----
+  open_work: cmd<{ id: string }, OpenedWork>(),
+  /** Saves what's open of a Work and lets it go out of sight; answers its state. */
+  leave_work: cmd<{ id: string }, WorkState>(),
+  close_work: cmd<{ id: string }, null>(),
+  /** The editor's ops, in order; answers the Work's state after them. */
+  edit: cmd<{ id: string; ops: Op[] }, WorkState>(),
+  work_text: cmd<{ id: string }, WorkText>(),
   /** A Work's Preamble, for the dialog. The Work needn't be open. */
   get_preamble: cmd<{ id: string }, PreambleView>(),
   /** Changes a Work's Preamble. Answers the open Work's state (null if it isn't open). */
   set_preamble: cmd<{ id: string; preamble: Preamble }, WorkState | null>(),
+  get_milestones: cmd<{ id: string }, MilestoneInfo[]>(),
+  make_milestone: cmd<{ id: string; name: string }, WorkState | null>(),
+  get_history: cmd<{ id: string; limit: number; filtered: boolean }, HistoryView>(),
+  /** Typst completions at `at` (UTF-16). */
+  complete_at: cmd<{ id: string; at: number; explicit: boolean; look: string | null }, Completions | null>(),
+  /** Typst's own colours for the Raw view. */
+  colour_typst: cmd<{ text: string }, Colour[]>(),
+
+  // ---- Inclusions, Annotations, Comments elsewhere ----
+  get_inclusions: cmd<{ id: string }, InclusionView[]>(),
+  /** A Work's Chapters, to include one. */
+  chapters_of: cmd<{ work: string }, ChapterChoice[]>(),
+  /** Rejects with why `work` can't be included in `id` (a loop). */
+  check_inclusion: cmd<{ id: string; work: string }, null>(),
+  /** A new Work including `works`, in order: opened. */
+  create_collection: cmd<{ id: string; works: string[] }, OpenedWork>(),
+  /** What an Export would leave out: each Inclusion that can't be shown, said why. */
+  missing_inclusions: cmd<{ id: string }, string[]>(),
+  set_inclusion_styles: cmd<{ id: string; at: number; styles: string[] }, null>(),
+  /** The note about a Chapter split in its own Work, dismissed. */
+  settle_split: cmd<{ id: string; at: number }, null>(),
+  /** A Comment on `from..to` of the text the Inclusion at `at` shows, kept in its Work. */
+  comment_on_inclusion: cmd<{ id: string; at: number; from: number; to: number; sender: string; body: string }, null>(),
+  /** Comment ops in another Work (one included here). */
+  comment_in: cmd<{ work: string; ops: Op[] }, null>(),
+  /** A new Annotation on `from..to` of the Inclusion at `at`; answers its ID. */
+  annotate: cmd<{ id: string; at: number; from: number; to: number; body: string }, string>(),
+  set_annotation: cmd<{ id: string; annotation: string; body: string }, null>(),
+  delete_annotation: cmd<{ id: string; annotation: string }, null>(),
+  detached_annotations: cmd<{ id: string }, DetachedView[]>(),
+
+  // ---- Images ----
+  get_images: cmd<{ id: string }, ImagesView>(),
+  /** Insert Image…: picks a picture and keeps it in the Work, ready for a `setImage` op. */
+  pick_image: cmd<{ id: string }, KeptPicture | null>(),
+  /** An Image's picture, as bytes (of `work`'s, an included Work, if given). */
+  image_picture: cmd<{ id: string; name: string; work: string | null }, ArrayBuffer>(),
+  past_picture: cmd<{ id: string; hash: string }, ArrayBuffer>(),
+  /** Deletes Past pictures for good; answers how many. */
+  delete_past_pictures: cmd<{ id: string; hashes: string[] }, number>(),
+
+  // ---- The Page preview and Exports ----
+  compile_preview: cmd<{ id: string; look: string | null; milestone: string | null }, Compiled>(),
+  preview_page: cmd<{ id: string; page: number; known: string | null }, PagePicture>(),
+  preview_locate: cmd<{ id: string; at: number }, Spot | null>(),
+  forget_preview: cmd<{ id: string }, null>(),
+  /** Null if the save dialog was cancelled. */
+  export_pdf: cmd<{ id: string; look: string | null; milestone: string | null }, Exported | null>(),
+
+  // ---- Mods ----
+  /** The Mods of a Work (null: only the Vault's and new Works'). */
+  get_mods: cmd<{ id: string | null }, Mods>(),
+  set_mod: cmd<{ id: string; name: string; on: boolean }, Mods>(),
+  set_vault_mod: cmd<{ name: string; on: boolean }, Mods>(),
+  get_mod_settings: cmd<{ id: string | null }, ModSettings>(),
+  /** `scope`: "vault", "work" or "newWorks"; an empty `value` removes the setting. */
+  set_mod_setting: cmd<{ scope: string; id: string | null; key: string; value: string }, ModSettings>(),
+  /** Shows a Work's Dismissed Marks of the Mod `name` again. */
+  show_dismissed: cmd<{ id: string; name: string }, ModSettings>(),
+  /** The words the Dictionary doesn't know (null: no Dictionary for the language). */
+  spell_check: cmd<{ language: string; words: string[] }, string[] | null>(),
+  spell_suggest: cmd<{ language: string; word: string }, string[]>(),
+  dictionary_for: cmd<{ language: string }, DictionaryFor>(),
+  list_dictionaries: cmd<void, Dictionaries>(),
+  download_dictionary: cmd<{ code: string }, null>(),
+  remove_dictionary: cmd<{ code: string }, null>(),
+  /** Each word's family (null: none for the language). */
+  word_families: cmd<{ language: string; words: string[] }, string[] | null>(),
+  /** Harper's word types for each paragraph (null: not for the language). */
+  word_types: cmd<{ language: string; paragraphs: string[] }, Word[][] | null>(),
+  common_words: cmd<{ language: string }, string[] | null>(),
 } as const;
 
 export type Commands = typeof commands;
@@ -27,3 +217,24 @@ export type Command = keyof Commands;
 export type Args<K extends Command> = Commands[K] extends Cmd<infer A, unknown> ? A : never;
 /** What command `K` answers. */
 export type Result<K extends Command> = Commands[K] extends Cmd<never, infer R> ? R : never;
+
+declare const carries: unique symbol;
+/** An event carrying `P`. Only a type, as `Cmd` is. */
+export type Ev<P> = { readonly [carries]: P };
+const ev = <P>() => ({}) as Ev<P>;
+
+export const events = {
+  /** The Style library changed (in the app, in another editor, or from another Device). */
+  "library-changed": ev<void>(),
+  /** A theme in the Vault's `themes/` was added, changed or removed. */
+  "themes-changed": ev<void>(),
+  /** What the timer did to a Work (closed a burst, saved, wrote its Text file). */
+  "work-status": ev<WorkStatus>(),
+  /** How far "Download and install" has got. */
+  "update-progress": ev<DownloadProgress>(),
+} as const;
+
+export type Events = typeof events;
+export type EventName = keyof Events;
+/** What event `E` carries. */
+export type Payload<E extends EventName> = Events[E] extends Ev<infer P> ? P : never;

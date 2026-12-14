@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// What the Reading panel shows of a Work, or why it can't.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Reading {
     /// The same as the stamp asked with: what the panel shows is still right.

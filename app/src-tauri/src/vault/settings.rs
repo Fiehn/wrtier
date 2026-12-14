@@ -10,7 +10,7 @@ use wrtier::change::device_record;
 const SHARED: &str = "settings";
 
 /// The settings this Device uses, and which of them are its own overrides.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     /// "system", "light", "dark", or "vault:<file>" for a theme in the Vault's `themes/`.
@@ -46,7 +46,7 @@ pub struct Settings {
 }
 
 /// The shared value of each single setting, whether or not this Device overrides it.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Shared {
     pub theme: String,

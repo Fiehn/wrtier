@@ -2,8 +2,8 @@
 // Editor and Vault tabs. A setting is the Vault's, the same on every Device, unless its "This
 // device only" box is ticked: then this Device keeps its own value.
 
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { backend } from "./backend";
+import type { Settings } from "./bindings/Settings";
 import { bindingsFrom, setBindings } from "./keys";
 import { reviewersTab } from "./reviewers";
 import { shortcutsTab } from "./shortcutsdialog";
@@ -11,39 +11,12 @@ import { fillNewWorkMods, fillVaultMods } from "./modsdialog";
 import { fillDictionaries } from "./spellmod";
 import { ThemeApplier, themeChoices, VAULT_PREFIX } from "./themes";
 import type { ModsState } from "./mods";
-import type { Paragraphs } from "./paragraphs";
 import type { Tabs } from "./tabs";
 import type { ReadingPanel } from "./reading";
 import type { PagePreview } from "./preview";
 import type { VaultBrowser } from "./vaultbrowser";
 import { openLicenses } from "./licensesdialog";
 import { $, act, ask, confirmAsk, small, SYMBOLS, symbolButton } from "./ui";
-
-// The same shape as the Rust side's (vault/settings.rs).
-export type Settings = {
-  /** "system", "light", "dark", or "vault:<file>" for a theme in the Vault's `themes/`. */
-  theme: string;
-  fontSize: number;
-  themeHere: boolean;
-  fontSizeHere: boolean;
-  lineNumbers: boolean;
-  lineNumbersHere: boolean;
-  highlightLine: boolean;
-  highlightLineHere: boolean;
-  previewFollows: boolean;
-  previewFollowsHere: boolean;
-  commentHighlights: boolean;
-  commentHighlightsHere: boolean;
-  /** Shortcuts changed from the defaults: command → key, or "none". */
-  shortcuts: Record<string, string>;
-  shortcutsHere: boolean;
-  /** This Device keeps its own list of Hidden folders. */
-  hiddenFoldersHere: boolean;
-  /** Where a new Work's Paragraphs end (paragraphs.ts): the same on every Device. */
-  newWorkParagraphs: Paragraphs;
-  /** What the other Devices use, for the settings this Device overrides. */
-  shared: { theme: string; fontSize: number; lineNumbers: boolean; highlightLine: boolean; previewFollows: boolean; commentHighlights: boolean };
-};
 
 /** The Editor tab's single settings: the name Rust knows each by, and its elements' id. */
 const SINGLE_SETTINGS = [
@@ -94,14 +67,14 @@ export class SettingsDialog {
   private tab: SettingsTab = "editor";
   // The highlights take any new names and colours.
   private reviewers = reviewersTab(confirmAsk, () => this.deps.tabs.refreshHighlights());
-  private shortcuts = shortcutsTab<Settings>(this.dialog, { apply: (settings) => this.apply(settings), confirm: confirmAsk });
+  private shortcuts = shortcutsTab(this.dialog, { apply: (settings) => this.apply(settings), confirm: confirmAsk });
 
   constructor(private deps: SettingsDeps) {
     // Ticking "This device only" keeps the value in use, as this Device's own; unticking goes
     // back to the value the other Devices use, and never changes theirs.
     for (const { name, id } of SINGLE_SETTINGS) {
       $(`${id}-here`).addEventListener("change", () => act(async () => {
-        this.apply(await invoke<Settings>("set_setting_here", { name, here: $<HTMLInputElement>(`${id}-here`).checked }));
+        this.apply(await backend.set_setting_here({ name, here: $<HTMLInputElement>(`${id}-here`).checked }));
       }));
     }
     const onOff = (name: string, box: string) => {
@@ -115,11 +88,11 @@ export class SettingsDialog {
     // Importing copies a theme's file into the Vault's themes folder, then uses it.
     $("import-theme").addEventListener("click", () => act(() => this.importTheme()));
     // A theme was added, changed or removed (here, in another editor, or from another Device).
-    void listen("themes-changed", () => void this.themes.apply(this.themeSetting));
+    backend.on("themes-changed", () => void this.themes.apply(this.themeSetting));
     $("new-work-paragraphs").addEventListener("change", () => this.set("newWorkParagraphs", $<HTMLSelectElement>("new-work-paragraphs").value, false));
     $("font-size").addEventListener("change", () => this.set("fontSize", $<HTMLInputElement>("font-size").value, $<HTMLInputElement>("font-size-here").checked));
     $("hidden-folders-here").addEventListener("change", () => act(async () => {
-      this.apply(await invoke<Settings>("set_hidden_folders_here", { here: $<HTMLInputElement>("hidden-folders-here").checked }));
+      this.apply(await backend.set_hidden_folders_here({ here: $<HTMLInputElement>("hidden-folders-here").checked }));
       await deps.browser.refresh();
       void deps.findInVault.refresh();
       this.fillHiddenFolders();
@@ -165,7 +138,7 @@ export class SettingsDialog {
 
   /** Reads the Vault's settings and applies them. */
   async load() {
-    this.apply(await invoke<Settings>("get_settings"));
+    this.apply(await backend.get_settings());
   }
 
   /** Makes the window, the editors and Settings' boxes follow `settings`. */
@@ -199,17 +172,16 @@ export class SettingsDialog {
 
   /** Sets a setting: for this Device only while its "This device only" box is ticked, else for every Device. */
   private set(name: string, value: string, here: boolean) {
-    act(async () => this.apply(await invoke<Settings>("set_setting", { name, value, here })));
+    act(async () => this.apply(await backend.set_setting({ name, value, here })));
   }
 
   private async importTheme() {
-    type Imported = { status: "imported"; file: string; name: string } | { status: "exists"; name: string };
-    const path = await invoke<string | null>("pick_theme_file");
+    const path = await backend.pick_theme_file();
     if (path === null) return;
-    let done = await invoke<Imported>("import_theme", { path, replace: false });
+    let done = await backend.import_theme({ path, replace: false });
     if (done.status === "exists") {
       if (!(await confirmAsk(`This Vault already has a theme called “${done.name}”. Replace it with the one you picked?`, "Replace"))) return;
-      done = await invoke<Imported>("import_theme", { path, replace: true });
+      done = await backend.import_theme({ path, replace: true });
     }
     if (done.status !== "imported") return;
     this.set("theme", VAULT_PREFIX + done.file, $<HTMLInputElement>("theme-here").checked);
@@ -268,7 +240,7 @@ export class SettingsDialog {
     this.dialog.classList.toggle("app-only", appOnly);
     $("settings-tabs").hidden = appOnly;
     if (browser.isOpen) {
-      const settings = await invoke<Settings>("get_settings");
+      const settings = await backend.get_settings();
       this.apply(settings);
       await browser.refresh(); // and the Hidden folders with them
       this.fillHiddenFolders();

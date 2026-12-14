@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub const FOLDER: &str = "themes";
 
 /// A theme in the Vault, as the picker lists it.
-#[derive(Serialize, Debug, PartialEq, Eq, Clone)]
+#[derive(Serialize, Debug, PartialEq, Eq, Clone, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Theme {
     /// Its file's name in `themes/`, which the theme setting holds.
@@ -23,13 +23,13 @@ pub struct Theme {
 }
 
 /// A file in `themes/` that isn't a theme, and why.
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
 pub struct NotATheme {
     pub file: String,
     pub reason: String,
 }
 
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
 pub struct Themes {
     pub themes: Vec<Theme>,
     pub problems: Vec<NotATheme>,
@@ -116,7 +116,7 @@ pub fn stamp(root: &Path) -> Vec<(PathBuf, Option<crate::stamps::Stamp>)> {
     crate::stamps::file_stamps(files(root))
 }
 
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum Imported {
     /// Copied in; the theme setting can now name `file`.

@@ -202,7 +202,7 @@ fn open_vault_of(app: &mut App) -> Result<&mut Vault, String> {
     app.vault.as_mut().ok_or_else(|| "No Vault is open.".to_string())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 struct Startup {
     last_vault: Option<String>,
@@ -239,7 +239,7 @@ async fn pick_folder(app: AppHandle, title: Option<String>) -> Result<Option<Str
     .map_err(|e| e.to_string())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(tag = "status", rename_all = "camelCase")]
 enum VaultOpened {
     /// The folder has no `vault.db`: the interface asks before making it a Vault.
@@ -273,7 +273,7 @@ fn open_vault(state: State<AppState>, path: String, create: bool) -> Result<Vaul
 
 // ---- Known Vaults and Manage Vaults (v3 plan, Vault management; ADR 0022) ----
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 struct KnownVaultRow {
     path: String,
@@ -298,7 +298,7 @@ fn known_vaults(state: State<AppState>) -> Result<Vec<KnownVaultRow>, String> {
     })
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 struct VaultFolder {
     /// It's a Vault already.
@@ -332,7 +332,7 @@ fn create_vault(state: State<AppState>, name: String, location: String) -> Resul
     Ok(folder.display().to_string())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 struct SyncthingAt {
     /// Syncthing is set up on this Device (its settings were found, or given by hand).
@@ -588,7 +588,7 @@ fn leave_work(state: State<AppState>, id: String) -> Result<WorkState, String> {
     with_app(&state, |app| open_vault_of(app)?.leave(&id, now_ms()))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 struct WorkText {
     text: String,
     state: WorkState,
@@ -731,7 +731,7 @@ async fn preview_page(handle: AppHandle, id: String, page: usize, known: Option<
 }
 
 /// What a PDF Export did, for the line that says so.
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 struct Exported {
     path: String,
@@ -1134,7 +1134,7 @@ fn forget_preview(handle: AppHandle, id: String) {
 }
 
 /// What the timer did to a Work, for the editor.
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, ts_rs::TS)]
 struct WorkStatus {
     id: String,
     state: WorkState,
@@ -1427,7 +1427,7 @@ fn save_before_quit(handle: &AppHandle) {
 
 // ---- App updates (ADR 0014) and uninstalling ----
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 struct AppInfo {
     version: String,
@@ -1457,13 +1457,13 @@ fn set_window_frame(state: State<AppState>, native: bool) -> Result<(), String> 
     })
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 struct UnsavedWork {
     vault: String,
     work: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 struct UninstallCheck {
     /// Why the app can't remove itself, if it can't.
     problem: Option<String>,
@@ -1535,13 +1535,15 @@ async fn check_update(handle: AppHandle) -> Result<update::Checked, String> {
     .map_err(|e| e.to_string())?
 }
 
-#[derive(Serialize, Clone)]
+/// How far an update's download has got (the "update-progress" event): `total` is unknown when
+/// the server doesn't say.
+#[derive(Serialize, Clone, ts_rs::TS)]
 struct DownloadProgress {
     done: u64,
     total: Option<u64>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Installed {
     /// Desktop: the new version is in place and the app is quitting to start it.

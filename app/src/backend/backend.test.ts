@@ -10,12 +10,14 @@ const rain: Preamble = { looks: ["Paperback"], styles: [], elements: [], title: 
 
 describe("the backend", () => {
   it("has methods that work on their own", async () => {
+    memory.vault.texts.Rain = "";
     memory.vault.preambles.Rain = { preamble: rain, rawOther: null };
     const preambleOf = backend.get_preamble;
     expect((await preambleOf({ id: "Rain" })).preamble.title).toBe("Rain");
   });
 
   it("hands the commands on in the order they were called", async () => {
+    memory.vault.texts.Rain = "";
     memory.vault.preambles.Rain = { preamble: rain, rawOther: null };
     await Promise.all([
       backend.set_preamble({ id: "Rain", preamble: rain }),

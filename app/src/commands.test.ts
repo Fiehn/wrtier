@@ -1,10 +1,10 @@
-// The commands the interface sends (by name, or through the backend's table), and those the
-// WebKit tests' fake Rust side answers, must all be ones the app registers (lib.rs): a command
-// renamed or removed on one side fails here, not only in the running app.
+// The commands the interface sends (by name, or through the backend's table) must all be ones
+// the app registers (lib.rs): a command renamed or removed on one side fails here, not only in
+// the running app. The in-memory backend answers only table commands (its handlers are typed by
+// the table), so it's covered too.
 
 import { describe, expect, it } from "vitest";
 import lib from "../src-tauri/src/lib.rs?raw";
-import fake from "../e2e/fake-tauri.js?raw";
 import { commands } from "./backend/table";
 
 const sources = import.meta.glob(["./*.ts", "!./*.test.ts"], { query: "?raw", import: "default", eager: true });
@@ -25,18 +25,10 @@ function invoked(): Map<string, string> {
   return found;
 }
 
-/** The commands the fake answers (the keys of its `handlers`), besides Tauri's own plugins. */
-function faked(): string[] {
-  const table = fake.match(/const handlers = \{([\s\S]*?)\n {2}\};/);
-  if (!table) throw new Error("fake-tauri.js has no handlers table");
-  return [...table[1].matchAll(/^ {4}([a-z_]+):/gm)].map((match) => match[1]);
-}
-
 describe("commands", () => {
   it("are found", () => {
     expect(registered().size).toBeGreaterThan(100);
     expect(invoked().size).toBeGreaterThan(100);
-    expect(faked().length).toBeGreaterThan(50);
   });
 
   it("the interface sends are all registered", () => {
@@ -48,10 +40,5 @@ describe("commands", () => {
   it("the backend's table names are all registered", () => {
     const known = registered();
     expect(Object.keys(commands).filter((name) => !known.has(name))).toEqual([]);
-  });
-
-  it("the fake Rust side answers are all registered", () => {
-    const known = registered();
-    expect(faked().filter((name) => !known.has(name))).toEqual([]);
   });
 });

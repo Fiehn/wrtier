@@ -265,7 +265,7 @@ impl Preview {
 }
 
 /// A page's size in points, so the preview can lay it out before its picture arrives.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PageSize {
     pub width: f64,
@@ -273,7 +273,7 @@ pub struct PageSize {
 }
 
 /// One page's picture, if it changed since the one the preview has.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PagePicture {
     /// Changes whenever anything on the page does.
@@ -283,7 +283,7 @@ pub struct PagePicture {
 }
 
 /// An error or warning, with where it is in the Work's text (UTF-16, as the editor counts).
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Problem {
     pub message: String,
@@ -297,7 +297,7 @@ pub struct Problem {
 }
 
 /// A spot on the pages: the page (from 0), and points from its top left.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, ts_rs::TS)]
 pub struct Spot {
     pub page: usize,
     pub x: f64,
@@ -335,7 +335,7 @@ impl IncludedPlace {
 }
 
 /// What can go at the cursor (after a `#`), from Typst's own autocompleter.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Completions {
     /// Where the text the completions replace starts (UTF-16): just after the `#`.
@@ -343,7 +343,7 @@ pub struct Completions {
     pub items: Vec<CompletionItem>,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CompletionItem {
     pub label: String,
@@ -390,7 +390,7 @@ pub fn utc_parts(ms: u64) -> (i32, u8, u8, u8, u8, u8) {
 }
 
 /// What a compile gives the Page preview.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Compiled {
     /// The pages to show: this compile's, or the last ones that compiled if it failed. Their

@@ -13,7 +13,7 @@ use wrtier::change::NoticeKey;
 use wrtier::doc::{Comparison, FieldLine, MergeNotice, Reverted, SegmentKind, Snippet, Snippets, Version};
 
 /// The History tab's list: the newest Sessions, and every Milestone (deleted ones too).
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryView {
     /// Newest first.
@@ -27,7 +27,7 @@ pub struct HistoryView {
 }
 
 /// A Merge notice, for the History tab to say in a plain sentence.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticeView {
     /// What Dismiss sends back (`work::notice_key`).
@@ -50,7 +50,7 @@ pub struct NoticeView {
 }
 
 /// A Session, or the part of one on one side of a Milestone.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRow {
     /// Names the row while it's shown (its first Change): which rows are open survives a refresh.
@@ -72,7 +72,7 @@ pub struct SessionRow {
     pub not_in: Vec<String>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MilestoneRow {
     pub id: String,
@@ -123,7 +123,7 @@ pub struct SnippetView {
     pub reverted_by: Option<RevertedByView>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FindView {
     pub first: String,

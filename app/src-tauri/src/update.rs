@@ -249,7 +249,7 @@ pub fn save_apk(bytes: &[u8], cache: &Path) -> Result<PathBuf, String> {
 }
 
 /// What "Check for updates" tells the interface.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Checked {
     Newest { current: String },

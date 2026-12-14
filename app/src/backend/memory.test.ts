@@ -9,6 +9,7 @@ const rain: Preamble = { looks: ["Paperback"], styles: [], elements: [], title: 
 
 describe("the in-memory backend", () => {
   it("answers from its Vault", async () => {
+    memory.vault.texts.Rain = "";
     memory.vault.preambles.Rain = { preamble: rain, rawOther: null };
     expect(await backend.get_preamble({ id: "Rain" })).toEqual({ preamble: rain, rawOther: null });
     expect(await backend.set_preamble({ id: "Rain", preamble: { ...rain, author: "Ann" } })).toBeNull();
@@ -29,6 +30,7 @@ describe("the in-memory backend", () => {
   });
 
   it("logs every call, with deep copies of what was sent", async () => {
+    memory.vault.texts.Rain = "";
     memory.vault.preambles.Rain = { preamble: rain, rawOther: null };
     const sent = { id: "Rain", preamble: { ...rain, looks: ["Paperback"] } };
     await backend.set_preamble(sent);
@@ -42,6 +44,7 @@ describe("the in-memory backend", () => {
   });
 
   it("answers with copies, so changing an answer changes nothing in the Vault", async () => {
+    memory.vault.texts.Rain = "";
     memory.vault.preambles.Rain = { preamble: rain, rawOther: null };
     (await backend.get_preamble({ id: "Rain" })).preamble.looks.push("Manuscript");
     expect(memory.vault.preambles.Rain.preamble.looks).toEqual(["Paperback"]);
@@ -59,12 +62,91 @@ describe("the in-memory backend", () => {
   });
 
   it("starts again empty on reset, then seeded", async () => {
+    memory.vault.texts.Rain = "";
     memory.vault.preambles.Rain = { preamble: rain, rawOther: null };
     await backend.get_preamble({ id: "Rain" });
     memory.reset();
     expect(memory.log).toEqual([]);
-    expect(memory.vault).toEqual({ preambles: {} });
-    memory.reset((vault) => { vault.preambles.Snow = { preamble: rain, rawOther: null }; });
-    expect(Object.keys(memory.vault.preambles)).toEqual(["Snow"]);
+    expect(memory.vault.texts).toEqual({});
+    expect(memory.vault.preambles).toEqual({});
+    await expect(backend.get_preamble({ id: "Rain" })).rejects.toBe('not a Work in this Vault: "Rain"');
+    memory.reset((vault) => { vault.texts.Snow = "= Snow\n"; });
+    expect(Object.keys(memory.vault.texts)).toEqual(["Snow"]);
+    expect((await backend.get_preamble({ id: "Snow" })).preamble.title).toBe("Snow");
+  });
+
+  it("keeps a Work's text up to date from the editor's ops", async () => {
+    memory.vault.texts.Rain = "The rain had stopped.";
+    const state = await backend.edit({ id: "Rain", ops: [{ op: "type", from: 8, to: 8, text: " never" }, { op: "delete", from: 0, to: 4 }] });
+    expect(memory.vault.texts.Rain).toBe("rain never had stopped.");
+    expect(state.len).toBe("rain never had stopped.".length);
+    expect(memory.calls("edit")[0].ops.map((op) => op.op)).toEqual(["type", "delete"]);
+  });
+
+  it("sends an event to every handler listening, with what it carries, and none to a handler that stopped", () => {
+    const seen: string[] = [];
+    const stop = backend.on("update-progress", ({ done, total }) => seen.push(`a ${done}/${total}`));
+    backend.on("update-progress", ({ done }) => seen.push(`b ${done}`));
+    memory.emit("update-progress", { done: 1, total: 4 });
+    stop();
+    memory.emit("update-progress", { done: 4, total: 4 });
+    expect(seen).toEqual(["a 1/4", "b 1", "b 4"]);
+  });
+
+  it("sends an event carrying nothing with nothing, only to its own handlers", () => {
+    let themes = 0;
+    backend.on("themes-changed", () => themes++);
+    memory.emit("themes-changed");
+    memory.emit("library-changed");
+    expect(themes).toBe(1);
+    // @ts-expect-error update-progress carries how far the download has got
+    memory.emit("update-progress");
+  });
+
+  it("sends each handler its own copy of what an event carries", async () => {
+    memory.vault.texts.Rain = "Rain.";
+    const status = { id: "Rain", state: await backend.edit({ id: "Rain", ops: [] }) };
+    const got: unknown[] = [];
+    backend.on("work-status", (payload) => got.push(payload));
+    memory.emit("work-status", status);
+    expect(got[0]).toEqual(status);
+    expect(got[0]).not.toBe(status);
+  });
+});
+
+describe("the in-memory window", () => {
+  it("has the system's frame, unmaximized, until a test says otherwise", async () => {
+    expect(await backend.window.isDecorated()).toBe(true);
+    expect(await backend.window.isMaximized()).toBe(false);
+    memory.vault.window!.decorated = false;
+    expect(await backend.window.isDecorated()).toBe(false);
+  });
+
+  it("maximizes and restores, telling those listening for a resize", async () => {
+    let resized = 0;
+    const stop = await backend.window.onResized(() => resized++);
+    await backend.window.toggleMaximize();
+    expect(await backend.window.isMaximized()).toBe(true);
+    await backend.window.toggleMaximize();
+    expect(await backend.window.isMaximized()).toBe(false);
+    stop();
+    await backend.window.toggleMaximize();
+    expect(resized).toBe(2);
+  });
+
+  it("keeps its title, and what was done to it", async () => {
+    await backend.window.setTitle("Rain – Writing – wrtier");
+    await backend.window.minimize();
+    await backend.window.startDragging();
+    await backend.window.startDragging();
+    await backend.window.close();
+    expect(memory.vault.window).toMatchObject({ title: "Rain – Writing – wrtier", minimized: true, drags: 2, closed: true });
+  });
+
+  it("rejects every call where there's no window (Android)", async () => {
+    memory.vault.window = null;
+    await expect(backend.window.isDecorated()).rejects.toBe("There's no window here.");
+    await expect(backend.window.setTitle("Rain")).rejects.toBe("There's no window here.");
+    await expect(backend.window.onResized(() => {})).rejects.toBe("There's no window here.");
   });
 });

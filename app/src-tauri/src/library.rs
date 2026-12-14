@@ -48,7 +48,7 @@ pub const DEFAULTS: &[(&str, u32, &str)] = &[
     ("elements/dedication.typ", 2, include_str!("../defaults/styles/elements/dedication.typ")),
 ];
 
-#[derive(Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Style,
@@ -57,7 +57,7 @@ pub enum Kind {
 }
 
 /// One file in the library, as read from it.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub kind: Kind,
@@ -82,14 +82,14 @@ pub struct Item {
 }
 
 /// A Conflict copy of a library file: kept until the Author picks a version.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Conflict {
     pub path: String,
     pub copy: String,
 }
 
-#[derive(Serialize, Debug, Default)]
+#[derive(Serialize, Debug, Default, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Library {
     pub items: Vec<Item>,
@@ -515,7 +515,7 @@ pub fn restore_defaults(root: &Path, trash: &Path) -> Result<Vec<&'static str>, 
 }
 
 /// A newer version of a default than the Vault was given, offered to the Author (ADR 0012).
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Offer {
     /// Its file, as library items give theirs (`styles/Manuscript.typ`).

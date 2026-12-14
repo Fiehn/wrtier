@@ -1,9 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { resolveTheme, themeChoices } from "./themes";
+import type { Themes } from "./bindings/Themes";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-import { resolveTheme, themeChoices, type ThemeList } from "./themes";
-
-const list: ThemeList = {
+const list: Themes = {
   themes: [
     { file: "night.css", name: "Night", dark: true },
     { file: "sepia.css", name: "Sepia", dark: false },

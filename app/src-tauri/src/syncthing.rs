@@ -193,7 +193,7 @@ fn param(value: &str) -> String {
 // ---- What the app shows ----
 
 /// A Sync peer the Vault's folder is shared with.
-#[derive(Serialize, Debug, PartialEq, Clone)]
+#[derive(Serialize, Debug, PartialEq, Clone, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Peer {
     pub id: String,
@@ -209,7 +209,7 @@ pub struct Peer {
 }
 
 /// A Sync peer that asked to connect, or offered the Vault's folder, waiting to be accepted.
-#[derive(Serialize, Debug, PartialEq, Clone)]
+#[derive(Serialize, Debug, PartialEq, Clone, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Waiting {
     pub id: String,
@@ -218,7 +218,7 @@ pub struct Waiting {
     pub offers_folder: bool,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SyncStatus {
     /// No settings file found, and none set by hand.
@@ -454,7 +454,7 @@ pub fn share_vault(client: &Client, vault: &Path, label: &str) -> Result<(), Str
 // ---- Vaults and their Syncthing folders (Known Vaults, Manage Vaults; ADR 0022) ----
 
 /// How a folder is synced with Syncthing on this Device.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Synced {
     /// Syncthing doesn't sync it.

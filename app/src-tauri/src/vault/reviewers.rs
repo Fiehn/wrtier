@@ -11,7 +11,7 @@ use wrtier::change::reviewer_record;
 /// dark, and a CSS theme in `themes/` can change them.
 pub const COLOURS: &[&str] = &["teal", "amber", "red", "violet", "green", "orange", "pink", "brown"];
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Reviewer {
     /// Random, made when the Reviewer is added.

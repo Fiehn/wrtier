@@ -13,8 +13,25 @@ use ts_rs::{Config, TS};
 
 /// The types the table names, at the top: ts-rs follows the types they contain.
 fn export(cfg: &Config) -> Result<(), ts_rs::ExportError> {
-    crate::vault::PreambleView::export_all(cfg)?;
-    crate::work::WorkState::export_all(cfg)?;
+    macro_rules! export {
+        ($($t:ty),* $(,)?) => { $(<$t>::export_all(cfg)?;)* };
+    }
+    use crate::{folders, grammar, library, spelling, syncthing, themes, typeset, update, vault, work};
+    export!(
+        crate::AppInfo, crate::DownloadProgress, crate::Exported, crate::Installed, crate::KnownVaultRow, crate::Startup,
+        crate::SyncthingAt, crate::UninstallCheck, crate::VaultFolder, crate::VaultOpened,
+        crate::WorkStatus, crate::WorkText,
+        crate::colouring::Colour, crate::device::Layout, folders::FolderListing, grammar::Word,
+        library::Library, library::Offer, spelling::Dictionaries, spelling::DictionaryFor,
+        syncthing::SyncStatus, themes::Imported, themes::Themes,
+        typeset::Compiled, typeset::Completions, typeset::PagePicture, typeset::Spot,
+        update::Checked,
+        vault::ChapterChoice, vault::DetachedView, vault::HistoryView, vault::ImagesView,
+        vault::InclusionView, vault::KeptPicture, vault::Listing, vault::MilestoneInfo,
+        vault::ModSettings, vault::Mods, vault::OpenedWork, vault::PreambleView, vault::Reading,
+        vault::Reviewer, vault::Settings, vault::TextForFinding, vault::TrashedWork,
+        work::Op, work::WorkState,
+    );
     Ok(())
 }
 

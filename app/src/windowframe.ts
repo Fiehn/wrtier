@@ -5,14 +5,13 @@
 // panel's tabs) is part of it, and anything in those rows that isn't a button moves the window,
 // a double click maximizing it. The window's buttons sit at its top-right corner, and whichever
 // row reaches that corner leaves room for them. On the phone layout, where each screen has a
-// different top row, they get a strip of their own across the top instead.
+// different top row, they get a strip of their own across the top instead. Android has no window
+// to frame: there `backend.window` rejects, and the page is left as it is.
 //
 // While a dialog is open the page under it is inert, title bar included: Escape or a click
 // outside closes the dialog first.
 
-import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { onAndroid } from "./android";
+import { backend } from "./backend";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -40,13 +39,12 @@ export function rightmost(boxes: { right: number; width: number }[]): number {
 }
 
 export class WindowFrame {
-  private readonly window = onAndroid ? null : getCurrentWindow();
   private lastTitle = "";
 
   /** `custom`: the app draws the frame (the window has no system frame). */
   private constructor(readonly custom: boolean) {
-    if (!custom || !this.window) return;
-    const window = this.window;
+    if (!custom) return;
+    const window = backend.window;
     document.body.classList.add("custom-frame");
     $("window-controls").hidden = false;
     $("window-minimize").addEventListener("click", () => void window.minimize());
@@ -63,8 +61,7 @@ export class WindowFrame {
 
   /** Has this window the app's frame? Never on Android, which has no window to frame. */
   static async start(): Promise<WindowFrame> {
-    if (onAndroid) return new WindowFrame(false);
-    const decorated = await getCurrentWindow().isDecorated().catch(() => true);
+    const decorated = await backend.window.isDecorated().catch(() => true);
     return new WindowFrame(!decorated);
   }
 
@@ -74,7 +71,7 @@ export class WindowFrame {
     if (title === this.lastTitle) return;
     this.lastTitle = title;
     document.title = title;
-    void this.window?.setTitle(title).catch(() => {});
+    void backend.window.setTitle(title).catch(() => {});
   }
 
   /** Settings → App: which frame the window gets from the next start. */
@@ -87,7 +84,7 @@ export class WindowFrame {
     restart();
     select.addEventListener("change", () => {
       restart();
-      invoke("set_window_frame", { native: select.value === "native" }).catch(() => {
+      backend.set_window_frame({ native: select.value === "native" }).catch(() => {
         select.value = native ? "native" : "custom";
         restart();
       });
@@ -99,13 +96,13 @@ export class WindowFrame {
     if (e.button !== 0 || !(e.target instanceof Element)) return;
     if (!e.target.closest(TOP_ROWS) || e.target.closest(CONTROLS)) return;
     e.preventDefault();
-    if (e.detail === 2) void this.window!.toggleMaximize();
-    else void this.window!.startDragging();
+    if (e.detail === 2) void backend.window.toggleMaximize();
+    else void backend.window.startDragging();
   }
 
   /** Maximized, the middle button restores the window: its symbol and name say so. */
   private async showMaximized() {
-    const maximized = await this.window!.isMaximized().catch(() => false);
+    const maximized = await backend.window.isMaximized().catch(() => false);
     document.body.classList.toggle("window-maximized", maximized);
     const button = $("window-maximize");
     button.title = maximized ? "Restore" : "Maximize";

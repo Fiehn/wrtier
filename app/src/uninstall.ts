@@ -2,13 +2,7 @@
 // Device's data on this PC, never anything in the Vault. Writing that never reached its Work
 // (recovery files) is named first, since it would be lost.
 
-import { invoke } from "@tauri-apps/api/core";
-
-type UninstallCheck = {
-  /** Why the app can't remove itself, if it can't. */
-  problem: string | null;
-  unsaved: { vault: string; work: string }[];
-};
+import { backend } from "./backend";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -31,7 +25,7 @@ export class UninstallDialog {
 
   async open() {
     await this.saveAll();
-    const check = await invoke<UninstallCheck>("uninstall_check");
+    const check = await backend.uninstall_check();
     this.busy = false;
     this.error.hidden = check.problem === null;
     this.error.textContent = check.problem ?? "";
@@ -58,7 +52,7 @@ export class UninstallDialog {
     this.cancel.disabled = true;
     try {
       await this.saveAll();
-      await invoke("uninstall"); // the app quits; a helper deletes it once it has
+      await backend.uninstall(); // the app quits; a helper deletes it once it has
     } catch (e) {
       this.busy = false;
       this.go.disabled = false;

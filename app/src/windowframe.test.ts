@@ -1,9 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: vi.fn() }));
-vi.mock("./android", () => ({ onAndroid: false }));
-
+import { describe, expect, it } from "vitest";
 import { rightmost, windowTitle } from "./windowframe";
 
 describe("the window's title", () => {

@@ -26,7 +26,7 @@ const NEW_WORK_SETTING: &str = "new_work_mod_setting.";
 
 /// The Mods' settings, each "<mod>.<name>" with its value (unset ones left out), and how many
 /// Marks each Mod has dismissed in the Work.
-#[derive(Serialize, Debug, PartialEq, Default)]
+#[derive(Serialize, Debug, PartialEq, Default, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ModSettings {
     pub vault: BTreeMap<String, String>,

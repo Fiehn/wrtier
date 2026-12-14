@@ -646,7 +646,7 @@ pub fn comments_in_body(body: &TypstBody, shown: &[Shown], own: Vec<CommentHighl
 }
 
 /// An Inclusion as the editor shows it.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InclusionView {
     /// Where its character is in the editor's text (UTF-16).
@@ -679,7 +679,7 @@ pub struct InclusionView {
 
 /// A new Chapter right after an included one, not included: the included Chapter was split, or
 /// a Chapter was put after it.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SplitNote {
     pub title: String,
@@ -688,7 +688,7 @@ pub struct SplitNote {
 }
 
 /// A Chapter that can be included.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ChapterChoice {
     pub title: String,

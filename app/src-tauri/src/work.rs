@@ -23,7 +23,7 @@ use wrtier::storage;
 pub const TEXT_FILE_EVERY_MS: u64 = 30_000;
 
 /// Who made an edit in the editor: the Author, or the editor's own undo/redo inside a burst.
-#[derive(Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Origin {
     #[default]
@@ -33,15 +33,15 @@ pub enum Origin {
 }
 
 /// One thing the editor did. Positions are UTF-16, in the text as it was just before this op.
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Op {
     /// The cursor moved (no text changed).
     Cursor { pos: usize },
     /// Typing, or typing over a selection.
-    Type { from: usize, to: usize, text: String, #[serde(default)] origin: Origin },
+    Type { from: usize, to: usize, text: String, #[serde(default)] #[ts(as = "Option<Origin>", optional)] origin: Origin },
     /// Backspace, Delete, or deleting a selection.
-    Delete { from: usize, to: usize, #[serde(default)] origin: Origin },
+    Delete { from: usize, to: usize, #[serde(default)] #[ts(as = "Option<Origin>", optional)] origin: Origin },
     /// Pasting or dropping text in (over `from..to` if something was selected).
     Paste { from: usize, to: usize, text: String },
     Cut { from: usize, to: usize },
@@ -108,7 +108,7 @@ pub enum Op {
     /// The open burst closes first.
     /// `annotations`: matches replaced in the Work's Annotations (ADR 0020), each one's new text,
     /// in the same action.
-    Replace { edits: Vec<ReplaceOpEdit>, find: String, with: String, count: usize, #[serde(default)] annotations: Vec<AnnotationEdit> },
+    Replace { edits: Vec<ReplaceOpEdit>, find: String, with: String, count: usize, #[serde(default)] #[ts(as = "Option<Vec<AnnotationEdit>>", optional)] annotations: Vec<AnnotationEdit> },
     // Images (ADR 0021). Each closes the open burst first and is one action undo takes back.
     /// Gives the Image `name` the picture `hash` (already kept in the History file by
     /// `Vault::keep_picture`): a new Image, or a new picture for one (whatever its capitals).
@@ -120,14 +120,14 @@ pub enum Op {
 }
 
 /// An Annotation's new text, from an `Op::Replace`.
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
 pub struct AnnotationEdit {
     pub id: String,
     pub body: String,
 }
 
 /// One word-level edit of an `Op::Replace`: `from..to` (UTF-16) becomes `text`.
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
 pub struct ReplaceOpEdit {
     pub from: usize,
     pub to: usize,

@@ -9,7 +9,7 @@ use serde::Serialize;
 use typst::syntax::{highlight, LinkedNode, Tag};
 
 /// One coloured stretch of text. Ranges can nest (a heading holding a string, say).
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, PartialEq, Eq, ts_rs::TS)]
 pub struct Colour {
     pub from: usize,
     pub to: usize,

@@ -150,7 +150,7 @@ pub struct ExportInput {
 }
 
 /// A Milestone, for the Page preview's picker.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MilestoneInfo {
     pub id: String,
@@ -233,16 +233,17 @@ pub fn add_journal_ignore(folder: &Path) -> Result<(), String> {
 }
 
 /// A file the app couldn't take in: kept untouched and reported until it's resolved.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 pub struct SyncProblem {
     pub path: String,
     pub reason: String,
     /// Made by a newer version of the app: updating this Device is the fix.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
     pub newer: bool,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum EntryKind {
     /// A History: opens as a Work.
@@ -259,7 +260,7 @@ pub enum EntryKind {
     Blocked { reason: String },
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 pub struct Entry {
     pub id: String,
     pub name: String,
@@ -267,7 +268,7 @@ pub struct Entry {
     pub kind: EntryKind,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 pub struct Listing {
     pub entries: Vec<Entry>,
     pub problems: Vec<SyncProblem>,
@@ -279,7 +280,7 @@ pub struct Listing {
     pub colours: Colours,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 pub struct OpenedWork {
     pub id: String,
     pub name: String,

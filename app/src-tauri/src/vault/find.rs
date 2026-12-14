@@ -9,7 +9,7 @@
 use super::*;
 
 /// A Work's text for finding in, or why there's none.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TextForFinding {
     /// The same as the stamp asked with: what the interface has is still right.

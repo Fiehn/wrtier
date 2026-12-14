@@ -6,11 +6,8 @@
 // theme overrides them whatever its selectors. A theme named by the setting but not in the Vault
 // (deleted, renamed, or not synced here yet) means following the system, and Settings says so.
 
-import { invoke } from "@tauri-apps/api/core";
-
-export type VaultTheme = { file: string; name: string; dark: boolean };
-export type NotATheme = { file: string; reason: string };
-export type ThemeList = { themes: VaultTheme[]; problems: NotATheme[] };
+import { backend } from "./backend";
+import type { Themes } from "./bindings/Themes";
 
 /** What a theme setting means with the Vault's themes as they are. */
 export type Resolved = {
@@ -24,7 +21,7 @@ export type Resolved = {
 
 export const VAULT_PREFIX = "vault:";
 
-export function resolveTheme(setting: string, list: ThemeList): Resolved {
+export function resolveTheme(setting: string, list: Themes): Resolved {
   if (setting === "light" || setting === "dark") return { dataTheme: setting, file: null, missing: null };
   if (setting.startsWith(VAULT_PREFIX)) {
     const file = setting.slice(VAULT_PREFIX.length);
@@ -36,7 +33,7 @@ export function resolveTheme(setting: string, list: ThemeList): Resolved {
 }
 
 /** The picker's choices: the built-in ones, then the Vault's themes by name. */
-export function themeChoices(list: ThemeList, missing: string | null): { value: string; label: string; group: "app" | "vault" }[] {
+export function themeChoices(list: Themes, missing: string | null): { value: string; label: string; group: "app" | "vault" }[] {
   const choices: { value: string; label: string; group: "app" | "vault" }[] = [
     { value: "system", label: "Follow the system", group: "app" },
     { value: "light", label: "Light", group: "app" },
@@ -53,7 +50,7 @@ const STYLE_ID = "vault-theme";
 /** Applies theme settings to the page. Only the newest request wins, if several overlap. */
 export class ThemeApplier {
   private request = 0;
-  list: ThemeList = { themes: [], problems: [] };
+  list: Themes = { themes: [], problems: [] };
   resolved: Resolved = { dataTheme: null, file: null, missing: null };
 
   constructor(private readonly changed: () => void) {}
@@ -61,9 +58,9 @@ export class ThemeApplier {
   /** Shows `setting`, reading the Vault's themes again (they may have changed anywhere). */
   async apply(setting: string) {
     const request = ++this.request;
-    let list: ThemeList;
+    let list: Themes;
     try {
-      list = await invoke<ThemeList>("list_themes");
+      list = await backend.list_themes();
     } catch {
       list = { themes: [], problems: [] }; // no Vault open: only the built-in themes
     }
@@ -71,7 +68,7 @@ export class ThemeApplier {
     let css = "";
     if (resolved.file) {
       try {
-        css = await invoke<string>("read_theme", { file: resolved.file });
+        css = await backend.read_theme({ file: resolved.file });
       } catch {
         // Gone between listing and reading: follow the system, as for a missing one.
         Object.assign(resolved, { dataTheme: null, file: null, missing: resolved.file });

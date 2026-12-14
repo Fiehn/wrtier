@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 // (android.ts sets up its folder browser in the page as it loads.)
 vi.mock("./android", () => ({ onAndroid: false, browseForVault: vi.fn(), ensureFilesAccess: vi.fn() }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 
 import { elementInfos, missingQuestion, pdfExported, restoredLine } from "./preambleactions";
 import { entryNote, folderPath, isDisabled, pickedAfterFolderMove, pickedAfterRename, vaultName, type Entry } from "./vaultbrowser";

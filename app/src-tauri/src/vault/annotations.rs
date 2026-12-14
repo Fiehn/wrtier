@@ -81,7 +81,7 @@ impl Ann {
 }
 
 /// An Annotation printed in an Inclusion, as the editor shows it.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteShown {
     pub id: String,
@@ -129,7 +129,7 @@ pub fn every_note(shown: &[Shown]) -> Vec<&NoteShown> {
 }
 
 /// A Detached annotation of the Work in front, for the Footnotes tab.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DetachedView {
     pub id: String,

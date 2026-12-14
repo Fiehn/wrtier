@@ -1,7 +1,7 @@
 // Android: "All files access" and the folder browser that picks a Vault (v1 plan, Platforms;
 // ADR 0006). MainActivity.kt gives the page `window.WrtierAndroid`; on desktop there's none.
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 
 interface Bridge {
   hasAllFilesAccess(): boolean;
@@ -12,9 +12,6 @@ interface Bridge {
   openInstallAppsSettings(): void;
   installApk(path: string): void;
 }
-
-type Folder = { name: string; path: string; vault: boolean; syncthing: boolean };
-type FolderListing = { path: string; parent: string | null; vault: boolean; syncthing: boolean; folders: Folder[] };
 
 const bridge = (window as unknown as { WrtierAndroid?: Bridge }).WrtierAndroid;
 
@@ -109,7 +106,7 @@ export async function browseForVault(): Promise<string | null> {
 
   async function go(path: string) {
     try {
-      const listing = await invoke<FolderListing>("list_folders", { path });
+      const listing = await backend.list_folders({ path });
       current = listing.path;
       error.hidden = true;
       where.textContent = listing.path === top ? "Phone storage" : listing.path.slice(top.length + 1);

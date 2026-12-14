@@ -18,7 +18,7 @@ const WORK: &str = "work.";
 const FOLDER: &str = "folder.";
 
 /// The colours of the Works and Folders in the Vault, by their names now. Only those with one.
-#[derive(Serialize, Debug, PartialEq, Default)]
+#[derive(Serialize, Debug, PartialEq, Default, ts_rs::TS)]
 pub struct Colours {
     pub works: BTreeMap<String, String>,
     pub folders: BTreeMap<String, String>,

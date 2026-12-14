@@ -1,7 +1,7 @@
 // The WebKit tests (v1 plan, Phase 6): the real interface in Playwright's WebKit, with the Rust
-// side replaced by e2e/fake-tauri.js. WebKitGTK on Debian is the engine most likely to differ;
-// Windows' WebView2 is close to Chromium, and the Vitest tests cover the interface's logic.
-// Run with `npm run e2e`.
+// side replaced by the in-memory backend (src/backend/memory.ts, in Vite's e2e mode). WebKitGTK
+// on Debian is the engine most likely to differ; Windows' WebView2 is close to Chromium, and the
+// Vitest tests cover the interface's logic. Run with `npm run e2e`.
 
 import { defineConfig, devices } from "@playwright/test";
 
@@ -19,7 +19,8 @@ export default defineConfig({
   },
   projects: [{ name: "webkit", use: { browserName: "webkit" } }],
   webServer: {
-    command: `npx vite --port ${PORT} --strictPort`,
+    // e2e mode: the in-memory backend answers in place of Rust (vite.config.ts).
+    command: `npx vite --port ${PORT} --strictPort --mode e2e`,
     url: `http://localhost:${PORT}`,
     reuseExistingServer: true,
   },
