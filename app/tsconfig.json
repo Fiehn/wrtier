@@ -12,6 +12,8 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
+    /* What answers the backend's commands: Vite picks the adapter (vite.config.ts) */
+    "paths": { "backend-adapter": ["./src/backend/tauri.ts"] },
 
     /* Linting */
     "strict": true,

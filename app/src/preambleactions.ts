@@ -4,11 +4,12 @@
 // the defaults back.
 
 import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 import type { WorkState } from "./sync";
 import type { Tabs } from "./tabs";
 import type { PagePreview } from "./preview";
 import type { Kind, LibraryItem, LibraryPanel } from "./library";
-import type { PreambleDialog, Preamble } from "./preambledialog";
+import type { PreambleDialog } from "./preambledialog";
 import type { ReadingPanel } from "./reading";
 import type { ElementInfo } from "./elements";
 import { $, act, ask, askText, confirmAsk, deviceChoice, keepDeviceChoice, showInfo } from "./ui";
@@ -141,7 +142,7 @@ export class PreambleActions {
     const { tabs, preview } = this.deps;
     await tabs.settled(id);
     if (!milestone && !(await this.inclusionsReady(id))) return;
-    const { preamble } = await invoke<{ preamble: Preamble }>("get_preamble", { id });
+    const { preamble } = await backend.get_preamble({ id });
     let look: string | null = preamble.looks[0] ?? null;
     if (preamble.looks.length > 1) {
       const select = $<HTMLSelectElement>("ask-export-look");
@@ -171,7 +172,7 @@ export class PreambleActions {
     const { tabs, preview, library } = this.deps;
     await tabs.settled(id);
     if (!milestone && !(await this.inclusionsReady(id))) return;
-    const { preamble } = await invoke<{ preamble: Preamble }>("get_preamble", { id });
+    const { preamble } = await backend.get_preamble({ id });
     const option = (value: string, text: string) => {
       const o = document.createElement("option");
       o.value = value;
@@ -268,7 +269,7 @@ export class PreambleActions {
     for (const id of tabs.works) {
       if (only && id !== only) continue;
       try {
-        const { preamble } = await invoke<{ preamble: Preamble }>("get_preamble", { id });
+        const { preamble } = await backend.get_preamble({ id });
         tabs.setElements(id, this.elementInfos(preamble.elements));
         tabs.setParagraphs(id, preamble.paragraphs === "line");
       } catch {
@@ -280,9 +281,9 @@ export class PreambleActions {
 
   /** "Add it?": a Story element from the library goes into the Work's Preamble. */
   async addElement(id: string, name: string) {
-    const { preamble } = await invoke<{ preamble: Preamble }>("get_preamble", { id });
+    const { preamble } = await backend.get_preamble({ id });
     if (!preamble.elements.includes(name)) {
-      const state = await invoke<WorkState | null>("set_preamble", { id, preamble: { ...preamble, elements: [...preamble.elements, name] } });
+      const state = await backend.set_preamble({ id, preamble: { ...preamble, elements: [...preamble.elements, name] } });
       if (state) this.deps.tabs.status(id, state);
     }
     await this.preambleChanged(id);

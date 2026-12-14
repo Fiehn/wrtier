@@ -13,8 +13,10 @@
 // written with). The passages a Work's text reads as are prose.ts's; the editor's part is
 // paragraphview.ts.
 
+import type { Paragraphs } from "./bindings/Paragraphs";
+
 /** Where a Work's Paragraphs end, as its Preamble keeps it (preamble.rs `Paragraphs`). */
-export type Paragraphs = "line" | "blank";
+export type { Paragraphs };
 
 /** Does a line ending right after `text` (a line, or the text up to the line ending) go on in the same Paragraph? Only after Typst's line break. */
 export const continues = (text: string) => /(^|[^\\])\\[ \t]*$/.test(text);

@@ -25,6 +25,8 @@ pub mod update;
 pub mod vault;
 pub mod vaults;
 pub mod work;
+#[cfg(test)]
+mod bindings;
 
 use device::DeviceState;
 use serde::Serialize;

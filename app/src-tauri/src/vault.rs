@@ -160,7 +160,7 @@ pub struct MilestoneInfo {
 }
 
 /// A Work's Preamble as the dialog shows it.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PreambleView {
     pub preamble: Preamble,

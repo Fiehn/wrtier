@@ -9,12 +9,12 @@
 // and undo are never about the Work being read. Find and replace finds here too (never replaces).
 
 import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import { standardKeymap } from "@codemirror/commands";
 import { storyElements, type ElementInfo } from "./elements";
 import { paragraphs } from "./paragraphview";
-import type { Paragraphs } from "./paragraphs";
 import { commentClasses, commentHighlights, rangesOf, setHighlights, type CommentOptions } from "./comments";
 import { inclusions, inclusionsOf, readOnlyInclusions, setInclusions, workBeingDragged, type InclusionView } from "./inclusions";
 import { findExtension } from "./find";
@@ -376,7 +376,7 @@ export class ReadingPanel {
     try {
       const [elements, { preamble }] = await Promise.all([
         this.hooks.elements(id, names),
-        invoke<{ preamble: { paragraphs: Paragraphs } }>("get_preamble", { id }),
+        backend.get_preamble({ id }),
       ]);
       if (this.id === id) {
         this.view.dispatch({ effects: [

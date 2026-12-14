@@ -148,7 +148,7 @@ impl Op {
 }
 
 /// A Reply, as the Comments panel shows it.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentReply {
     pub id: String,
@@ -165,7 +165,7 @@ pub struct CommentReply {
 pub const TINTED_SESSIONS: usize = 5;
 
 /// The text one of the newest Sessions wrote, tinted in the editor.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Tint {
     /// Where its text is: from..to in UTF-16, in order.
@@ -181,7 +181,7 @@ pub struct Tint {
 }
 
 /// A Comment's highlight in the editor.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentHighlight {
     pub id: String,
@@ -265,7 +265,7 @@ impl Op {
 }
 
 /// What the editor needs to know after a batch of ops (and after the timer saved something).
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkState {
     /// The text's length (UTF-16): the editor checks it's the same as its own.
@@ -303,10 +303,12 @@ pub struct WorkState {
     /// batch with one; None in it if they aren't shown any more. Left out of other answers
     /// (so the interface can tell "not asked" from "not shown").
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub located: Option<Option<(usize, usize)>>,
     /// The text an `Op::Stretch` picked, quoted for the History tab's bar, in the answer to a
     /// batch with one; None in it if there was no text there (an empty line).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub stretch: Option<Option<String>>,
     /// Where the Dismissed Marks' characters are, in the answer to a batch with `Op::Dismissed`.
     pub dismissed: Option<Vec<DismissedMark>>,
@@ -317,7 +319,7 @@ pub struct WorkState {
 
 /// A Dismissed Mark (ADR 0018) as the editor sees it: its key ("<mod>/<rule>") and where what's
 /// left of its characters is (UTF-16, in order). The editor hides a Mark with that key there.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DismissedMark {
     pub key: String,
@@ -342,7 +344,7 @@ impl Folders {
 }
 
 /// Where a Work's History went when it disappeared from under an open tab.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Whereabouts {
     /// Renamed or moved inside the Vault: the tab follows it to its new ID.

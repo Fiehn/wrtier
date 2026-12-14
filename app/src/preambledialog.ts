@@ -3,23 +3,11 @@
 // button, its right-click menu, or Ctrl+Shift+L while writing, open or not.
 
 import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 import type { LibraryItem } from "./library";
 import type { Paragraphs } from "./paragraphs";
+import type { Preamble } from "./bindings/Preamble";
 import type { WorkState } from "./sync";
-
-// The same shapes as the Rust side's (preamble.rs, vault.rs).
-export type Preamble = {
-  looks: string[];
-  styles: string[];
-  elements: string[];
-  title: string;
-  author: string;
-  language: string;
-  /** Where its Paragraphs end (paragraphs.ts). */
-  paragraphs: Paragraphs;
-  raw: string;
-};
-type PreambleView = { preamble: Preamble; rawOther: string | null };
 
 /** What spelling.rs's list_dictionaries says, as much of it as the Language list needs. */
 type Language = { code: string; name: string };
@@ -179,7 +167,7 @@ export class PreambleDialog {
     this.library = library;
     this.builtIn = builtIn;
     const [view, dictionaries] = await Promise.all([
-      invoke<PreambleView>("get_preamble", { id }),
+      backend.get_preamble({ id }),
       invoke<Dictionaries>("list_dictionaries").catch((): Dictionaries => ({ inVault: [], builtIn: [] })),
     ]);
     const p = view.preamble;
@@ -214,7 +202,7 @@ export class PreambleDialog {
         raw: $<HTMLTextAreaElement>("preamble-raw").value,
       };
       try {
-        return await invoke<WorkState | null>("set_preamble", { id, preamble });
+        return await backend.set_preamble({ id, preamble });
       } catch (e) {
         // Keep what was entered and ask again (e.g. a language code that isn't one).
         window.alert(String(e));

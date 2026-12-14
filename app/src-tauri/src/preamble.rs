@@ -25,7 +25,7 @@ const RAW: &str = "raw";
 /// The field of a recorded Style, Look or Story element that holds its file's content.
 const CONTENT: &str = "content";
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Preamble {
     /// In order: the first is the Work's default, and its Text file's.
@@ -47,7 +47,7 @@ pub struct Preamble {
 
 /// Where a Work's Paragraphs end: at every line ending, or only at a blank line, as in Typst
 /// (a Work from before the setting).
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Paragraphs {
     Line,

@@ -1,10 +1,37 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
+import type { Plugin } from "vite";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
+/** The in-memory backend (src/backend/memory.ts) and anything of its own beside it. */
+const MEMORY = /\/src\/backend\/memory(\.ts$|\/)/;
+
+/** Fails a build whose bundle holds any of the in-memory backend: the app's own builds never do. */
+const noMemoryBackend = (): Plugin => ({
+  name: "no-memory-backend",
+  apply: "build",
+  generateBundle(_, bundle) {
+    for (const chunk of Object.values(bundle)) {
+      const memory = chunk.type === "chunk" ? chunk.moduleIds.find((id) => MEMORY.test(id.replace(/\\/g, "/"))) : undefined;
+      if (memory) this.error(`${chunk.fileName} holds the in-memory backend (${memory}): only the tests may use it.`);
+    }
+  },
+});
+
 // https://vite.dev/config/
-export default defineConfig(() => ({
+export default defineConfig(({ mode }) => ({
+  resolve: {
+    alias: {
+      // What answers the backend's commands (src/backend/index.ts): Tauri in the app, the
+      // in-memory Vault in the unit tests.
+      "backend-adapter": mode === "test" ? "/src/backend/memory.ts" : "/src/backend/tauri.ts",
+    },
+  },
+  plugins: mode === "test" ? [] : [noMemoryBackend()],
+  test: {
+    setupFiles: ["src/backend/setup.ts"],
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

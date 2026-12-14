@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { backend } from "./backend";
 import { redo, undo } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import { type WorkState } from "./sync";
@@ -9,7 +10,7 @@ import { showMenu, type MenuItem } from "./menu";
 import { PagePreview, type Milestone } from "./preview";
 import { LibraryPanel, type CompareLine, type LibraryItem, type Offer } from "./library";
 import { libraryId, libraryPath } from "./libraryfile";
-import { PreambleDialog, type Preamble } from "./preambledialog";
+import { PreambleDialog } from "./preambledialog";
 import type { Reviewer } from "./reviewers";
 import { SidePanel, type PanelTab } from "./sidepanel";
 import { CommentsPanel } from "./commentspanel";
@@ -187,7 +188,7 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
 const readingPanel: ReadingPanel = new ReadingPanel({
   tabView: (id) => tabs.viewOf(id),
   tabHighlights: (id) => tabs.highlightsOf(id),
-  elements: async (id, names) => preambleActions.elementInfos(names ?? (await invoke<{ preamble: Preamble }>("get_preamble", { id })).preamble.elements),
+  elements: async (id, names) => preambleActions.elementInfos(names ?? (await backend.get_preamble({ id })).preamble.elements),
   writeIn: (id, at) => act(async () => {
     await openWork(id, at);
     await tabs.reveal(id, at, at); // also when it was open already
@@ -226,7 +227,7 @@ const preview = new PagePreview($("preview-bar"), $("preview-pages"), $<HTMLSele
     void tabs.reveal(id, from, to);
   },
   cursorOf: (id) => tabs.cursorOf(id),
-  looksOf: async (id) => (await invoke<{ preamble: Preamble }>("get_preamble", { id })).preamble.looks,
+  looksOf: async (id) => (await backend.get_preamble({ id })).preamble.looks,
   milestonesOf: (id) => invoke<Milestone[]>("get_milestones", { id }),
   error: showError,
 });
@@ -685,7 +686,7 @@ const commentsPanel = new CommentsPanel($("comments-list"), $("comments-new"), {
   reviewers: () => invoke<Reviewer[]>("get_reviewers"),
   authorName: async (work) => {
     try {
-      const author = (await invoke<{ preamble: Preamble }>("get_preamble", { id: work })).preamble.author.trim();
+      const author = (await backend.get_preamble({ id: work })).preamble.author.trim();
       return author || "Author";
     } catch {
       return "Author";
@@ -948,7 +949,7 @@ async function refreshMods(only?: string) {
       const [mods, settings, { preamble }] = await Promise.all([
         invoke<ModsState>("get_mods", { id }),
         invoke<ModSettings>("get_mod_settings", { id }),
-        invoke<{ preamble: Preamble }>("get_preamble", { id }),
+        backend.get_preamble({ id }),
       ]);
       // Prose stats are worked out again only if what they're worked out with changed.
       const was = JSON.stringify([modSettingsOf.get(id)?.work, languageOf.get(id)]);

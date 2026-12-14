@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 /// Replace UTF-16 positions `from..to` of the editor's text with `insert`. A list of them is
 /// in positions of the text before any of them, sorted and not overlapping (as CodeMirror takes it).
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
 pub struct Patch {
     pub from: usize,
     pub to: usize,

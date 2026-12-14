@@ -1,10 +1,11 @@
-// The commands the interface sends, and those the WebKit tests' fake Rust side answers, must all
-// be ones the app registers (lib.rs): a command renamed or removed on one side fails here, not
-// only in the running app.
+// The commands the interface sends (by name, or through the backend's table), and those the
+// WebKit tests' fake Rust side answers, must all be ones the app registers (lib.rs): a command
+// renamed or removed on one side fails here, not only in the running app.
 
 import { describe, expect, it } from "vitest";
 import lib from "../src-tauri/src/lib.rs?raw";
 import fake from "../e2e/fake-tauri.js?raw";
+import { commands } from "./backend/table";
 
 const sources = import.meta.glob(["./*.ts", "!./*.test.ts"], { query: "?raw", import: "default", eager: true });
 
@@ -42,6 +43,11 @@ describe("commands", () => {
     const known = registered();
     const unknown = [...invoked()].filter(([name]) => !known.has(name)).map(([name, file]) => `${name} (${file})`);
     expect(unknown).toEqual([]);
+  });
+
+  it("the backend's table names are all registered", () => {
+    const known = registered();
+    expect(Object.keys(commands).filter((name) => !known.has(name))).toEqual([]);
   });
 
   it("the fake Rust side answers are all registered", () => {
