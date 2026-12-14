@@ -6,8 +6,10 @@ use wrtier::change::{inclusion_record, INCLUSION};
 use wrtier::doc::Doc;
 use wrtier::ids::{CharId, DeviceId};
 use wrtier::storage;
-use wrtier::text_file::{collapse_inclusions, inclusion_block, INCLUSION_END};
 use wrtier::typst_body::{Included, Inclusion, Inclusions, TypstBody};
+
+/// The last line of an Inclusion's block in a Text file.
+const INCLUSION_END: &str = "// ---- End of the inclusion ----";
 
 /// A Work with two Inclusions between paragraphs of its own, saved with its Text file written;
 /// also each Inclusion's block as the file has it.
@@ -85,20 +87,4 @@ fn a_block_moved_in_another_editor_keeps_what_it_includes() {
     // And it's saved: a fresh load agrees.
     let (_, loaded) = storage::load(&db, DeviceId(1)).unwrap();
     assert_eq!(loaded.field(&inclusion_record(loaded.inclusions()[0].0), "work"), Some("story-1"));
-}
-
-#[test]
-fn nested_blocks_collapse_to_the_outer_inclusion() {
-    let a: CharId = "00000001:1+0".parse().unwrap();
-    let b: CharId = "00000002:1+0".parse().unwrap();
-    let inner = inclusion_block(b, "Inner", "Deep.");
-    let outer = inclusion_block(a, "Outer", &format!("Start.\n{inner}\nEnd."));
-    let (text, named) = collapse_inclusions(&format!("One.\n{outer}\nTwo."));
-    assert_eq!(text, format!("One.\n{INCLUSION}\nTwo."));
-    assert_eq!(named, vec![Some(a)]);
-    // A block whose end line was deleted is left as text.
-    let broken = inclusion_block(a, "Outer", "Text.");
-    let broken = broken.rsplit_once('\n').unwrap().0;
-    let (text, named) = collapse_inclusions(&format!("{broken}\nMore."));
-    assert!(text.contains("Text.") && named.is_empty());
 }

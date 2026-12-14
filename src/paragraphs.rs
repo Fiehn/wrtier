@@ -68,24 +68,10 @@ pub fn gaps(text: &str) -> Vec<usize> {
     written(text).into_iter().filter(|(_, w)| *w == Written::Gap).map(|(at, _)| at).collect()
 }
 
-/// `text` as Typst reads it with Paragraphs at every line ending: each of `written` as it says.
-pub fn to_typst(text: &str) -> String {
-    let written = written(text);
-    let mut out = String::with_capacity(text.len() + written.len());
-    let mut from = 0;
-    for (at, how) in written {
-        out.push_str(&text[from..at]);
-        out.push_str(how.typst());
-        from = at + 1;
-    }
-    out.push_str(&text[from..]);
-    out
-}
-
-/// The Work's text from Typst written by `to_typst` (a Text file's, ADR 0024): every Gap's call
+/// The reverse of `written`, for reading a Text file back (`TypstBody::read`): every Gap's call
 /// goes, and every pair of line endings in markup goes back to one. An odd one, such as a line
 /// ending added in another editor, is kept, so it ends a Paragraph too.
-pub fn from_typst(typst: &str) -> String {
+pub(crate) fn unwritten(typst: &str) -> String {
     let typst = typst.replace(GAP, "\n\n");
     let mut dropped = Vec::new();
     for run in markup_line_endings(&typst) {
@@ -166,16 +152,11 @@ fn walk(node: &SyntaxNode, start: usize, top: bool, out: &mut Vec<Run>) {
 #[cfg(test)]
 mod test {
     use super::*;
-    use proptest::prelude::*;
-
-    #[test]
-    fn every_line_ending_in_prose_is_doubled() {
-        assert_eq!(to_typst("One.\nTwo.\nThree."), "One.\n\nTwo.\n\nThree.");
-    }
 
     #[test]
     fn a_blank_line_between_paragraphs_of_prose_is_a_gap() {
-        assert_eq!(to_typst("One.\n\nTwo."), "One.\n\n#wrtier-gap()\n\n\nTwo.");
+        // (How Gaps and line endings are written: the table in `typst_body`.)
+        assert_eq!(gaps("One.\n\nTwo."), vec![4]);
         // However many blank lines, one Gap.
         assert_eq!(gaps("One.\n\n\n\nTwo.\nThree."), vec![4]);
     }
@@ -193,47 +174,8 @@ mod test {
             "Verse,\\\n\nProse.",                       // after a line break
             "// a comment\n\nProse.",
         ] {
-            assert!(gaps(text).is_empty(), "{text:?}: {}", to_typst(text));
+            assert!(gaps(text).is_empty(), "{text:?}");
         }
-        assert_eq!(to_typst("= Rain\n\nIt fell."), "= Rain\n\n\n\nIt fell.");
-    }
-
-    #[test]
-    fn a_line_after_a_line_break_goes_on_in_the_same_paragraph() {
-        assert_eq!(to_typst("Roses are red,\\\nviolets are blue.\nNext."), "Roses are red,\\\nviolets are blue.\n\nNext.");
-    }
-
-    #[test]
-    fn code_strings_comments_and_raw_text_are_left_alone() {
-        let text = "#set text(\n  size: 12pt,\n)\n#let s = \"a\nb\"\n/* a\nb */\n```\nraw\ntext\n```\n$ x\n y $";
-        let typst = to_typst(text);
-        assert!(typst.contains("#set text(\n  size: 12pt,\n)\n\n"), "{typst}");
-        assert!(typst.contains("\"a\nb\""), "{typst}");
-        assert!(typst.contains("/* a\nb */"), "{typst}");
-        assert!(typst.contains("```\nraw\ntext\n```"), "{typst}");
-        assert!(typst.contains("$ x\n y $"), "{typst}");
-    }
-
-    #[test]
-    fn a_bracketed_body_is_markup_too() {
-        assert_eq!(to_typst("#epigraph[\nOne.\nTwo.\n]"), "#epigraph[\n\nOne.\n\nTwo.\n\n]");
-    }
-
-    #[test]
-    fn line_comments_and_headings_end_at_the_line_ending_as_before() {
-        assert_eq!(to_typst("= Rain\n// a note\nIt fell."), "= Rain\n\n// a note\n\nIt fell.");
-    }
-
-    #[test]
-    fn reading_typst_back_gives_the_text() {
-        for text in ["One.\nTwo.", "One.\n\nTwo.\n\n\nThree.", "Verse,\\\nmore verse.\nProse.", "#f(\n a,\n)\nText.", "*Bold.*\n_It._\n", "= Rain\n\nOne.\n \nTwo."] {
-            assert_eq!(from_typst(&to_typst(text)), text, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_single_line_ending_added_in_another_editor_ends_a_paragraph() {
-        assert_eq!(from_typst("One.\n\nTwo.\nThree."), "One.\nTwo.\nThree.");
     }
 
     /// About a novel's worth of prose (~1 MB) at every line ending, with Gaps, scene breaks and
@@ -263,14 +205,6 @@ mod test {
             let written = written(&text);
             let all = start.elapsed();
             eprintln!("{} KB: parse {parse:?}, walk {walk_time:?}, written (all) {all:?}, {} rewritten", text.len() / 1024, written.len());
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn prose_comes_back_exactly(lines in proptest::collection::vec("[A-Za-z ,.\"'!?-]{0,20}(\\\\)?", 0..8)) {
-            let text = lines.join("\n");
-            prop_assert_eq!(from_typst(&to_typst(&text)), text);
         }
     }
 }

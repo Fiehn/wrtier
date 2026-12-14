@@ -1,6 +1,7 @@
 //! A Work's text as Typst, for everything compiled: the Page preview, the Exports and the Text
 //! file (ADR 0024). One `TypstBody` writes it, and answers every question about where a place
-//! in the Work's text is in that Typst, and the reverse.
+//! in the Work's text is in that Typst, and the reverse. Reading a Text file back after an
+//! External edit (`TypstBody::read`) undoes the rewrite, beside the code that writes it.
 //!
 //! An Inclusion (ADR 0015) is written out as a block, and the included Work's text in it is a
 //! `TypstBody` of its own, built by that Work's own setting: places in it map through the
@@ -14,7 +15,6 @@ use crate::images::INCLUDED;
 use crate::doc::Doc;
 use crate::ids::CharId;
 use crate::paragraphs;
-use crate::text_file::inclusion_block;
 
 /// A Work's text as Typst, and where each place in the text is in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,6 +331,18 @@ impl TypstBody {
         out.done()
     }
 
+    /// A Text file's body (its text after the header) read back as the Work's text, undoing
+    /// what `build` wrote with `How::text_file(folder)`, in this order: each Inclusion's block
+    /// back to its character (edits inside it are dropped; a block with no end line stays
+    /// text), the Work's own Image names out of `folder`, and, at every line ending, the
+    /// Paragraph rewrite (ADR 0024). A single line ending another editor added ends a Paragraph.
+    pub fn read(written: &str, at_every_line: bool, folder: &str) -> Read {
+        let (text, named) = collapsed(written);
+        let text = out_of_folder(&text, folder);
+        let text = if at_every_line { paragraphs::unwritten(&text) } else { text };
+        Read { text, named }
+    }
+
     /// The Typst.
     pub fn text(&self) -> &str {
         &self.typst
@@ -436,10 +448,69 @@ pub fn built() -> usize {
     BUILT.with(Cell::get)
 }
 
-/// An Inclusion's block (see `text_file::inclusion_block`), and the included body in it, with
-/// its start in the block. One with no entry is a placeholder; one that can't be shown, a note
-/// saying why. The included Work's Image names go into its own folder: under
-/// `images::INCLUDED`, or inside the Text file's folder (`images`).
+/// Each Inclusion is written out in full, so a Text file compiles on its own (ADR 0011, ADR
+/// 0015), between these two lines; reading the file back turns the block into the Inclusion's
+/// one character again, so edits inside it are dropped. The start line names the Inclusion's
+/// character, so a block moved in another editor is still the same Inclusion. Only the start of
+/// the first line is checked, so an edit to the rest of it still finds the block.
+const INCLUSION_START: &str = "// ---- Included by wrtier";
+const INCLUSION_END: &str = "// ---- End of the inclusion ----";
+
+/// An Inclusion's block: `label` says what it includes ("Zampanò, The Navidson Record"), `body`
+/// is its Typst. It replaces the Inclusion's character, which is on a line of its own, so it
+/// ends without a line break.
+fn inclusion_block(at: CharId, label: &str, body: &str) -> String {
+    let label = label.replace(['\n', '\r'], " ");
+    let body = body.strip_suffix('\n').unwrap_or(body);
+    format!("{INCLUSION_START} ({at}): {label}. Change it in that Work: edits here are dropped. ----\n{body}\n{INCLUSION_END}")
+}
+
+/// Typst with every Inclusion's block (see `inclusion_block`) turned back into the Inclusion's
+/// character, and the character each block's start line named, in order (None if that part of
+/// the line was edited). A block whose end line is gone is left as text.
+fn collapsed(typst: &str) -> (String, Vec<Option<CharId>>) {
+    let mut out = String::with_capacity(typst.len());
+    let mut named = Vec::new();
+    let mut rest = typst;
+    while !rest.is_empty() {
+        let line_len = rest.find('\n').map_or(rest.len(), |i| i + 1);
+        let line = &rest[..line_len];
+        if let Some(after) = line.strip_prefix(INCLUSION_START) && let Some(len) = block_len(rest) {
+            out.push(INCLUSION);
+            named.push(after.trim_start().strip_prefix('(').and_then(|r| r.split_once(')')).and_then(|(id, _)| id.parse().ok()));
+            rest = &rest[len..];
+            continue;
+        }
+        out.push_str(line);
+        rest = &rest[line_len..];
+    }
+    (out, named)
+}
+
+/// The length of the block starting `typst` (up to its end line, without the line break after
+/// it), counting blocks nested inside it; None if it never ends.
+fn block_len(typst: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = 0;
+    for line in typst.split_inclusive('\n') {
+        let bare = line.trim_end();
+        if bare.starts_with(INCLUSION_START) {
+            depth += 1;
+        } else if bare == INCLUSION_END {
+            depth -= 1;
+            if depth == 0 {
+                return Some(at + bare.len());
+            }
+        }
+        at += line.len();
+    }
+    None
+}
+
+/// An Inclusion's block (see `inclusion_block`), and the included body in it, with its start in
+/// the block. One with no entry is a placeholder; one that can't be shown, a note saying why.
+/// The included Work's Image names go into its own folder: under `images::INCLUDED`, or inside
+/// the Text file's folder (`images`).
 fn block(id: CharId, inclusion: Option<&Inclusion>, images: &Images) -> (String, Option<Spliced>) {
     let Some(inclusion) = inclusion else { return (inclusion_block(id, "an Inclusion", ""), None) };
     let label = &inclusion.label;
@@ -500,6 +571,16 @@ impl Text {
         let inclusions = doc.inclusions().into_iter().filter(|(_, i)| chars.contains(i)).map(|(id, _)| Some(id)).collect();
         Text { text, inclusions, at_every_line: paragraphs::at_every_line(doc), at, lines }
     }
+}
+
+/// A Text file read back (see `TypstBody::read`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    /// The Work's text, each Inclusion as its character.
+    pub text: String,
+    /// The character each Inclusion's block named, in order; None where that part of its first
+    /// line was edited.
+    pub named: Vec<Option<CharId>>,
 }
 
 /// What each Inclusion in a body is written as, by its character. One with no entry is written
@@ -656,6 +737,24 @@ fn in_folder(typst: &str, folder: &str) -> String {
     out
 }
 
+/// Typst with its names in `folder` (and no deeper) back to being its Work's own: the reverse
+/// of `in_folder`. Other names with a `/` (one the Author typed under `/.included/`, say) were
+/// written as typed, and stay so; only one typed as `<folder>/x` itself would come back as `x`.
+fn out_of_folder(typst: &str, folder: &str) -> String {
+    let folder = format!("{}/", crate::images::escaped(folder));
+    let mut out = String::with_capacity(typst.len());
+    let mut last = 0;
+    for name in crate::images::named_in(typst) {
+        let in_folder = typst[name.clone()].strip_prefix(&folder).is_some_and(|own| !own.is_empty() && !own.contains('/'));
+        if in_folder {
+            out.push_str(&typst[last..name.start]);
+            last = name.start + folder.len();
+        }
+    }
+    out.push_str(&typst[last..]);
+    out
+}
+
 /// A Typst string literal for `s` (on one line).
 pub fn string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " "))
@@ -716,6 +815,13 @@ mod test {
         ("/* a\nb */\nNext.", true, "/* a\nb */\n\nNext."),
         ("```\nraw\ntext\n```\nNext.", true, "```\nraw\ntext\n```\n\nNext."),
         ("$ x\n y $\nNext.", true, "$ x\n y $\n\nNext."),
+        // A bracketed body is markup too; line comments and headings end at their line ending.
+        ("#epigraph[\nOne.\nTwo.\n]", true, "#epigraph[\n\nOne.\n\nTwo.\n\n]"),
+        ("= Rain\n// a note\nIt fell.", true, "= Rain\n\n// a note\n\nIt fell."),
+        ("*Bold.*\n_It._\n", true, "*Bold.*\n\n_It._\n\n"),
+        // More than one blank line is one Gap, and the rest written twice; so is a line of spaces.
+        ("One.\n\nTwo.\n\n\nThree.", true, "One.\n\n#wrtier-gap()\n\n\nTwo.\n\n#wrtier-gap()\n\n\n\n\nThree."),
+        ("= Rain\n\nOne.\n \nTwo.", true, "= Rain\n\n\n\nOne.\n\n#wrtier-gap()\n \n\nTwo."),
         // Image names as typed.
         ("#image(\"rain.png\")\nIt fell.", true, "#image(\"rain.png\")\n\nIt fell."),
         // Characters of two UTF-16 units and of two bytes.
@@ -1029,6 +1135,82 @@ mod test {
     /// The Text file's body of a case in the table, its folder `FOLDER`.
     fn in_text_file(case: &Case) -> TypstBody {
         TypstBody::build(Text::committed(&case.outer), &case.inclusions, &How::text_file(FOLDER))
+    }
+
+    #[test]
+    fn a_text_file_edited_in_another_editor_reads_back_as_the_works_text() {
+        let case = cases().into_iter().find(|c| c.name == "both at every line ending: each written by its own setting").unwrap();
+        let id = ids(&case.outer)[0];
+        let written = in_text_file(&case).text().to_string();
+        assert_eq!(written, fill("One.\n\n{start} ({0}): Rain. Change it in that Work: edits here are dropped. ----\n#[\n\nA.\n\nB.\n\n]\n{end}\n\nTwo.", &[id]));
+        let read = |written: &str| TypstBody::read(written, true, FOLDER);
+        let unchanged = Read { text: format!("One.\n{INCLUSION}\nTwo."), named: vec![Some(id)] };
+        // Edited inside its block: still the Inclusion, as it was.
+        assert_eq!(read(&written.replace("A.\n\nB.", "Rewritten in vim.\n#image(\"x.png\")")), unchanged);
+        // Its marker line's ID edited: still an Inclusion, naming none.
+        assert_eq!(read(&written.replace(&format!("({id})"), "(gone)")), Read { named: vec![None], ..unchanged.clone() });
+        // Its end line deleted: no block, so it's all text.
+        let open = read(&written.replace("\n// ---- End of the inclusion ----", ""));
+        assert!(open.named.is_empty() && open.text.contains("A.\nB.") && !open.text.contains(INCLUSION), "{open:?}");
+        // A single line ending another editor added ends a Paragraph too (ADR 0024); so does
+        // one of a pair the editor removed.
+        assert_eq!(read("One.\n\nTwo.\nThree.").text, "One.\nTwo.\nThree.");
+        // A Gap's call goes back to a blank line, and a name in the folder back to the Work's.
+        assert_eq!(read("One.\n\n#wrtier-gap()\n\n\n#image(\"The \\\"Long\\\" Night.images/m.png\")").text, "One.\n\n#image(\"m.png\")");
+        // Only at blank lines: line endings are as written.
+        assert_eq!(TypstBody::read("One.\n\nTwo.\nThree.", false, FOLDER).text, "One.\n\nTwo.\nThree.");
+    }
+
+    /// Reading `body`, `doc`'s Text file body, back gives its committed text and Inclusions
+    /// exactly.
+    fn reads_back(doc: &Doc, body: &TypstBody, name: &str) {
+        let read = TypstBody::read(body.text(), paragraphs::at_every_line(doc), FOLDER);
+        let named = ids(doc).into_iter().map(Some).collect();
+        assert_eq!(read, Read { text: doc.committed_text(), named }, "{name}, written as {:?}", body.text());
+    }
+
+    #[test]
+    fn a_text_files_body_reads_back_as_the_committed_text_and_its_inclusions() {
+        for &(text, at_every_line, _) in TABLE.iter().chain(IN_A_FOLDER) {
+            let doc = work(text, at_every_line);
+            reads_back(&doc, &TypstBody::build(Text::committed(&doc), &Inclusions::new(), &How::text_file(FOLDER)), text);
+        }
+        for case in cases().into_iter().filter(|c| c.outer.burst().is_none()) {
+            reads_back(&case.outer, &in_text_file(&case), case.name);
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_generated_text_files_body_reads_back_as_written(
+            lines in proptest::collection::vec(proptest::prop_oneof![
+                "[A-Za-z ,.é😊\"'!?*_-]{0,12}(\\\\)?",
+                proptest::strategy::Just(String::new()),
+                proptest::strategy::Just("= Rain".to_string()),
+                proptest::strategy::Just("#f(\n  a,\n)".to_string()),
+                proptest::strategy::Just("// a note".to_string()),
+                proptest::strategy::Just("```\nraw\n```".to_string()),
+                proptest::strategy::Just("#let s = \"a\nb\"".to_string()),
+                proptest::strategy::Just("#epigraph[\nOne.\n\nTwo.\n]".to_string()),
+                proptest::strategy::Just(INCLUSION.to_string()),
+                proptest::strategy::Just("#image(\"map.png\") and #image(\"a b.svg\")".to_string()),
+                // Names with a `/` are written as typed, one under `/.included/` too.
+                proptest::strategy::Just("#image(\"/shared/x.png\") #image(\"/.included/rain/x.png\") #image(\"\")".to_string()),
+            ], 0..40),
+            at_every_line: bool,
+        ) {
+            let doc = work(&lines.join("\n"), at_every_line);
+            // Its Inclusions in turn: live, with no entry, missing, and one with its own inside.
+            let (_, _, story, _) = two_deep();
+            let rain = TypstBody::of(&work("Rain #image(\"g.png\").\nIt fell.", true), &Inclusions::new());
+            let inclusions = ids(&doc).into_iter().enumerate().filter_map(|(k, id)| match k % 4 {
+                0 => Some((id, live("Rain", shown(rain.clone(), "rain")))),
+                1 => None,
+                2 => Some((id, Inclusion { label: "Rain".into(), shown: Err("Rain is in the trash.".into()) })),
+                _ => Some((id, live("Story", shown(story.clone(), "story")))),
+            }).collect();
+            reads_back(&doc, &TypstBody::build(Text::committed(&doc), &inclusions, &How::text_file(FOLDER)), "generated");
+        }
     }
 
     #[test]

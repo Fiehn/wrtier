@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use crate::change::{Change, ChangeKind, CharRange, InsertRun, NoticeKey, Span};
 use crate::doc::Doc;
-use crate::typst_body::{How, Inclusions, Text, TypstBody};
+use crate::typst_body::{How, Inclusions, Read, Text, TypstBody};
 use crate::ids::{ChangeId, CharId, Side, DeviceId, Hlc};
 use std::collections::HashMap;
 use rustc_hash::FxHashMap;
@@ -1148,12 +1148,10 @@ pub fn read_text_file(db: &Path, text_file: &Path, doc: &mut Doc, now_ms: u64) -
         return Ok(TextFileRead::Known);
     }
     let (text, marked) = crate::text_file::split_marker(&contents);
-    // The header isn't the Work's text: an edit made inside it is dropped (the app says so),
-    // and neither is an Inclusion's block, which goes back to being the Inclusion's character.
+    // The header isn't the Work's text: an edit made inside it is dropped (the app says so).
+    // Nor is an Inclusion's block, which goes back to being the Inclusion's character.
     let (_, text) = crate::text_file::split_header(&text);
-    let (text, named) = crate::text_file::collapse_inclusions(&text);
-    let text = crate::images::out_of_folder(&text, &images_folder(text_file));
-    let text = if crate::paragraphs::at_every_line(doc) { crate::paragraphs::from_typst(&text) } else { text };
+    let Read { text, named } = TypstBody::read(&text, crate::paragraphs::at_every_line(doc), &images_folder(text_file));
     let base = match marked {
         Some(version) => {
             let seen: HashMap<DeviceId, u32> = doc.version().into_iter().collect();

@@ -424,25 +424,6 @@ pub fn included_key(work: &str) -> String {
     work.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
-/// A Text file's Image names in `folder` (and no deeper) back to being the Work's own (see
-/// `typst_body::Images::Folder`).
-pub fn out_of_folder(text: &str, folder: &str) -> String {
-    let prefix = format!("{}/", escaped(folder));
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for range in named_in(text) {
-        let name = &text[range.clone()];
-        let Some(rest) = name.strip_prefix(&prefix) else { continue };
-        if rest.contains('/') || rest.is_empty() {
-            continue;
-        }
-        out.push_str(&text[last..range.start]);
-        last = range.start + prefix.len();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,14 +467,6 @@ mod tests {
         let text = r#"#image("map.png", width: 80%) #my-image("no.png") #figure(std.image( "a\"b.svg"))"#;
         let names: Vec<&str> = named_in(text).into_iter().map(|r| &text[r]).collect();
         assert_eq!(names, vec!["map.png", r#"a\"b.svg"#]);
-    }
-
-    #[test]
-    fn the_text_files_own_names_read_back_out_of_its_folder() {
-        // (How they're written into it: `typst_body`.) An Inclusion's block is dropped when the
-        // file is read back: only the Work's own names need to come back.
-        let filed = "#image(\"The \\\"Long\\\" Night.images/map.png\")\nimage text";
-        assert_eq!(out_of_folder(filed, "The \"Long\" Night.images"), "#image(\"map.png\")\nimage text");
     }
 
     #[test]
