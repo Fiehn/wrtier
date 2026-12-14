@@ -3,6 +3,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use crate::change::{Change, ChangeKind, CharRange, InsertRun, NoticeKey, Span};
 use crate::doc::Doc;
+use crate::typst_body::{How, Inclusions, Read, Text, TypstBody};
 use crate::ids::{ChangeId, CharId, Side, DeviceId, Hlc};
 use std::collections::HashMap;
 use rustc_hash::FxHashMap;
@@ -1081,51 +1082,17 @@ fn version_from_str(s: &str) -> Result<Vec<(DeviceId, u32)>> {
 /// half a file. `header`: the Typst the app puts before the text (the Work's Preamble, ADR
 /// 0011), or "" for none; it's never part of the Work's text.
 pub fn write_text_file(db: &Path, text_file: &Path, doc: &Doc, header: &str, now_ms: u64) -> Result<()> {
-    write_text_file_with(db, text_file, doc, header, &Expansions::new(), now_ms)
+    write_text_file_with(db, text_file, doc, header, &Inclusions::new(), now_ms)
 }
 
-/// What each Inclusion is written out as in the Text file (its whole block, see
-/// `text_file::inclusion_block`), by its character. An Inclusion missing here is written as an
-/// empty block.
-pub type Expansions = HashMap<CharId, String>;
-
-/// The Work's text as its Text file holds it: every Inclusion written out (ADR 0015), and at
-/// every line ending, each line ending that ends a Paragraph written as Typst needs it, and each
-/// Gap as one (ADR 0024). An Inclusion's block comes as its own Work wrote it.
-pub fn expanded_text(doc: &Doc, inclusions: &Expansions) -> String {
-    let text = doc.committed_text();
-    let found = doc.inclusions();
-    let written = if crate::paragraphs::at_every_line(doc) { crate::paragraphs::written(&text) } else { Vec::new() };
-    if found.is_empty() && written.is_empty() {
-        return text;
-    }
-    let mut out = String::with_capacity(text.len() + written.len());
-    let mut next = found.iter().peekable();
-    let mut rewritten = written.into_iter().peekable();
-    for (i, (byte, c)) in text.char_indices().enumerate() {
-        match next.peek() {
-            Some(&&(id, at)) if at == i => {
-                next.next();
-                match inclusions.get(&id) {
-                    Some(block) => out.push_str(block),
-                    None => out.push_str(&crate::text_file::inclusion_block(id, "an Inclusion", "")),
-                }
-            }
-            _ => match rewritten.next_if(|(at, _)| *at == byte) {
-                Some((_, how)) => out.push_str(how.typst()),
-                None => out.push(c),
-            },
-        }
-    }
-    out
-}
-
-/// `write_text_file`, with the Work's Inclusions written out as `inclusions` says.
-pub fn write_text_file_with(db: &Path, text_file: &Path, doc: &Doc, header: &str, inclusions: &Expansions, now_ms: u64) -> Result<()> {
+/// `write_text_file`, with the Work's Inclusions written out as `inclusions` says: at the
+/// versions it recorded (ADR 0015). One with no entry is written as a placeholder.
+pub fn write_text_file_with(db: &Path, text_file: &Path, doc: &Doc, header: &str, inclusions: &Inclusions, now_ms: u64) -> Result<()> {
     // The header, the text, then the line naming the version it was written from (ADR 0010).
     // The text's Images are named in the folder beside the file, which holds copies of them.
-    let body = crate::images::into_folder(&expanded_text(doc, inclusions), &images_folder(text_file));
-    let text = crate::text_file::with_header_and_marker(header, &body, &doc.version());
+    let how = How::text_file(&images_folder(text_file));
+    let body = TypstBody::build(Text::committed(doc), inclusions, &how);
+    let text = crate::text_file::with_header_and_marker(header, body.text(), &doc.version());
     let conn = Connection::open(db)?;
     migrate(&conn)?;
     conn.execute(
@@ -1181,12 +1148,10 @@ pub fn read_text_file(db: &Path, text_file: &Path, doc: &mut Doc, now_ms: u64) -
         return Ok(TextFileRead::Known);
     }
     let (text, marked) = crate::text_file::split_marker(&contents);
-    // The header isn't the Work's text: an edit made inside it is dropped (the app says so),
-    // and neither is an Inclusion's block, which goes back to being the Inclusion's character.
+    // The header isn't the Work's text: an edit made inside it is dropped (the app says so).
+    // Nor is an Inclusion's block, which goes back to being the Inclusion's character.
     let (_, text) = crate::text_file::split_header(&text);
-    let (text, named) = crate::text_file::collapse_inclusions(&text);
-    let text = crate::images::out_of_folder(&text, &images_folder(text_file));
-    let text = if crate::paragraphs::at_every_line(doc) { crate::paragraphs::from_typst(&text) } else { text };
+    let Read { text, named } = TypstBody::read(&text, crate::paragraphs::at_every_line(doc), &images_folder(text_file));
     let base = match marked {
         Some(version) => {
             let seen: HashMap<DeviceId, u32> = doc.version().into_iter().collect();
@@ -1296,11 +1261,11 @@ pub fn wrote_text(db: &Path, text: &str) -> Result<bool> {
 /// is left alone: it's newer. If the External edit's Changes couldn't be saved it's an error,
 /// and the caller must throw `doc` away (it holds them).
 pub fn sync_text_file(db: &Path, text_file: &Path, doc: &mut Doc, header: &str, now_ms: u64) -> Result<Vec<Change>> {
-    sync_text_file_with(db, text_file, doc, header, &Expansions::new(), now_ms)
+    sync_text_file_with(db, text_file, doc, header, &Inclusions::new(), now_ms)
 }
 
 /// `sync_text_file`, with the Work's Inclusions written out as `inclusions` says.
-pub fn sync_text_file_with(db: &Path, text_file: &Path, doc: &mut Doc, header: &str, inclusions: &Expansions, now_ms: u64) -> Result<Vec<Change>> {
+pub fn sync_text_file_with(db: &Path, text_file: &Path, doc: &mut Doc, header: &str, inclusions: &Inclusions, now_ms: u64) -> Result<Vec<Change>> {
     let read = if text_file.exists() { read_text_file(db, text_file, doc, now_ms)? } else { TextFileRead::Known };
     match read {
         TextFileRead::NotYet => Ok(Vec::new()),

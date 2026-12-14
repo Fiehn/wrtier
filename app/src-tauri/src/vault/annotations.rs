@@ -214,8 +214,8 @@ impl Vault {
     pub fn annotate(&mut self, id: &str, at: usize, from: usize, to: usize, body: &str, now_ms: u64) -> Result<String, String> {
         check_body(body)?;
         let shown = self.shown_in(id, false)?;
-        let text = self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?.text();
-        let s = inclusion_at(&text, at, &shown).ok_or("That Inclusion isn't there any more.")?;
+        let doc = &self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?.doc;
+        let s = inclusion_at(doc, at, &shown).ok_or("That Inclusion isn't there any more.")?;
         if s.missing.is_some() {
             return Err("That Inclusion can't be shown, so nothing in it can be annotated.".into());
         }

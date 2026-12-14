@@ -10,7 +10,7 @@
 //! records on the same rule as Styles: just before a Device's first edit in a sitting, and before
 //! any Export.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use serde::Serialize;
@@ -18,11 +18,10 @@ use wrtier::change::{included_record, inclusion_record, Change, INCLUSION};
 use wrtier::doc::Doc;
 use wrtier::ids::{CharId, DeviceId};
 use wrtier::storage;
-use wrtier::text_file::{inclusion_block, parse_version, version_text};
+use wrtier::text_file::{parse_version, version_text};
+use wrtier::typst_body::{How, Included, Inclusion, Inclusions, Text, TypstBody};
 use crate::library::Kind;
 use crate::preamble::{self, Preamble, Shelf, Version};
-use crate::typeset::Place;
-use wrtier::paragraphs::Written;
 use crate::work::{CommentHighlight, Op, OpenWork};
 use super::{err, file_stamp, Vault};
 use super::annotations::{annotations_of, on_note, printed, Ann, NoteShown};
@@ -166,8 +165,8 @@ pub struct Shown {
     pub missing: Option<String>,
     /// The included text as written there (its own Inclusions written out the same way).
     pub plain: String,
-    /// The Typst that stands in its place, without the Text file's marker lines.
-    pub typst: String,
+    /// The included text as Typst, and how it's set: None if it can't be shown.
+    pub included: Option<Included>,
     /// The version of the included Work shown, if it was found.
     pub version: Option<VersionOf>,
     /// The included Work's language, for the spellchecker and quotation marks.
@@ -185,9 +184,9 @@ pub struct Shown {
     pub runs: Vec<(usize, usize, usize)>,
     /// The included Work's Comments on that text, ranges in `plain` (UTF-16); names left to fill in.
     pub comments: Vec<CommentHighlight>,
-    /// Where the included Work's own text is in `typst`: runs of (start in `plain`, start in
-    /// `typst`, length), in UTF-16, so a `.docx` can put its Comments where the text came out.
-    pub in_typst: Vec<(usize, usize, usize)>,
+    /// `runs` in UTF-16: (start in `plain`, start in the included Work's `committed_text`,
+    /// length), so a `.docx` can put its Comments where the text came out.
+    pub runs_utf16: Vec<(usize, usize, usize)>,
     /// The included Work's author name, for its Author's Comments.
     pub author: String,
     /// A new Chapter found right after the included one (see `Target::next`), if one.
@@ -303,7 +302,7 @@ fn expand_with(ctx: &mut Ctx, doc: &Doc, stack: &mut Vec<String>, around: &[Ann]
 fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut Vec<String>, notes: &[Ann]) -> Shown {
     let mut s = Shown {
         at, index, target: Target::of(including, at), name: None, label: "An Inclusion".into(), chapter: None,
-        missing: None, plain: String::new(), typst: String::new(), version: None, language: String::new(), paragraphs: preamble::Paragraphs::Blank, elements: Vec::new(), title: None, starts: 0, runs: Vec::new(), comments: Vec::new(), in_typst: Vec::new(), author: String::new(), split: None,
+        missing: None, plain: String::new(), included: None, version: None, language: String::new(), paragraphs: preamble::Paragraphs::Blank, elements: Vec::new(), title: None, starts: 0, runs: Vec::new(), comments: Vec::new(), runs_utf16: Vec::new(), author: String::new(), split: None,
         all_runs: Vec::new(), notes: Vec::new(), images: Vec::new(),
     };
     let result = (|| {
@@ -376,41 +375,15 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
         let mut placed_at: HashMap<usize, (usize, usize)> = HashMap::new();
         let mut placed: Vec<(&Ann, Vec<usize>, usize)> = Vec::new();
         let nested: Vec<&Shown> = all_nested.iter().filter(|n| n.index >= from && n.index < to).collect();
-        let (mut plain, mut typst) = (String::new(), String::new());
-        // Where the included text names an Image of its own (a name with no `/`): it's named in
-        // that Work's folder instead (`images::INCLUDED`), so it never meets the including Work's.
-        let key = wrtier::images::included_key(&target.work);
-        let folder = format!("{}{key}/", wrtier::images::INCLUDED);
-        // And where its Paragraphs end, by its own setting (ADR 0024): the line endings written
-        // as more than one (twice, or as a Gap).
-        let (image_names, rewritten): (HashSet<usize>, HashMap<usize, Written>) = {
-            let text: String = chars[from..to].iter().collect();
-            let starts: HashSet<usize> = wrtier::images::named_in(&text).into_iter()
-                .filter(|r| !text[r.clone()].contains('/') && !r.is_empty())
-                .map(|r| r.start)
-                .collect();
-            let written: HashMap<usize, Written> = if wrtier::paragraphs::at_every_line(&doc) {
-                wrtier::paragraphs::written(&text).into_iter().collect()
-            } else {
-                HashMap::new()
-            };
-            let mut byte = 0;
-            let (mut found, mut rewritten) = (HashSet::new(), HashMap::new());
-            for (k, c) in text.chars().enumerate() {
-                if starts.contains(&byte) {
-                    found.insert(from + k);
-                }
-                if let Some(&how) = written.get(&byte) {
-                    rewritten.insert(from + k, how);
-                }
-                byte += c.len_utf8();
-            }
-            (found, rewritten)
-        };
+        let mut plain = String::new();
         let mut plain_len = 0; // in characters
         let mut runs: Vec<(usize, usize, usize)> = Vec::new();
-        let mut in_typst: Vec<(usize, usize, usize)> = Vec::new(); // UTF-16
-        let (mut plain_u16, mut typst_u16) = (0, 0);
+        let mut runs_utf16: Vec<(usize, usize, usize)> = Vec::new();
+        let mut plain_u16 = 0;
+        // Where each character is in the included Work's own text (UTF-16).
+        let mut text_u16: usize = chars[..from].iter().map(|c| c.len_utf16()).sum();
+        // The Annotations' Footnotes, after the places in that text where they end.
+        let mut how = How::default();
         let mut next = nested.iter().peekable();
         for (i, &c) in chars.iter().enumerate().take(to).skip(from) {
             match next.peek() {
@@ -426,46 +399,31 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
                     plain_len += inner.chars().count();
                     plain_u16 += inner.encode_utf16().count();
                     plain.push_str(&inner);
-                    let block = inclusion_block(n.at, &n.label, &n.typst);
-                    typst_u16 += block.encode_utf16().count();
-                    typst.push_str(&block);
                     next.next();
                 }
                 _ => {
-                    if image_names.contains(&i) {
-                        typst_u16 += folder.encode_utf16().count();
-                        typst.push_str(&folder);
-                    }
                     match runs.last_mut() {
                         Some((p, b, len)) if *p + *len == plain_len && *b + *len == i => *len += 1,
                         _ => runs.push((plain_len, i, 1)),
                     }
                     plain_len += 1;
-                    match in_typst.last_mut() {
-                        Some((p, t, len)) if *p + *len == plain_u16 && *t + *len == typst_u16 => *len += c.len_utf16(),
-                        _ => in_typst.push((plain_u16, typst_u16, c.len_utf16())),
+                    match runs_utf16.last_mut() {
+                        Some((p, t, len)) if *p + *len == plain_u16 && *t + *len == text_u16 => *len += c.len_utf16(),
+                        _ => runs_utf16.push((plain_u16, text_u16, c.len_utf16())),
                     }
                     placed_at.insert(i, (plain_u16, plain_u16 + c.len_utf16()));
                     plain_u16 += c.len_utf16();
-                    typst_u16 += c.len_utf16();
                     plain.push(c);
-                    typst.push(c);
-                    if let Some(how) = rewritten.get(&i) {
-                        let rest = &how.typst()[1..]; // after the line ending itself
-                        typst_u16 += rest.encode_utf16().count();
-                        typst.push_str(rest);
-                    }
                     // Annotations ending here: their footnotes, right after it.
                     if let Some(here) = ends.remove(&i) {
                         for (ann, covered) in here {
-                            let footnote = format!("#footnote[{}]", printed(ann, notes, 0));
-                            typst_u16 += footnote.encode_utf16().count();
-                            typst.push_str(&footnote);
+                            how.notes.push((text_u16 + c.len_utf16(), printed(ann, notes, 0)));
                             placed.push((ann, covered, plain_u16));
                         }
                     }
                 }
             }
+            text_u16 += c.len_utf16();
         }
         s.comments = comments_in(&doc, &plain, &runs);
         s.all_runs.extend(runs.iter().map(|&(p, b, len)| (p, b, len, target.work.clone())));
@@ -486,6 +444,7 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
         // In the order they print: by place (a stable sort keeps the order they were placed in).
         s.notes.sort_by_key(|n| n.at);
         s.runs = runs;
+        s.runs_utf16 = runs_utf16;
         s.author = preamble.author.clone();
         let mode = if ctx.recorded { Version::Recorded } else { Version::Library };
         let styles: Vec<String> = target.styles.iter()
@@ -496,12 +455,8 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
         let heading = target.chapter.is_none().then(|| {
             let author = preamble.author.trim();
             let shown = !author.is_empty() && author != Preamble::of(including).author.trim();
-            (title.as_str(), shown.then_some(author))
+            (title.clone(), shown.then(|| author.to_string()))
         });
-        let (wrapped, at) = wrap(&typst, &preamble.language, heading, &styles, &name);
-        s.typst = wrapped;
-        let opening = s.typst[..at].encode_utf16().count();
-        s.in_typst = in_typst.into_iter().map(|(p, t, len)| (p, t + opening, len)).collect();
         s.title = target.chapter.is_none().then_some(title);
         s.plain = plain;
         s.version = Some(doc.version());
@@ -514,17 +469,42 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
         s.elements = elements;
         s.language = preamble.language;
         s.paragraphs = preamble.paragraphs;
+        // Its Images are named in its own folder (`images::INCLUDED`), so they never meet the
+        // including Work's.
+        let key = wrtier::images::included_key(&target.work);
         s.images = wrtier::images::images_of(&doc).into_iter()
             .map(|value| IncludedImage { path: format!("{}{key}/{}", &wrtier::images::INCLUDED[1..], value.name.to_lowercase()), value, db: located.db.clone() })
             .chain(nested.iter().flat_map(|n| n.images.clone()))
             .collect();
+        // Its text as Typst, by its own setting, with its own Inclusions in it.
+        drop(nested);
+        let inclusions = into_inclusions(all_nested.into_iter().filter(|n| n.index >= from && n.index < to).collect());
+        let body = TypstBody::build(Text::chapter(&doc, from..to), &inclusions, &how);
+        s.included = Some(Included { body, key, language: s.language.clone(), heading, styles, scope_name: name });
         Ok(())
     })();
     if let Err(why) = result {
-        s.typst = format!("#[\n\n#emph({})\n\n]", preamble::string(&format!("[{}: {why}]", s.label)));
         s.missing = Some(why);
     }
     s
+}
+
+impl Shown {
+    /// What `TypstBody` writes for it.
+    fn into_inclusion(self) -> Inclusion {
+        let shown = self.included.ok_or_else(|| self.missing.unwrap_or_default());
+        Inclusion { label: self.label, shown }
+    }
+}
+
+/// What `TypstBody` writes for each Inclusion, by its character.
+pub fn inclusions(shown: &[Shown]) -> Inclusions {
+    shown.iter().map(|s| (s.at, s.clone().into_inclusion())).collect()
+}
+
+/// `inclusions`, taking them.
+pub fn into_inclusions(shown: Vec<Shown>) -> Inclusions {
+    shown.into_iter().map(|s| (s.at, s.into_inclusion())).collect()
 }
 
 /// A place in the shown text (`text()`, with the open burst's draft) as a place in
@@ -588,52 +568,6 @@ pub(super) fn comments_in(doc: &Doc, plain: &str, runs: &[(usize, usize, usize)]
     }).collect()
 }
 
-/// The included text as Typst that renders in the including Work's Look: in its own language,
-/// a whole Work under its title (`heading`: the title, and the author's name if it's to be
-/// shown) with its Chapters a level down, then its own Styles, kept apart from the text around
-/// it by paragraph breaks. The title is labelled `<inclusion-title>` and the author's name is
-/// `<inclusion-author>` metadata, so a Style ("Inclusion titles") can show them its own way.
-///
-/// With Styles of its own, the text after the title is bracketed by `SCOPE_START` (naming the
-/// Work, `name`) and `SCOPE_END` metadata, invisible and moving nothing, so a `.docx` Export
-/// can give it styles of its own ("Normal (Zampanò)"). Returns the Typst, and where in it (in
-/// bytes) `text` starts.
-fn wrap(text: &str, language: &str, heading: Option<(&str, Option<&str>)>, styles: &[String], name: &str) -> (String, usize) {
-    let mut out = String::from("#[\n\n");
-    if !language.trim().is_empty() {
-        out.push_str(&format!("#set text({})\n", preamble::text_language(language)));
-    }
-    if let Some((title, author)) = heading {
-        out.push_str(&format!("#heading(level: 1, {})<inclusion-title>\n", preamble::string(title)));
-        if let Some(author) = author {
-            out.push_str(&format!("#metadata({})<inclusion-author>\n", preamble::string(author)));
-        }
-        out.push_str("#set heading(offset: 1)\n");
-    }
-    let scoped = !styles.is_empty();
-    if scoped {
-        out.push_str(&format!("#metadata({})<{SCOPE_START}>\n", preamble::string(name)));
-    }
-    for style in styles {
-        out.push_str(style);
-        if !style.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    let at = out.len();
-    out.push_str(text);
-    out.push_str("\n\n");
-    if scoped {
-        out.push_str(&format!("#metadata(none)<{SCOPE_END}>\n"));
-    }
-    out.push(']');
-    (out, at)
-}
-
-/// The labels of the markers around an Inclusion with Styles of its own (see `wrap`).
-pub const SCOPE_START: &str = "wrtier-inclusion-start";
-pub const SCOPE_END: &str = "wrtier-inclusion-end";
-
 /// The Chapter whose heading line starts at `start`: from there to the next Chapter or Part,
 /// or the end (as the Chapter list reads them). None if no Chapter starts there.
 pub fn chapter_range(chars: &[char], start: usize) -> Option<(usize, usize)> {
@@ -655,50 +589,16 @@ pub fn chapter_range(chars: &[char], start: usize) -> Option<(usize, usize)> {
     }
 }
 
-/// The Work's text as Typst: every Inclusion written out, and with `at_every_line` (its
-/// Paragraphs end at every line ending, ADR 0024) each line ending that ends a Paragraph
-/// written twice, and each Gap as one. Returns where each of those is (see `Place`), so places
-/// in the pages can be traced back to the editor's text. `text` may hold the open burst; its Inclusions are matched
-/// to `shown` in order. An Inclusion's text was made Typst by its own Work's setting.
-pub fn typst_body(text: &str, shown: &[Shown], at_every_line: bool) -> (String, Vec<Place>) {
-    let mut out = String::with_capacity(text.len());
-    let mut places = Vec::new();
-    let mut next = shown.iter();
-    let mut rewritten = if at_every_line { wrtier::paragraphs::written(text) } else { Vec::new() }.into_iter().peekable();
-    let mut at = 0;
-    for (byte, c) in text.char_indices() {
-        if c == INCLUSION {
-            let block = match next.next() {
-                Some(s) => inclusion_block(s.at, &s.label, &s.typst),
-                None => String::new(), // one only in the open burst: nothing to show yet
-            };
-            places.push(Place { at, len: block.encode_utf16().count(), inclusion: true });
-            out.push_str(&block);
-        } else {
-            match rewritten.next_if(|(b, _)| *b == byte) {
-                Some((_, how)) => {
-                    out.push_str(how.typst());
-                    places.push(Place { at, len: how.typst().encode_utf16().count(), inclusion: false });
-                }
-                None => out.push(c),
-            }
-        }
-        at += c.len_utf16();
-    }
-    (out, places)
-}
-
-/// The Inclusion whose character is at `at` (UTF-16) in `text` (the editor's text, which may
-/// hold the open burst), matched in order to `shown`.
-pub(super) fn inclusion_at<'a>(text: &str, at: usize, shown: &'a [Shown]) -> Option<&'a Shown> {
+/// The Inclusion whose character is at `at` (UTF-16) in `doc`'s text as the editor shows it.
+pub(super) fn inclusion_at<'a>(doc: &Doc, at: usize, shown: &'a [Shown]) -> Option<&'a Shown> {
+    let mut ids = doc.text_inclusions().into_iter();
     let mut utf16 = 0;
-    let mut k = 0;
-    for c in text.chars() {
+    for c in doc.text().chars() {
         if c == INCLUSION {
+            let id = ids.next().flatten();
             if utf16 == at {
-                return shown.get(k);
+                return shown.iter().find(|s| Some(s.at) == id);
             }
-            k += 1;
         }
         utf16 += c.len_utf16();
     }
@@ -715,52 +615,27 @@ fn shifted(note: &NoteShown, by: usize) -> NoteShown {
     }
 }
 
-/// What the Text file writes out for each Inclusion.
-pub fn expansions(shown: &[Shown]) -> storage::Expansions {
-    shown.iter().map(|s| (s.at, inclusion_block(s.at, &s.label, &s.typst))).collect()
-}
-
-/// Where Comments are in the Work's Typst body (as `typst_body` writes it), as byte ranges:
-/// `own`, the Work's own, with ranges in `text` (UTF-16), and each Inclusion's Comments on its
-/// included text (`Shown::comments`), wherever that text came out. A Work comment has no
-/// ranges; a Comment on text that isn't in the body (a missing Inclusion's) has none either,
-/// and is left out.
-pub fn comments_in_body(text: &str, shown: &[Shown], at_every_line: bool, own: Vec<CommentHighlight>) -> Vec<(CommentHighlight, Vec<std::ops::Range<usize>>)> {
-    let (body, places) = typst_body(text, shown, at_every_line);
-    // UTF-16 position in the body → byte, for every position (an Export's worth of memory).
-    let mut byte_at: Vec<usize> = Vec::with_capacity(body.len() + 1);
-    for (b, c) in body.char_indices() {
-        byte_at.extend(std::iter::repeat_n(b, c.len_utf16()));
-    }
-    byte_at.push(body.len());
-    let byte = |u: usize| byte_at.get(u).copied().unwrap_or(body.len());
-    // A place in `text` (UTF-16) → in the body: each place before it is longer than its one character.
-    let mut longer = Vec::with_capacity(places.len() + 1);
-    longer.push(0);
-    for p in &places {
-        longer.push(longer.last().copied().unwrap_or(0) + p.len - 1);
-    }
-    let in_body = |at: usize| at + longer[places.partition_point(|p| p.at < at)];
-    let blocks: Vec<(usize, usize)> = places.iter().filter(|p| p.inclusion).map(|p| (p.at, p.len)).collect();
+/// Where Comments are in the Work's Typst body, as byte ranges: `own`, the Work's own, with
+/// ranges in its text (UTF-16), and each Inclusion's Comments on its included text
+/// (`Shown::comments`), wherever that text came out. A Work comment has no ranges; a Comment on
+/// text that isn't in the body (a missing Inclusion's) has none either, and is left out. Each
+/// lands on its words only, never on what's written after them (see `TypstBody::to_body_range`).
+pub fn comments_in_body(body: &TypstBody, shown: &[Shown], own: Vec<CommentHighlight>) -> Vec<(CommentHighlight, Vec<std::ops::Range<usize>>)> {
     let mut out = Vec::new();
     for highlight in own {
-        let ranges = highlight.ranges.iter().map(|&(from, to)| byte(in_body(from))..byte(in_body(to))).collect();
+        let ranges = highlight.ranges.iter().map(|&(from, to)| body.to_body_range(from..to)).collect();
         out.push((highlight, ranges));
     }
-    for (s, (at, _)) in shown.iter().zip(&blocks) {
-        if s.missing.is_some() {
-            continue;
-        }
-        // The Inclusion's Typst starts on the line after its block's first line.
-        let block = inclusion_block(s.at, &s.label, &s.typst);
-        let typst_start = in_body(*at) + block[..block.find('\n').map_or(0, |n| n + 1)].encode_utf16().count();
-        // A place in the included text as shown (`plain`) → in `typst`.
-        let place = |p: usize, end: bool| s.in_typst.iter()
-            .find(|(from, _, len)| if end { p > *from && p <= from + len } else { p >= *from && p < from + len })
-            .map(|(from, t, _)| t + (p - from));
+    for s in shown {
+        let Some(nested) = body.included(s.at) else { continue };
+        // A range in the included text as shown (`plain`) lies in one run of its Work's own
+        // text: as a range in that Work's text.
+        let in_text = |from: usize, to: usize| s.runs_utf16.iter()
+            .find(|&&(start, _, len)| from >= start && to <= start + len)
+            .map(|&(start, at, _)| at + from - start..at + to - start);
         for highlight in &s.comments {
             let ranges: Vec<_> = highlight.ranges.iter()
-                .filter_map(|&(from, to)| Some(byte(typst_start + place(from, false)?)..byte(typst_start + place(to, true)?)))
+                .filter_map(|&(from, to)| Some(nested.to_body_range(in_text(from, to)?)))
                 .collect();
             if !ranges.is_empty() {
                 out.push((highlight.clone(), ranges));
@@ -821,15 +696,16 @@ pub struct ChapterChoice {
     pub at: usize,
 }
 
-/// The Inclusions as the editor shows them, matched in order to the Inclusion characters in
-/// `text` (the editor's text, which may hold the open burst).
-pub fn views(text: &str, shown: &[Shown]) -> Vec<InclusionView> {
+/// The Inclusions as the editor shows them, at the Inclusion characters in `text` (whose IDs
+/// are `ids`, in order; None for one only in the open burst, which shows nothing yet).
+pub fn views(text: &str, ids: &[Option<CharId>], shown: &[Shown]) -> Vec<InclusionView> {
     let mut out = Vec::new();
-    let mut next = shown.iter();
+    let mut ids = ids.iter();
     let mut at = 0;
     for c in text.chars() {
         if c == INCLUSION {
-            if let Some(s) = next.next() {
+            let id = ids.next().copied().flatten();
+            if let Some(s) = shown.iter().find(|s| Some(s.at) == id) {
                 out.push(InclusionView {
                     at, work: s.name.clone(), label: s.label.clone(), chapter: s.chapter.clone(), text: s.plain.clone(),
                     missing: s.missing.clone(), language: s.language.clone(), paragraphs: s.paragraphs,
@@ -964,7 +840,7 @@ impl Vault {
         let key = self.current_id(id);
         let Ok(shown) = self.shown_in(id, true) else { return };
         if let Some(work) = self.works.get_mut(&key) {
-            work.inclusions = expansions(&shown);
+            work.inclusions = inclusions(&shown);
             work.included_images = super::images::included_copies(&shown);
         }
     }
@@ -999,7 +875,7 @@ impl Vault {
             self.name_owners(&mut s.notes, &me);
         }
         let work = self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?;
-        Ok(views(&work.text(), &shown))
+        Ok(views(&work.text(), &work.doc.text_inclusions(), &shown))
     }
 
     /// The name and colour of a Comment's sender in an included Work (`author`: its author name).
@@ -1019,8 +895,8 @@ impl Vault {
     /// included Work's own text (into its own Inclusions).
     pub fn comment_on_inclusion(&mut self, id: &str, at: usize, from: usize, to: usize, sender: &str, body: &str, now_ms: u64) -> Result<(), String> {
         let shown = self.shown_in(id, false)?;
-        let text = self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?.text();
-        let s = inclusion_at(&text, at, &shown).ok_or("That Inclusion isn't there any more.")?;
+        let doc = &self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?.doc;
+        let s = inclusion_at(doc, at, &shown).ok_or("That Inclusion isn't there any more.")?;
         let work = s.name.clone().ok_or("The Work it includes can't be found.")?;
         let chars = |p: usize| crate::positions::Positions::new(&s.plain).to_char(p).map_err(|e| e.to_string());
         let (from, to) = (chars(from)?, chars(to)?);
@@ -1043,7 +919,7 @@ impl Vault {
         let shown = self.shown_in(id, false)?;
         let key = self.current_id(id);
         let work = self.works.get(&key).ok_or_else(|| format!("{id} isn't open."))?;
-        let found = inclusion_at(&work.text(), at, &shown).ok_or("That Inclusion isn't there any more.")?;
+        let found = inclusion_at(&work.doc, at, &shown).ok_or("That Inclusion isn't there any more.")?;
         let Some(target) = &found.target else { return Ok(()) };
         if found.split.is_none() {
             return Ok(());
@@ -1079,8 +955,8 @@ impl Vault {
         }
         let shown = self.shown_in(id, false)?;
         let key = self.current_id(id);
-        let text = self.works.get(&key).ok_or_else(|| format!("{id} isn't open."))?.text();
-        let found = inclusion_at(&text, at, &shown).ok_or("That Inclusion isn't there any more.")?;
+        let doc = &self.works.get(&key).ok_or_else(|| format!("{id} isn't open."))?.doc;
+        let found = inclusion_at(doc, at, &shown).ok_or("That Inclusion isn't there any more.")?;
         let record = inclusion_record(found.at);
         let shelf = self.shelf();
         let generation = self.library_generation;
@@ -1300,7 +1176,6 @@ mod tests {
     use crate::vault::tests_support::open;
     use crate::vault::Export;
     use crate::work::Origin;
-    use crate::typeset::Block;
 
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()
@@ -1337,9 +1212,9 @@ mod tests {
         v
     }
 
-    fn compiles(header: &crate::preamble::Header, body: String, blocks: Vec<Block>) -> usize {
+    fn compiles(header: &crate::preamble::Header, body: TypstBody) -> usize {
         let mut t = crate::typeset::Typesetter::new(false);
-        let c = t.compile_body("x", Path::new("none"), header, body, blocks);
+        let c = t.compile("x", Path::new("none"), header, body);
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         c.pages.len()
     }
@@ -1360,11 +1235,10 @@ mod tests {
 
         let views = v.inclusions("Book").unwrap();
         assert_eq!(views[0].paragraphs, preamble::Paragraphs::Line);
-        let (body, header, blocks) = v.typeset_input("Book", None, 12_000).unwrap();
-        assert!(body.starts_with("Book line\njoined.\n\n"), "the Book's own lines stay joined: {body}");
-        assert!(body.contains("One.\n\nTwo."), "the included lines are Paragraphs: {body}");
-        assert!(blocks.iter().all(|b| b.inclusion), "nothing of the Book's own is written twice");
-        compiles(&header, body, blocks);
+        let (body, header) = v.typeset_input("Book", None, 12_000).unwrap();
+        assert!(body.text().starts_with("Book line\njoined.\n\n"), "the Book's own lines stay joined: {}", body.text());
+        assert!(body.text().contains("One.\n\nTwo."), "the included lines are Paragraphs: {}", body.text());
+        compiles(&header, body);
     }
 
     #[test]
@@ -1375,9 +1249,9 @@ mod tests {
         assert_eq!(views.len(), 1);
         assert_eq!((views[0].at, views[0].label.as_str(), views[0].text.as_str()), (18, "Rain", RAIN));
         assert!(views[0].whole && views[0].missing.is_none());
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_000).unwrap();
-        assert!(body.contains("The rain had stopped.") && body.contains("lang: \"da\"") && body.contains("\"Rain at Night\""), "{body}");
-        assert!(compiles(&header, body, blocks) >= 2, "the Collection's own page, then the story's");
+        let (body, header) = v.typeset_input("Collected", None, 12_000).unwrap();
+        assert!(body.text().contains("The rain had stopped.") && body.text().contains("lang: \"da\"") && body.text().contains("\"Rain at Night\""), "{}", body.text());
+        assert!(compiles(&header, body) >= 2, "the Collection's own page, then the story's");
     }
 
     #[test]
@@ -1446,12 +1320,12 @@ mod tests {
         v.open_work("Rain", 13_000).unwrap();
         v.edit("Rain", vec![typing(RAIN.len(), " Changed later.")], 13_100).unwrap();
         v.tick(20_000);
-        let (now, _, _) = v.typeset_input("Collected", None, 20_100).unwrap();
-        assert!(now.contains("Changed later."), "the Page preview follows the story");
+        let (now, _) = v.typeset_input("Collected", None, 20_100).unwrap();
+        assert!(now.text().contains("Changed later."), "the Page preview follows the story");
         assert!(v.inclusions("Collected").unwrap()[0].text.ends_with("Changed later."));
-        let (then, header, blocks) = v.typeset_input_at("Collected", &sent, None, 20_200).unwrap();
-        assert!(then.contains("She went home.") && !then.contains("Changed later."), "the Milestone shows what was sent");
-        compiles(&header, then, blocks);
+        let (then, header) = v.typeset_input_at("Collected", &sent, None, 20_200).unwrap();
+        assert!(then.text().contains("She went home.") && !then.text().contains("Changed later."), "the Milestone shows what was sent");
+        compiles(&header, then);
     }
 
     #[test]
@@ -1465,7 +1339,7 @@ mod tests {
         assert!(!file.contains(INCLUSION));
         // It compiles on its own, and opening the Work again finds nothing new in it.
         let mut t = crate::typeset::Typesetter::new(false);
-        let c = t.compile("file", Path::new("none"), file);
+        let c = t.compile("file", Path::new("none"), &Default::default(), wrtier::typst_body::TypstBody::plain(&file));
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         let before = storage::read_all(&dir.path().join("Collected.db")).unwrap().len();
         let opened = v.open_work("Collected", 14_000).unwrap();
@@ -1488,9 +1362,9 @@ mod tests {
         v.tick(20_000);
         let views = v.inclusions("Collected").unwrap();
         assert_eq!(views[0].missing.as_deref(), Some("The Chapter it includes is no longer in Rain."));
-        let (body, header, blocks) = v.typeset_input("Collected", None, 20_100).unwrap();
-        assert!(body.contains("no longer in Rain"));
-        compiles(&header, body, blocks);
+        let (body, header) = v.typeset_input("Collected", None, 20_100).unwrap();
+        assert!(body.text().contains("no longer in Rain"));
+        compiles(&header, body);
     }
 
     #[test]
@@ -1518,9 +1392,9 @@ mod tests {
         assert!(views[0].missing.is_none(), "Rain itself is still shown");
         // Inside it, where Collected would come again (it's what is being shown), a note instead.
         assert_eq!(views[0].text, format!("[Collected: Inclusion loop: Collected would include itself.]{RAIN}"));
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_200).unwrap();
-        assert!(body.contains("Inclusion loop"), "{body}");
-        compiles(&header, body, blocks);
+        let (body, header) = v.typeset_input("Collected", None, 12_200).unwrap();
+        assert!(body.text().contains("Inclusion loop"), "{}", body.text());
+        compiles(&header, body);
         v.close_work("Rain", 12_300);
         v.trash_work("Rain", 12_400).unwrap();
         let views = v.inclusions("Collected").unwrap();
@@ -1573,9 +1447,9 @@ mod tests {
         assert_eq!((note.id.as_str(), note.at, note.ranges.clone(), note.mine), (ann.as_str(), from + 8, vec![(from, from + 8)], true));
         assert_eq!((note.quote.as_str(), note.body.as_str(), note.owner_label.as_str()), ("rain had", "Truant on _this_.", "Collected"));
         // Printed right there, and it compiles.
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_100).unwrap();
-        assert!(body.contains("The rain had#footnote[Truant on _this_.] stopped."), "{body}");
-        compiles(&header, body, blocks);
+        let (body, header) = v.typeset_input("Collected", None, 12_100).unwrap();
+        assert!(body.text().contains("The rain had#footnote[Truant on _this_.] stopped."), "{}", body.text());
+        compiles(&header, body);
         // Kept in "Collected", not in "Rain".
         let rain = storage::load(&dir.path().join("Rain.db"), crate::vault::tests_support::ME).unwrap().1;
         assert!(rain.records("annotation/").is_empty());
@@ -1613,8 +1487,8 @@ mod tests {
         v.edit("Rain", vec![Op::Delete { from: at, to: at + 9, origin: Origin::Input }], 31_000).unwrap();
         v.tick(60_000);
         assert!(v.inclusions("Collected").unwrap()[0].annotations.is_empty());
-        let (body, _, _) = v.typeset_input("Collected", None, 61_000).unwrap();
-        assert!(!body.contains("Where?"));
+        let (body, _) = v.typeset_input("Collected", None, 61_000).unwrap();
+        assert!(!body.text().contains("Where?"));
         let detached = v.detached_annotations("Collected").unwrap();
         assert_eq!(detached.len(), 1);
         assert_eq!((detached[0].id.as_str(), detached[0].quote.as_str(), detached[0].label.as_str()), (ann.as_str(), "went home", "Rain"));
@@ -1667,10 +1541,10 @@ mod tests {
         assert_eq!(notes.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(), vec!["Truant on Zampano.", "Editors on Zampano."]);
         assert_eq!(notes[0].notes[0].body, "Editors on Truant.");
         assert!(notes[1].mine && notes[0].notes[0].owner != owner && notes[0].notes[0].mine);
-        let (body, header, blocks) = v.typeset_input("Book", None, 54_000).unwrap();
-        assert!(body.contains("stopped#footnote[Truant on Zampano.#footnote[Editors on Truant.]]."), "{body}");
-        assert!(body.contains("went#footnote[Editors on Zampano.] home"), "{body}");
-        compiles(&header, body, blocks);
+        let (body, header) = v.typeset_input("Book", None, 54_000).unwrap();
+        assert!(body.text().contains("stopped#footnote[Truant on Zampano.#footnote[Editors on Truant.]]."), "{}", body.text());
+        assert!(body.text().contains("went#footnote[Editors on Zampano.] home"), "{}", body.text());
+        compiles(&header, body);
         // Neither of the Editors' notes is in "Collected".
         v.open_work("Collected", 55_000).unwrap();
         let theirs = v.inclusions("Collected").unwrap();
@@ -1736,15 +1610,15 @@ mod tests {
         v.set_annotation_body("Collected", &ann, "After.", 14_000).unwrap();
         let went = RAIN.find("went").unwrap();
         v.annotate("Collected", 18, went, went + 4, "New.", 14_100).unwrap();
-        let (then, header, blocks) = v.typeset_input_at("Collected", &sent, None, 15_000).unwrap();
-        assert!(then.contains("#footnote[Before.]") && !then.contains("After.") && !then.contains("New."), "{then}");
-        compiles(&header, then, blocks);
+        let (then, header) = v.typeset_input_at("Collected", &sent, None, 15_000).unwrap();
+        assert!(then.text().contains("#footnote[Before.]") && !then.text().contains("After.") && !then.text().contains("New."), "{}", then.text());
+        compiles(&header, then);
         // The Text file prints them too, and still compiles on its own.
         v.close_work("Collected", 16_000);
         let file = std::fs::read_to_string(dir.path().join("Collected.typ")).unwrap();
         assert!(file.contains("rain#footnote[After.]") && file.contains("went#footnote[New.]"), "{file}");
         let mut t = crate::typeset::Typesetter::new(false);
-        assert!(t.compile("file", Path::new("none"), file).errors.is_empty());
+        assert!(t.compile("file", Path::new("none"), &Default::default(), wrtier::typst_body::TypstBody::plain(&file)).errors.is_empty());
     }
 
     /// The text each Word comment in a `.docx` covers, by its comment's text.
@@ -1790,7 +1664,7 @@ mod tests {
         v.tick(20_000);
         let input = v.export_input("Collected", Export::default(), 21_000).unwrap();
         let (header, options) = crate::docx::prepare(&input, "Collected", false, false);
-        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.text.clone(), &input.places, &options).unwrap();
+        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.body.clone(), &options).unwrap();
         let report: Vec<String> = crate::docx::report(&made.docx.report, &made.lines, &input.made, false).into_iter().map(|l| l.text).collect();
         assert!(report.contains(&"Equations on lines 3 (in included text) and 5 are kept as plain text, without their layout.".to_string()), "{report:?}");
         assert!(report.contains(&"A drawn line or shape on line 7 is left out.".to_string()), "lines after the Inclusion count as the Work's own: {report:?}");
@@ -1817,7 +1691,7 @@ mod tests {
 
         let input = v.export_input("Collected", Export { comments: true, ..Export::default() }, 21_000).unwrap();
         let mut found: Vec<(String, String)> = input.comments.iter()
-            .map(|(m, ranges)| (m.body.clone(), ranges.iter().map(|r| input.text[r.clone()].to_string()).collect()))
+            .map(|(m, ranges)| (m.body.clone(), ranges.iter().map(|r| input.body.text()[r.clone()].to_string()).collect()))
             .collect();
         found.sort();
         assert_eq!(found, [
@@ -1832,7 +1706,7 @@ mod tests {
             comments: crate::docx::comments(input.comments.clone(), header.text.len()),
             ..typst_docx::Options::default()
         };
-        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.text, &input.places, &options).unwrap().docx;
+        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.body, &options).unwrap().docx;
         assert!(!made.report.iter().any(|n| matches!(n.what, typst_docx::What::CommentNotPlaced { .. })), "{:?}", made.report);
         let mut placed = commented(&made.bytes);
         placed.sort();
@@ -1844,6 +1718,125 @@ mod tests {
         ]);
         // Without being asked, or from a Milestone, none.
         assert!(v.export_input("Collected", Export::default(), 22_000).unwrap().comments.is_empty());
+    }
+
+    /// Each Comment's text, and the text of the body it lands on in an Export, sorted.
+    fn comments_in_export(input: &crate::vault::ExportInput) -> Vec<(String, Vec<String>)> {
+        let mut found: Vec<(String, Vec<String>)> = input.comments.iter()
+            .map(|(m, ranges)| (m.body.clone(), ranges.iter().map(|r| input.body.text()[r.clone()].to_string()).collect()))
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn an_export_with_comments_writes_the_works_text_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        let comment = |from: usize, to: usize| Op::Comment { from, to, sender: "author".into(), body: "Hm.".into(), sender_name: None };
+        v.edit("Collected", vec![comment(3, 15)], 12_000).unwrap();
+        v.open_work("Rain", 13_000).unwrap();
+        v.edit("Rain", vec![comment(7, 15)], 13_100).unwrap();
+        v.tick(20_000);
+        let mut built = |comments: bool, now_ms: u64| {
+            let before = wrtier::typst_body::built();
+            let input = v.export_input("Collected", Export { comments, ..Export::default() }, now_ms).unwrap();
+            (wrtier::typst_body::built() - before, input.comments.len())
+        };
+        built(false, 21_000); // (the first records the version of "Rain" it shows)
+        let (without, _) = built(false, 22_000);
+        let (with, comments) = built(true, 23_000);
+        assert_eq!(comments, 2);
+        assert_eq!(with, without, "Comments are placed in the body the Export typesets, not in one built for them");
+    }
+
+    #[test]
+    fn a_comment_on_included_text_at_every_line_ending_lands_on_its_words_not_on_what_is_written_after_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = open(dir.path());
+        // "Verse" is new, so its Paragraphs end at every line ending: one line ending is
+        // written twice, another as a Gap.
+        let verse = "The rain had stopped.\nShe went home.\n\nThe end.";
+        v.create_work("Verse", 1000).unwrap();
+        v.edit("Verse", vec![typing(0, verse)], 1100).unwrap();
+        let comment = |text: &str, body: &str| {
+            let from = verse.find(text).unwrap();
+            Op::Comment { from, to: from + text.len(), sender: "author".into(), body: body.into(), sender_name: None }
+        };
+        v.edit("Verse", vec![comment("rain had", "Under its Footnote."), comment("stopped.\n", "Twice."), comment("home.\n", "A Gap.")], 1200).unwrap();
+        v.close_work("Verse", 1300);
+        // (At every line ending too: a Work at blank lines doesn't define the Gap its
+        // Inclusion's text calls.)
+        v.create_work("Book", 2000).unwrap();
+        v.edit("Book", vec![typing(0, "Book.\n\n")], 2100).unwrap();
+        v.tick(10_000);
+        include(&mut v, "Book", 7, "Verse", None, 11_000);
+        let from = verse.find("rain had").unwrap();
+        v.annotate("Book", 7, from, from + 8, "Truant.", 12_000).unwrap();
+        v.tick(20_000);
+
+        let input = v.export_input("Book", Export { comments: true, ..Export::default() }, 21_000).unwrap();
+        assert!(input.body.text().contains("The rain had#footnote[Truant.] stopped.\n\nShe went home.\n\n#wrtier-gap()"), "{}", input.body.text());
+        assert_eq!(comments_in_export(&input), [
+            ("A Gap.".to_string(), vec!["home.\n".to_string()]),
+            ("Twice.".to_string(), vec!["stopped.\n".to_string()]),
+            ("Under its Footnote.".to_string(), vec!["rain had".to_string()]),
+        ]);
+        let (header, options) = crate::docx::prepare(&input, "Book", false, false);
+        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.body, &options).unwrap().docx;
+        assert!(!made.report.iter().any(|n| matches!(n.what, typst_docx::What::CommentNotPlaced { .. })), "{:?}", made.report);
+    }
+
+    #[test]
+    fn a_comment_on_included_text_around_an_inclusion_of_its_own_lands_on_its_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        v.close_work("Collected", 11_500);
+        // "Story" includes Rain's second Chapter on a line of its own, and "Book" includes "Story".
+        v.create_work("Story", 12_000).unwrap();
+        v.set_preamble("Story", &Preamble::default(), 12_050).unwrap();
+        v.edit("Story", vec![typing(0, "Before it.\n\n\nAfter it.")], 12_100).unwrap();
+        v.tick(20_000);
+        include(&mut v, "Story", 12, "Rain", Some(RAIN.find("= Two").unwrap()), 21_000);
+        let comment = |from: usize, to: usize, body: &str| Op::Comment { from, to, sender: "author".into(), body: body.into(), sender_name: None };
+        // "Before it.\n\n￼\nAfter it."
+        v.edit("Story", vec![comment(0, 6, "Before."), comment(14, 19, "After."), comment(7, 16, "Across.")], 22_000).unwrap();
+        v.tick(30_000);
+        v.close_work("Story", 31_000);
+        v.create_work("Book", 32_000).unwrap();
+        v.set_preamble("Book", &Preamble::default(), 32_050).unwrap();
+        v.edit("Book", vec![typing(0, "Book.\n\n")], 32_100).unwrap();
+        v.tick(40_000);
+        include(&mut v, "Book", 7, "Story", None, 41_000);
+        v.tick(50_000);
+
+        let input = v.export_input("Book", Export { comments: true, ..Export::default() }, 51_000).unwrap();
+        assert!(input.body.text().contains("She went home."), "{}", input.body.text());
+        assert_eq!(comments_in_export(&input), [
+            ("Across.".to_string(), vec!["it.\n\n".to_string(), "\nAf".to_string()]),
+            ("After.".to_string(), vec!["After".to_string()]),
+            ("Before.".to_string(), vec!["Before".to_string()]),
+        ], "{}", input.body.text());
+    }
+
+    #[test]
+    fn a_docx_report_names_the_lines_of_a_work_and_its_inclusion_both_at_every_line_ending() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = open(dir.path());
+        // Both new, so both end their Paragraphs at every line ending, and each has a Gap.
+        v.create_work("Verse", 1000).unwrap();
+        v.edit("Verse", vec![typing(0, "One.\nTwo $x$.\n\nThree $w$.")], 1100).unwrap();
+        v.close_work("Verse", 1200);
+        v.create_work("Book", 2000).unwrap();
+        v.edit("Book", vec![typing(0, "Book.\nIt $y$.\n\n\nAfter.\n\nLast $z$.\n#line(length: 1cm)")], 2100).unwrap();
+        v.tick(10_000);
+        include(&mut v, "Book", 15, "Verse", None, 11_000); // line 4
+        v.tick(20_000);
+        let input = v.export_input("Book", Export::default(), 21_000).unwrap();
+        let (header, options) = crate::docx::prepare(&input, "Book", false, false);
+        let made = crate::typeset::Typesetter::new(false).export_docx(Path::new("none"), &header, input.body, &options).unwrap();
+        let line = |line: usize, included: bool| Some(crate::typeset::TextLine { line, included });
+        assert_eq!(made.lines, [None, line(2, false), line(4, true), line(4, true), line(7, false), line(8, false)]);
     }
 
     #[test]
@@ -1895,10 +1888,10 @@ mod tests {
         v.set_inclusion_styles("Collected", 18, &["Book text".into()], 12_000).unwrap();
         assert_eq!(v.inclusions("Collected").unwrap()[0].styles, vec!["Book text".to_string()]);
         // Applied inside the Inclusion, in its block (scoped to it there).
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_100).unwrap();
-        let block = &body[body.find("// ---- Included by wrtier").unwrap()..];
+        let (body, header) = v.typeset_input("Collected", None, 12_100).unwrap();
+        let block = &body.text()[body.text().find("// ---- Included by wrtier").unwrap()..];
         assert!(block.contains("first-line-indent: 1.2em"), "{block}");
-        compiles(&header, body, blocks);
+        compiles(&header, body);
         // Its content is recorded in "Collected" at once, so the Text file and Milestones have it.
         let work = &v.works["Collected"];
         assert!(work.doc.field("style/Book text", "content").is_some_and(|c| c.contains("first-line-indent")));
@@ -1923,15 +1916,15 @@ mod tests {
         v.edit("Rain", vec![typing(RAIN.len(), " Changed later.")], 13_100).unwrap();
         v.tick(20_000);
         let then = v.export_input_at("Collected", &sent.id, Export::default(), 21_000).unwrap();
-        assert!(then.text.contains("She went home.") && !then.text.contains("Changed later."));
+        assert!(then.body.text().contains("She went home.") && !then.body.text().contains("Changed later."));
         assert_eq!(then.date_ms, sent.time_ms, "dated when the Milestone was named");
         // The same input, so the same PDF, on every Device and every day.
         let again = v.export_input_at("Collected", &sent.id, Export::default(), 99_000).unwrap();
-        assert_eq!((then.text.clone(), then.header.text.clone()), (again.text, again.header.text));
+        assert_eq!((then.body.text(), then.header.text.clone()), (again.body.text(), again.header.text));
         let mut t = crate::typeset::Typesetter::new(false);
-        t.export_pdf(Path::new("none"), &then.header, then.text, &then.places, then.date_ms, &then.ident).expect("it typesets");
+        t.export_pdf(Path::new("none"), &then.header, then.body, then.date_ms, &then.ident).expect("it typesets");
         // An Export of now has the later text.
-        assert!(v.export_input("Collected", Export::default(), 22_000).unwrap().text.contains("Changed later."));
+        assert!(v.export_input("Collected", Export::default(), 22_000).unwrap().body.text().contains("Changed later."));
     }
 
     /// The pages' text without spaces (lines break and justify differently from font to font).
@@ -1953,10 +1946,10 @@ mod tests {
         v.tick(10_000);
         include(&mut v, "Collected", 18, "Rain", None, 11_000);
         // The default Paperback Look has "Inclusion titles", last.
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_000).unwrap();
-        assert!(body.contains("<inclusion-title>") && body.contains("#metadata(\"Ana Lind\")<inclusion-author>"), "{body}");
+        let (body, header) = v.typeset_input("Collected", None, 12_000).unwrap();
+        assert!(body.text().contains("<inclusion-title>") && body.text().contains("#metadata(\"Ana Lind\")<inclusion-author>"), "{}", body.text());
         let mut t = crate::typeset::Typesetter::new(false);
-        let c = t.compile_body("c", Path::new("none"), &header, body, blocks);
+        let c = t.compile("c", Path::new("none"), &header, body);
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         let pages = squeezed(&t.page_texts("c"));
         let title = pages.iter().position(|p| p.contains("RainatNight")).expect("the title is on a page");
@@ -1967,8 +1960,8 @@ mod tests {
         let mut mine = v.preamble("Collected", 13_000).unwrap();
         mine.author = "Ana Lind".into();
         v.set_preamble("Collected", &mine, 13_100).unwrap();
-        let (body, _, _) = v.typeset_input("Collected", None, 13_200).unwrap();
-        assert!(body.contains("<inclusion-title>") && !body.contains("<inclusion-author>"), "{body}");
+        let (body, _) = v.typeset_input("Collected", None, 13_200).unwrap();
+        assert!(body.text().contains("<inclusion-title>") && !body.text().contains("<inclusion-author>"), "{}", body.text());
     }
 
     #[test]
@@ -2014,9 +2007,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut v = collected(dir.path());
         v.edit("Collected", vec![typing(19, "\nAfterword.")], 12_000).unwrap();
-        let (body, header, blocks) = v.typeset_input("Collected", None, 12_100).unwrap();
+        let (body, header) = v.typeset_input("Collected", None, 12_100).unwrap();
         let mut t = crate::typeset::Typesetter::new(false);
-        let c = t.compile_body("c", Path::new("none"), &header, body, blocks);
+        let c = t.compile("c", Path::new("none"), &header, body);
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         // "Afterword." is after the Inclusion: its place on the pages and back gives the same spot.
         let at = "My introduction.\n\n\u{FFFC}\nAfter".encode_utf16().count();
@@ -2040,26 +2033,33 @@ mod tests {
     }
 
     #[test]
-    fn places_in_the_pages_trace_back_to_the_inclusions_character() {
-        let at: CharId = "00000001:1+0".parse().unwrap();
-        let s = Shown {
-            at, index: 2, target: None, name: None, label: "Rain".into(), chapter: None, missing: None,
-            plain: "Rain.".into(), typst: "#[\nRain.\n]".into(), version: None, language: String::new(), paragraphs: preamble::Paragraphs::Blank,
-            elements: Vec::new(), title: None, starts: 0, runs: Vec::new(), comments: Vec::new(), in_typst: Vec::new(), author: String::new(), split: None,
-            all_runs: Vec::new(), notes: Vec::new(), images: Vec::new(),
-        };
-        let (body, places) = typst_body(&format!("A\n{INCLUSION}\nB"), std::slice::from_ref(&s), false);
-        assert!(body.starts_with("A\n// ---- Included by wrtier") && body.ends_with("\nB"), "{body}");
-        assert_eq!(places, vec![Place { at: 2, len: body.encode_utf16().count() - 4, inclusion: true }]);
-
-        // At every line ending, the line endings around it are written twice too.
-        let (body, places) = typst_body(&format!("A\n{INCLUSION}\nB"), &[s], true);
-        assert!(body.starts_with("A\n\n// ---- Included by wrtier") && body.ends_with("\n\nB"), "{body}");
-        let len = places[1].len;
-        assert_eq!(places, vec![
-            Place { at: 1, len: 2, inclusion: false },
-            Place { at: 2, len, inclusion: true },
-            Place { at: 3, len: 2, inclusion: false },
-        ]);
+    fn an_inclusion_typed_before_another_leaves_it_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        v.create_work("Sun", 12_000).unwrap();
+        v.edit("Sun", vec![typing(0, "It was sunny.")], 12_100).unwrap();
+        v.close_work("Sun", 12_200);
+        // An Inclusion's character typed (pasted with other text, say) before the one there:
+        // only in the open burst, so it includes nothing yet.
+        v.edit("Collected", vec![typing(0, &format!("{INCLUSION}\n"))], 13_000).unwrap();
+        assert!(v.works["Collected"].doc.burst().is_some());
+        let (body, header) = v.typeset_input("Collected", None, 13_100).unwrap();
+        let (intro, block) = (body.text().find("My introduction.").unwrap(), body.text().find("// ---- Included by wrtier").unwrap());
+        assert!(body.text()[..intro].trim().is_empty() && intro < block, "nothing is written for it: {}", body.text());
+        let rain_at = format!("{INCLUSION}\nMy introduction.\n\n").encode_utf16().count();
+        assert!(body.text()[body.to_body(rain_at)..].contains("The rain had stopped."));
+        let mut t = crate::typeset::Typesetter::new(false);
+        let c = t.compile("c", Path::new("none"), &header, body);
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        let pages = squeezed(&t.page_texts("c"));
+        assert!(pages[0].starts_with("Myintroduction."), "nothing is shown before the introduction: {pages:?}");
+        assert!(pages.iter().skip(1).any(|p| p.contains("Therainhadstopped.")), "the story is after it: {pages:?}");
+        // The editor shows the story on its own character, and nothing on the new one.
+        let views = v.inclusions("Collected").unwrap();
+        assert_eq!(views.iter().map(|view| (view.at, view.label.as_str())).collect::<Vec<_>>(), vec![(rain_at, "Rain")]);
+        // Once it says what it includes, it shows that, and the story is still the story.
+        v.edit("Collected", vec![Op::Include { at: 0, work: "Sun".into(), chapter: None, target: None }], 14_000).unwrap();
+        let views = v.inclusions("Collected").unwrap();
+        assert_eq!(views.iter().map(|view| (view.at, view.label.as_str())).collect::<Vec<_>>(), vec![(0, "Sun"), (rain_at, "Rain")]);
     }
 }

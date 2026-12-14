@@ -58,7 +58,7 @@ pub fn prepare(input: &crate::vault::ExportInput, name: &str, plain: bool, embed
     let header = with_probe(&input.header);
     let options = typst_docx::Options {
         targets: targets(&input.header.elements, &input.made),
-        scope: Some((crate::vault::SCOPE_START.into(), crate::vault::SCOPE_END.into())),
+        scope: Some((wrtier::typst_body::SCOPE_START.into(), wrtier::typst_body::SCOPE_END.into())),
         metadata: typst_docx::Metadata { title, author: input.preamble.author.clone(), date: w3c(input.date_ms), seed: seed(&input.ident) },
         plain,
         comments: comments(input.comments.clone(), header.text.len()),
@@ -76,7 +76,7 @@ pub fn prepare(input: &crate::vault::ExportInput, name: &str, plain: bool, embed
 pub fn with_probe(header: &Header) -> Header {
     let mut h = header.clone();
     let at = h.text.rfind(HEADER_END).unwrap_or(h.text.len());
-    h.text.insert_str(at, &(typst_docx::probe::snippet() + &typst_docx::probe::scope_snippet(crate::vault::SCOPE_END)));
+    h.text.insert_str(at, &(typst_docx::probe::snippet() + &typst_docx::probe::scope_snippet(wrtier::typst_body::SCOPE_END)));
     h
 }
 

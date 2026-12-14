@@ -700,19 +700,19 @@ async fn get_inclusions(handle: AppHandle, id: String) -> Result<Vec<vault::Incl
 #[tauri::command]
 async fn compile_preview(handle: AppHandle, id: String, look: Option<String>, milestone: Option<String>) -> Result<typeset::Compiled, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let (text, header, blocks, fonts_dir) = with_app(&handle.state::<AppState>(), |app| {
+        let (body, header, fonts_dir) = with_app(&handle.state::<AppState>(), |app| {
             let vault = open_vault_of(app)?;
-            let (text, header, blocks) = match &milestone {
+            let (body, header) = match &milestone {
                 Some(m) => vault.typeset_input_at(&id, m, look.as_deref(), now_ms())?,
                 None => vault.typeset_input(&id, look.as_deref(), now_ms())?,
             };
-            Ok((text, header, blocks, vault.root.join("fonts")))
+            Ok((body, header, vault.root.join("fonts")))
         })?;
         let key = match &milestone {
             Some(m) => format!("{id}@{m}"),
             None => id,
         };
-        with_typesetter(&handle, |typesetter| Ok(typesetter.compile_body(&key, &fonts_dir, &header, text, blocks)))
+        with_typesetter(&handle, |typesetter| Ok(typesetter.compile(&key, &fonts_dir, &header, body)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -754,7 +754,7 @@ async fn export_pdf(handle: AppHandle, id: String, look: Option<String>, milesto
             };
             Ok((input, vault.root.join("fonts")))
         })?;
-        let pdf = with_typesetter(&handle, |typesetter| typesetter.export_pdf(&fonts_dir, &input.header, input.text, &input.places, input.date_ms, &input.ident))?;
+        let pdf = with_typesetter(&handle, |typesetter| typesetter.export_pdf(&fonts_dir, &input.header, input.body, input.date_ms, &input.ident))?;
         let name = id.rsplit('/').next().unwrap_or(&id);
         let file_name = match &look {
             Some(look) => format!("{name} ({look}).pdf"),
@@ -801,7 +801,7 @@ async fn export_docx(handle: AppHandle, id: String, look: Option<String>, plain:
         })?;
         let name = id.rsplit('/').next().unwrap_or(&id).to_string();
         let (header, options) = docx::prepare(&input, &name, plain, embed_fonts);
-        let made = with_typesetter(&handle, |typesetter| typesetter.export_docx(&fonts_dir, &header, input.text, &input.places, &options))?;
+        let made = with_typesetter(&handle, |typesetter| typesetter.export_docx(&fonts_dir, &header, input.body, &options))?;
         let file_name = match (&look, plain) {
             (_, true) => format!("{name} (prose only).docx"),
             (Some(look), false) => format!("{name} ({look}).docx"),
@@ -1095,12 +1095,12 @@ fn resolve_library(state: State<AppState>, copy: String, keep: library::Keep) ->
 #[tauri::command]
 async fn complete_at(handle: AppHandle, id: String, at: usize, explicit: bool, look: Option<String>) -> Result<Option<typeset::Completions>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let (text, header, blocks, fonts_dir) = with_app(&handle.state::<AppState>(), |app| {
+        let (body, header, fonts_dir) = with_app(&handle.state::<AppState>(), |app| {
             let vault = open_vault_of(app)?;
-            let (text, header, blocks) = vault.typeset_input(&id, look.as_deref(), now_ms())?;
-            Ok((text, header, blocks, vault.root.join("fonts")))
+            let (body, header) = vault.typeset_input(&id, look.as_deref(), now_ms())?;
+            Ok((body, header, vault.root.join("fonts")))
         })?;
-        with_typesetter(&handle, |typesetter| Ok(typesetter.complete(&id, &fonts_dir, &header, &text, &blocks, at, explicit)))
+        with_typesetter(&handle, |typesetter| Ok(typesetter.complete(&id, &fonts_dir, &header, body, at, explicit)))
     })
     .await
     .map_err(|e| e.to_string())?

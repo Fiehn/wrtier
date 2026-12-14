@@ -5,11 +5,15 @@ use std::collections::HashMap;
 use wrtier::change::{inclusion_record, INCLUSION};
 use wrtier::doc::Doc;
 use wrtier::ids::{CharId, DeviceId};
-use wrtier::storage::{self, Expansions};
-use wrtier::text_file::{collapse_inclusions, inclusion_block};
+use wrtier::storage;
+use wrtier::typst_body::{Included, Inclusion, Inclusions, TypstBody};
 
-/// A Work with two Inclusions between paragraphs of its own, saved with its Text file written.
-fn collection(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, Doc, Expansions) {
+/// The last line of an Inclusion's block in a Text file.
+const INCLUSION_END: &str = "// ---- End of the inclusion ----";
+
+/// A Work with two Inclusions between paragraphs of its own, saved with its Text file written;
+/// also each Inclusion's block as the file has it.
+fn collection(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, Doc, HashMap<CharId, String>) {
     let db = dir.join("Collected.db");
     let typ = dir.join("Collected.typ");
     let mut doc = Doc::new(DeviceId(1));
@@ -17,13 +21,23 @@ fn collection(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf,
     let mut changes = vec![doc.insert_local(0, &text, 1000)];
     let found = doc.inclusions();
     assert_eq!(found.len(), 2);
-    let mut blocks = HashMap::new();
+    let mut inclusions = Inclusions::new();
     for (i, &(id, _)) in found.iter().enumerate() {
         changes.push(doc.set_field_local(&inclusion_record(id), "work", &format!("story-{i}"), 1000));
-        blocks.insert(id, inclusion_block(id, &format!("Story {i}"), &format!("#[\nThe text of story {i}.\n]")));
+        let included = Included {
+            body: TypstBody::plain(&format!("The text of story {i}.")), key: format!("story-{i}"), language: String::new(),
+            heading: None, styles: Vec::new(), scope_name: format!("Story {i}"),
+        };
+        inclusions.insert(id, Inclusion { label: format!("Story {i}"), shown: Ok(included) });
     }
     storage::save(&db, &changes, &doc).unwrap();
-    storage::write_text_file_with(&db, &typ, &doc, "", &blocks, 1000).unwrap();
+    storage::write_text_file_with(&db, &typ, &doc, "", &inclusions, 1000).unwrap();
+    let file = std::fs::read_to_string(&typ).unwrap();
+    let blocks = found.iter().map(|&(id, _)| {
+        let start = file.find(&format!("// ---- Included by wrtier ({id})")).expect("its block");
+        let end = start + file[start..].find(INCLUSION_END).expect("its end") + INCLUSION_END.len();
+        (id, file[start..end].to_string())
+    }).collect();
     (db, typ, doc, blocks)
 }
 
@@ -73,20 +87,4 @@ fn a_block_moved_in_another_editor_keeps_what_it_includes() {
     // And it's saved: a fresh load agrees.
     let (_, loaded) = storage::load(&db, DeviceId(1)).unwrap();
     assert_eq!(loaded.field(&inclusion_record(loaded.inclusions()[0].0), "work"), Some("story-1"));
-}
-
-#[test]
-fn nested_blocks_collapse_to_the_outer_inclusion() {
-    let a: CharId = "00000001:1+0".parse().unwrap();
-    let b: CharId = "00000002:1+0".parse().unwrap();
-    let inner = inclusion_block(b, "Inner", "Deep.");
-    let outer = inclusion_block(a, "Outer", &format!("Start.\n{inner}\nEnd."));
-    let (text, named) = collapse_inclusions(&format!("One.\n{outer}\nTwo."));
-    assert_eq!(text, format!("One.\n{INCLUSION}\nTwo."));
-    assert_eq!(named, vec![Some(a)]);
-    // A block whose end line was deleted is left as text.
-    let broken = inclusion_block(a, "Outer", "Text.");
-    let broken = broken.rsplit_once('\n').unwrap().0;
-    let (text, named) = collapse_inclusions(&format!("{broken}\nMore."));
-    assert!(text.contains("Text.") && named.is_empty());
 }

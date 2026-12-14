@@ -410,7 +410,7 @@ pub fn named_in(text: &str) -> Vec<Range<usize>> {
 }
 
 /// A Typst string's contents for `s` (escaped).
-fn escaped(s: &str) -> String {
+pub(crate) fn escaped(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
@@ -422,50 +422,6 @@ pub const INCLUDED: &str = "/.included/";
 /// A Work ID as a folder name (IDs may hold `:` and `@`).
 pub fn included_key(work: &str) -> String {
     work.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
-}
-
-/// The Typst with every Image the Work's own text names (a name with no `/`) found in `folder`
-/// instead, and every included Work's (`INCLUDED`) in a folder of its own inside it: how the
-/// Text file reaches the copies beside it.
-pub fn into_folder(text: &str, folder: &str) -> String {
-    let prefix = format!("{}/", escaped(folder));
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for range in named_in(text) {
-        let name = &text[range.clone()];
-        if name.is_empty() {
-            continue;
-        }
-        if name.starts_with(INCLUDED) {
-            out.push_str(&text[last..range.start]);
-            out.push_str(&prefix);
-            last = range.start + INCLUDED.len();
-        } else if !name.contains('/') {
-            out.push_str(&text[last..range.start]);
-            out.push_str(&prefix);
-            last = range.start;
-        }
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-/// `into_folder` undone: names in `folder` (and no deeper) go back to being the Work's own.
-pub fn out_of_folder(text: &str, folder: &str) -> String {
-    let prefix = format!("{}/", escaped(folder));
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for range in named_in(text) {
-        let name = &text[range.clone()];
-        let Some(rest) = name.strip_prefix(&prefix) else { continue };
-        if rest.contains('/') || rest.is_empty() {
-            continue;
-        }
-        out.push_str(&text[last..range.start]);
-        last = range.start + prefix.len();
-    }
-    out.push_str(&text[last..]);
-    out
 }
 
 #[cfg(test)]
@@ -511,17 +467,6 @@ mod tests {
         let text = r#"#image("map.png", width: 80%) #my-image("no.png") #figure(std.image( "a\"b.svg"))"#;
         let names: Vec<&str> = named_in(text).into_iter().map(|r| &text[r]).collect();
         assert_eq!(names, vec!["map.png", r#"a\"b.svg"#]);
-    }
-
-    #[test]
-    fn the_text_file_reaches_the_copies_and_reads_back_unchanged() {
-        let text = "#image(\"map.png\")\n#image(\"/.included/w1/x.png\")\nimage text";
-        let filed = into_folder(text, "The \"Long\" Night.images");
-        assert_eq!(filed, "#image(\"The \\\"Long\\\" Night.images/map.png\")\n#image(\"The \\\"Long\\\" Night.images/w1/x.png\")\nimage text");
-        // An Inclusion's block is dropped when the file is read back: only the Work's own names
-        // need to come back.
-        let own = "#image(\"map.png\")\nimage text";
-        assert_eq!(out_of_folder(&into_folder(own, "The \"Long\" Night.images"), "The \"Long\" Night.images"), own);
     }
 
     #[test]
