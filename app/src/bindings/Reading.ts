@@ -9,8 +9,4 @@ export type Reading = { "kind": "unchanged" } | { "kind": "text", id: string, na
 /**
  * Its Comments on its own text (not Detached ones, nor Work comments), ranges in `text`.
  */
-highlights: Array<CommentHighlight>, 
-/**
- * The Author's own Story elements it has (its Preamble's).
- */
-elements: Array<string>, } | { "kind": "unreadable", id: string, name: string, identity: string | null, reason: string, };
+highlights: Array<CommentHighlight>, } | { "kind": "unreadable", id: string, name: string, identity: string | null, reason: string, };

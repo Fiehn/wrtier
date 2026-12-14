@@ -1102,15 +1102,27 @@ impl Vault {
     }
 
     /// What the Preamble dialog shows: the Preamble, and the other Device's raw Typst if two
-    /// Devices edited it without seeing each other's edit.
+    /// Devices edited it without seeing each other's edit. Also how a Work is set up (the
+    /// interface's WorkSetup), asked every few seconds for a Work read beside: one that isn't
+    /// open is read through the cache the Reading panel and Inclusions use, so its `.db` is read
+    /// again only when the file changed.
     pub fn preamble_for_dialog(&mut self, id: &str, now_ms: u64) -> Result<PreambleView, String> {
         let view = |doc: &Doc| PreambleView { preamble: Preamble::of(doc), raw_other: Preamble::raw_lost(doc) };
         if self.works.contains_key(&self.current_id(id)) {
             return self.with_work(id, now_ms, |w, _| Ok(view(&w.doc)));
         }
         let (db, _) = self.paths(id)?;
+        let key = (db.clone(), String::new());
+        let stamp = file_stamp(&db); // from just before it's read
+        if let Some((seen, doc)) = self.included_docs.get(&key) {
+            if stamp.is_some() && seen == stamp {
+                return Ok(view(&doc));
+            }
+        }
         let (_, doc) = storage::load(&db, self.device).map_err(err)?;
-        Ok(view(&doc))
+        let shown = view(&doc);
+        self.included_docs.insert(key, stamp, std::sync::Arc::new(doc));
+        Ok(shown)
     }
 
     /// Changes a Work's Preamble (from the dialog), recording the library files it now uses.
@@ -1704,6 +1716,8 @@ mod tests {
         let mut vault = open(dir.path());
         vault.create_work("Rain", 1000).unwrap();
         vault.close_work("Rain", 1500);
+        let before = vault.preamble("Rain", 1600).unwrap(); // asked every few seconds while it's read beside
+        assert_eq!(vault.preamble("Rain", 1700).unwrap(), before);
         let p = Preamble { looks: vec!["Manuscript".into(), "Paperback".into()], title: "Rain".into(), language: "en".into(), ..Preamble::default() };
         assert_eq!(vault.set_preamble("Rain", &p, 2000).unwrap(), None);
         assert_eq!(vault.preamble("Rain", 2000).unwrap(), p);

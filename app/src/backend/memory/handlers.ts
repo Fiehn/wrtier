@@ -344,7 +344,7 @@ export const handlers: Handlers = {
     const highlights = vault.readingMarks[work] ?? [];
     const stamp = `${vault.changes}:${JSON.stringify(highlights)}`;
     if (known === stamp) return { kind: "unchanged" };
-    return { kind: "text", id: work, name, identity: `id-${name}`, stamp, text, inclusions: [], highlights, elements: [] };
+    return { kind: "text", id: work, name, identity: `id-${name}`, stamp, text, inclusions: [], highlights };
   },
 
   // ---- An open Work ----

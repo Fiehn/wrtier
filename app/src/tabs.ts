@@ -143,8 +143,6 @@ class Tab {
   notice: string | null;
   /** Its Comments, as Rust last gave them. */
   highlights: CommentHighlight[] = [];
-  /** The Mods in use in it on this Device, and what they were told (their IDs, its language and the settings), as last set. */
-  mods = "";
   /** Does it (maybe) have Inclusions? Then they're asked for again now and then, to stay live. */
   hasInclusions = false;
   private fetchingInclusions = false;
@@ -771,20 +769,12 @@ export class Tabs {
     view.focus();
   }
 
-  /** The Mods in use in a Work on this Device changed, or what they're told (its language, the settings): its editor follows. */
+  /** Sets up a Work's editor's Mods again: the Mods in use in it on this Device, told its language and the settings (WorkSetup says when). */
   setMods(id: string, mods: Mod[], ctx: ModContext) {
     const tab = this.find(id);
     if (!tab?.isWork) return;
-    const key = JSON.stringify([mods.map((m) => m.id), ctx.language, ctx.settings.vault, ctx.settings.work]);
-    if (key === tab.mods) return;
-    tab.mods = key;
     tab.view.dispatch({ effects: modsCompartment.reconfigure(modExtensions(mods, ctx)) });
     tab.sync.setMarking(makesMarks(mods));
-  }
-
-  /** Forgets what every Work's Mods were last told, so the next `setMods` sets them up again (a Dictionary changed). */
-  forgetMods() {
-    for (const tab of this.open) tab.mods = "";
   }
 
   /** Asks the Vault again where a Work's Dismissed Marks are (some were shown again). */

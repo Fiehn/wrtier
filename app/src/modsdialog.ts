@@ -61,11 +61,12 @@ function unknownRows(ids: string[]): HTMLElement[] {
 }
 
 /**
- * Opens the dialog for the Work `id`, in `language` (from its Preamble). `changed` runs after every change, with the state as
- * Rust saved it (the Work's editor follows at once); `settingsChanged` after a Mod's own
- * setting changed, or its Dismissed Marks were shown again. Resolves when it's closed.
+ * Opens the dialog for the Work `id`, in `language` (from its Preamble). `changed` runs after
+ * every switch saved (the Work's editor, and every Work a hidden Mod is in, follow at once);
+ * `settingsChanged` after a Mod's own setting changed, or its Dismissed Marks were shown again.
+ * Resolves when it's closed.
  */
-export async function openMods(id: string, name: string, language: string, changed: (state: Mods) => void, settingsChanged: () => void): Promise<void> {
+export async function openMods(id: string, name: string, language: string, changed: () => void, settingsChanged: () => void): Promise<void> {
   const dialog = $<HTMLDialogElement>("mods");
   const list = $("mods-list");
   const error = $("mods-error");
@@ -97,7 +98,7 @@ export async function openMods(id: string, name: string, language: string, chang
     job()
       .then((next) => {
         state = next;
-        changed(state);
+        changed();
         render();
       })
       .catch((e) => {

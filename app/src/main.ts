@@ -31,9 +31,7 @@ import { ensureFilesAccess, onAndroid } from "./android";
 import { PhoneLayout } from "./phone";
 import { PanelSizes, setFramed } from "./panelsizes";
 import { openMods } from "./modsdialog";
-import { inUse, modExtensions, modNamed, noSettings, type ModContext } from "./mods";
-import type { ModSettings } from "./bindings/ModSettings";
-import type { Mods } from "./bindings/Mods";
+import { makesMarks, modExtensions, modNamed, noSettings } from "./mods";
 import { LEVEL_NAMES, type MarkCounts, type MarkLevel } from "./marks";
 import { ChapterList } from "./chapterlist";
 import { CountLine } from "./countline";
@@ -45,7 +43,7 @@ import { FindInVault, type VaultWork } from "./findinvault";
 import { ReadingPanel } from "./reading";
 import { $, act, ask, askText, clearError, confirmAsk, offer, onUpdatesAsked, showError, showProblems, SYMBOLS, symbolButton, wireCloseButtons, closeDialogsOnClickOutside } from "./ui";
 import { PreambleActions } from "./preambleactions";
-import { elementInfos, WorkSetup } from "./worksetup";
+import { WorkSetup } from "./worksetup";
 import { VaultBrowser } from "./vaultbrowser";
 import type { Entry } from "./bindings/Entry";
 import { MovingWorks } from "./movingworks";
@@ -117,7 +115,6 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
   },
   closed: (id) => {
     preview.forget(id);
-    modsOf.delete(id);
     workSetup.forget(id);
     readingPanel.tabClosed(id);
   },
@@ -158,7 +155,7 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
   longPressSelects: onAndroid,
   stopRule: (id, mark) => act(async () => {
     await backend.set_mod_setting({ scope: "work", id, key: `${mark.mod}.rule.${mark.rule}`, value: "off" });
-    await refreshMods(id);
+    await workSetup.refresh(id);
   }),
   markCounts: (id, counts) => {
     markCountsOf.set(id, counts);
@@ -198,7 +195,7 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
 const readingPanel: ReadingPanel = new ReadingPanel({
   tabView: (id) => tabs.viewOf(id),
   tabHighlights: (id) => tabs.highlightsOf(id),
-  elements: async (id, names) => elementInfos(library.items, library.builtIn, names ?? (await backend.get_preamble({ id })).preamble.elements),
+  read: (id) => workSetup.read(id),
   writeIn: (id, at) => act(async () => {
     await openWork(id, at);
     await tabs.reveal(id, at, at); // also when it was open already
@@ -411,8 +408,7 @@ function openAnnotation(id: string, annotation: string, owner: string) {
 
 /** The Work's Mods in use here, for an Annotation's editor: they check its text in the Work's language. */
 function annotationMods(id: string) {
-  const state = modsOf.get(id);
-  return state ? modExtensions(inUse(state), modContext(id)) : [];
+  return modExtensions(workSetup.modsInUse(id), workSetup.modContext(id));
 }
 
 /** An Annotation was made, changed or deleted in `id`: its Inclusions and the Footnotes tab follow. */
@@ -599,10 +595,10 @@ const marksPanel = new MarksPanel($("marks-list"), {
 const prosePanel = new ProsePanel($("prose-pane"), {
   view: () => (tabs.activeIsWork ? tabs.viewOf(tabs.active!) : null),
   work: () => (tabs.activeIsWork ? tabs.active : null),
-  language: () => (tabs.activeIsWork ? languageOf.get(tabs.active!) ?? "" : ""),
-  settings: () => (tabs.activeIsWork ? modSettingsOf.get(tabs.active!) ?? noSettings() : noSettings()),
+  language: () => (tabs.activeIsWork ? workSetup.of(tabs.active!)?.language ?? "" : ""),
+  settings: () => (tabs.activeIsWork ? workSetup.of(tabs.active!)?.settings ?? noSettings() : noSettings()),
   setSetting: (key, value) => {
-    if (tabs.activeIsWork) modContext(tabs.active!).setSetting("work", key, value);
+    if (tabs.activeIsWork) workSetup.modContext(tabs.active!).setSetting("work", key, value);
   },
   includedOf: () => (tabs.activeIsWork ? tabs.includedOf(tabs.active!) : []),
 });
@@ -901,7 +897,6 @@ async function removeLibraryItem(item: LibraryItem) {
   await backend.trash_library({ path: item.path });
   await library.refresh();
   await workSetup.refresh();
-  await readingPanel.elementsChanged();
 }
 
 async function openLibraryFile(path: string, title: string = library.titleOf(path)): Promise<void> {
@@ -913,66 +908,33 @@ async function openLibraryFile(path: string, title: string = library.titleOf(pat
 // preview uses the library's versions, so it's compiled again too.
 backend.on("library-changed", () => {
   library.refresh()
-    .then(() => Promise.all([workSetup.refresh(), readingPanel.elementsChanged()]))
+    .then(() => workSetup.refresh())
     .then(() => findInVault.libraryChanged())
     .catch(showError);
   void tabs.libraryChanged();
   void preview.preambleChanged(tabs.activeIsWork ? tabs.active : null);
 });
 
-// ---- A Work's Mods ----
+// ---- How each open Work is set up: its Preamble's facts and its Mods ----
 
-/** Each open Work's Mods, as last asked (its own, and which this Device hides). */
-const modsOf = new Map<string, Mods>();
+/** How each open Work, and the Work being read, is set up (worksetup.ts): its editor and the Reading panel are told when that changes. */
+const workSetup = new WorkSetup({
+  editors: tabs,
+  reader: readingPanel,
+  library,
+  error: showError,
+  // The Mod views and the Prose stats of the Work in front follow its Mods, its language and the settings.
+  modsChanged: (id) => {
+    if (id !== tabs.active) return;
+    showModViews();
+    prosePanel.settingsChanged();
+  },
+});
 
 /** Is this Mod at work in this Work on this Device? */
-const modInUse = (id: string, mod: string) => inUse(modsOf.get(id) ?? { work: [], newWorks: [], vault: [], hidden: [] }).some((m) => m.id === mod);
+const modInUse = (id: string, mod: string) => workSetup.modsInUse(id).some((m) => m.id === mod);
 /** Does a Work have a Mod in use here that makes Marks (the Marks tab is offered)? */
-const marking = (id: string) => inUse(modsOf.get(id) ?? { work: [], newWorks: [], vault: [], hidden: [] }).some((m) => m.marks);
-
-/** Each open Work's Mods' settings, and its language, as last asked: what its Mods are told. */
-const modSettingsOf = new Map<string, ModSettings>();
-const languageOf = new Map<string, string>();
-
-function setModsOf(id: string, state: Mods) {
-  modsOf.set(id, state);
-  tabs.setMods(id, inUse(state), modContext(id));
-  if (id === tabs.active) showModViews();
-}
-
-/** What a Work's Mods are told: its language, the settings, and how to change one. */
-function modContext(id: string): ModContext {
-  return {
-    language: languageOf.get(id) ?? "",
-    settings: modSettingsOf.get(id) ?? noSettings(),
-    setSetting: (scope, key, value) => act(async () => {
-      await backend.set_mod_setting({ scope, id: scope === "work" ? id : null, key, value });
-      await refreshMods(scope === "work" ? id : undefined); // the Vault's settings are every Work's
-    }),
-  };
-}
-
-/** Tells each open Work's editor (or just `only`) which Mods are in use in it on this Device, and what they need to know. */
-async function refreshMods(only?: string) {
-  for (const id of tabs.works) {
-    if (only && id !== only) continue;
-    try {
-      const [mods, settings, { preamble }] = await Promise.all([
-        backend.get_mods({ id }),
-        backend.get_mod_settings({ id }),
-        backend.get_preamble({ id }),
-      ]);
-      // Prose stats are worked out again only if what they're worked out with changed.
-      const was = JSON.stringify([modSettingsOf.get(id)?.work, languageOf.get(id)]);
-      modSettingsOf.set(id, settings);
-      languageOf.set(id, preamble.language);
-      setModsOf(id, mods);
-      if (id === tabs.active && was !== JSON.stringify([settings.work, preamble.language])) prosePanel.settingsChanged();
-    } catch {
-      // renamed or gone meanwhile: its tab says so, and the next refresh finds it
-    }
-  }
-}
+const marking = (id: string) => makesMarks(workSetup.modsInUse(id));
 
 // ---- Marks (marks.ts): how many of each kind the Work in front has ----
 
@@ -1013,19 +975,19 @@ function showMarkCounts() {
 
 // A Dictionary was downloaded, updated or removed (spellmod.ts): every Spellchecker looks again.
 window.addEventListener("wrtier-dictionaries-changed", () => {
-  tabs.forgetMods();
   proseAnalyst.forgetCommon(); // a Dictionary brings its common words
-  void refreshMods();
-  prosePanel.settingsChanged();
+  workSetup.remakeMods();
 });
 
 async function editMods(id: string) {
-  await openMods(id, id.split("/").pop() ?? id, languageOf.get(id) ?? "", (state) => setModsOf(id, state), () => {
-    // The Vault's settings (the Speech verbs) are every Work's; Dismissed Marks shown again come back.
-    void refreshMods();
+  // A Mod switched for this Work, or hidden on this Device (every Work that has it), and the
+  // Vault's settings (the Speech verbs), are every open Work's to follow; Dismissed Marks shown
+  // again come back.
+  await openMods(id, id.split("/").pop() ?? id, workSetup.of(id)?.language ?? "", () => void workSetup.refresh(), () => {
+    void workSetup.refresh();
     tabs.requestDismissed(id);
   });
-  await refreshMods(); // hiding a Mod on this Device changes every Work that has it
+  await workSetup.refresh(); // and once more on closing: the poll waits while a dialog is open
 }
 
 /**
@@ -1045,14 +1007,15 @@ function modCommand(id: string, command: CommandId): boolean {
     }
   }
   const name = id.split("/").pop() ?? id;
-  if (modsOf.get(id)?.work.includes(mod.id)) {
+  if (workSetup.of(id)?.mods.work.includes(mod.id)) {
     offer(`The ${mod.name} is hidden on this device.`, "Show it", async () => {
       await backend.set_mod_hidden({ name: mod.id, hidden: false });
-      await refreshMods();
+      await workSetup.refresh(); // every Work that has it
     });
   } else {
     offer(`The ${mod.name} isn't on ${name}.`, "Add it", async () => {
-      setModsOf(id, await backend.set_mod({ id, name: mod.id, on: true }));
+      await backend.set_mod({ id, name: mod.id, on: true });
+      await workSetup.refresh(id);
     });
   }
   return true;
@@ -1127,17 +1090,12 @@ window.setInterval(() => tabs.refreshInclusions(), 2000);
 
 // ---- A Work's Preamble ----
 
-/** How each open Work is set up from its Preamble (worksetup.ts): its editor is told when that changes. */
-const workSetup = new WorkSetup({ editors: tabs, library, error: showError });
-
 const preambleActions: PreambleActions = new PreambleActions({
   tabs,
   library,
   preview,
-  readingPanel,
   workSetup,
   dialog: new PreambleDialog(ask),
-  refreshMods: (id) => refreshMods(id),
   openLibraryFile: (path) => openLibraryFile(path),
 });
 
@@ -1149,7 +1107,6 @@ async function openWork(id: string, cursor?: number, restoring = false) {
   const work = await backend.open_work({ id });
   await tabs.add(work, cursor);
   await workSetup.open(work.id);
-  await refreshMods(work.id);
   if (work.problems.length > 0) showProblems(work.problems);
   await browser.refresh(); // a Text file may have become a Work
 }
@@ -1210,7 +1167,7 @@ async function refreshQuietly() {
   if (!browser.isOpen || document.querySelector("dialog[open]")) return;
   try {
     await browser.refresh();
-    await refreshMods(); // another Device may have changed them
+    await workSetup.refresh(); // another Device may have changed an open Work's Mods or their settings
     void findInVault.refresh(); // Works synced in, renamed or trashed: its list catches up
     remember();
   } catch (e) {
@@ -1250,7 +1207,6 @@ async function showFound(id: string, from: number, to: number, focus: boolean) {
     const work = await backend.open_work({ id });
     await tabs.addPassing(work, focus);
     await workSetup.open(work.id);
-    await refreshMods(work.id);
     if (work.problems.length > 0) showProblems(work.problems);
     if (browser.entries.some((e) => e.id === id && e.kind === "newWork")) await browser.refresh(); // it has a History now
   }

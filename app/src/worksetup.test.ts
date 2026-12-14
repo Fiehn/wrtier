@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 import { EditorState, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { backend } from "./backend";
 import { memory } from "./backend/memory";
 import type { LibraryItem } from "./bindings/LibraryItem";
 import type { Preamble } from "./bindings/Preamble";
+import type { Mod, ModContext } from "./mods";
 import { changingParagraphs, paragraphSettingEffects, proseOf } from "./paragraphview";
 import { WorkSync } from "./sync";
 import { WorkSetup } from "./worksetup";
@@ -27,13 +28,26 @@ function rain(preamble: Partial<Preamble> = {}, text = "The rain had stopped.\nG
   };
 }
 
-/** A WorkSetup whose editors note what they're told, and whose errors are noted too. */
+/** A Reading panel that shows none of the Works here. */
+const noReader = () => ({ setParagraphs: vi.fn(), setElements: vi.fn() });
+
+/** A WorkSetup whose editors and Reading panel note what they're told, and whose errors are noted too. */
 function setup() {
-  const editors = { setParagraphs: vi.fn(), setElements: vi.fn() };
+  const editors = { setParagraphs: vi.fn(), setElements: vi.fn(), setMods: vi.fn() };
+  const reader = { setParagraphs: vi.fn(), setElements: vi.fn() };
   const error = vi.fn();
-  const workSetup = new WorkSetup({ editors, library, error });
-  return { workSetup, editors, error };
+  const modsChanged = vi.fn();
+  const workSetup = new WorkSetup({ editors, reader, library, error, modsChanged });
+  return { workSetup, editors, reader, error, modsChanged };
 }
+
+/** The Mods a Work's editor was last told it has in use, by ID. */
+const lastMods = (editors: { setMods: Mock }, id: string) =>
+  (editors.setMods.mock.calls.filter(([to]) => to === id).slice(-1)[0]?.[1] as Mod[] | undefined)?.map((m) => m.id);
+
+/** What a Work's Mods were last told (its language, the settings). */
+const lastContext = (editors: { setMods: Mock }, id: string) =>
+  editors.setMods.mock.calls.filter(([to]) => to === id).slice(-1)[0]?.[2] as ModContext | undefined;
 
 /** The Preamble as another Device's Sync would bring it in: the open Work's Preamble count goes up. */
 function anotherDeviceSets(preamble: Partial<Preamble>) {
@@ -61,6 +75,7 @@ function editorOf(id: string, workSetup: () => WorkSetup) {
   const editors = {
     setParagraphs: vi.fn((_: string, atLine: boolean) => view.dispatch({ effects: paragraphSettingEffects(view.state, atLine) })),
     setElements: vi.fn(),
+    setMods: vi.fn(),
   };
   const type = (at: number, text: string) => view.dispatch({ changes: { from: at, insert: text }, userEvent: "input.type" });
   /** The Paragraphs the editor's text reads as, for the Mods and the counts. */
@@ -72,32 +87,45 @@ function editorOf(id: string, workSetup: () => WorkSetup) {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("WorkSetup", () => {
-  it("opening a Work fetches its Preamble and pushes its setup to its editor once", async () => {
+  it("opening a Work fetches its Preamble and Mods and pushes its setup to its editor once", async () => {
     rain({ paragraphs: "line", elements: ["letter"], language: "da" });
-    const { workSetup, editors } = setup();
+    memory.vault.mods.Rain = ["spellcheck", "chapters"];
+    memory.vault.modSettings.work.Rain = { "spellcheck.names": "off" };
+    const { workSetup, editors, modsChanged } = setup();
     await workSetup.open("Rain");
     expect(editors.setParagraphs.mock.calls).toEqual([["Rain", true]]);
     expect(editors.setElements.mock.calls).toEqual([["Rain", [
       { name: "part", title: "Part", shownAs: "heading", inWork: true },
       { name: "letter", title: "Letter", shownAs: "block", inWork: true },
     ]]]);
+    expect(editors.setMods).toHaveBeenCalledTimes(1);
+    expect(lastMods(editors, "Rain")).toEqual(["chapters", "spellcheck"]); // in the Mods list's order
+    expect(lastContext(editors, "Rain")).toMatchObject({ language: "da", settings: { work: { "spellcheck.names": "off" } } });
+    expect(modsChanged.mock.calls).toEqual([["Rain"]]);
     expect(workSetup.of("Rain")).toEqual({
       atEveryLine: true,
       elements: editors.setElements.mock.calls[0][1],
       language: "da",
+      mods: { work: ["spellcheck", "chapters"], newWorks: [], vault: [], hidden: [] },
+      settings: { vault: {}, work: { "spellcheck.names": "off" }, newWorks: {}, dismissed: {} },
     });
     expect(workSetup.of("Snow")).toBeNull();
+    expect(workSetup.modsInUse("Snow")).toEqual([]);
   });
 
-  it("a refresh that finds nothing changed pushes nothing", async () => {
+  it("a refresh that finds nothing changed pushes nothing, and doesn't set up the editor's Mods again", async () => {
     rain({ paragraphs: "line" });
-    const { workSetup, editors } = setup();
+    memory.vault.mods.Rain = ["spellcheck"];
+    const { workSetup, editors, modsChanged } = setup();
     await workSetup.open("Rain");
     await workSetup.refresh("Rain");
     await workSetup.refresh();
     expect(memory.calls("get_preamble")).toHaveLength(3);
+    expect(memory.calls("get_mods")).toHaveLength(3);
     expect(editors.setParagraphs).toHaveBeenCalledTimes(1);
     expect(editors.setElements).toHaveBeenCalledTimes(1);
+    expect(editors.setMods).toHaveBeenCalledTimes(1);
+    expect(modsChanged).toHaveBeenCalledTimes(1);
   });
 
   it("a refresh pushes only what changed", async () => {
@@ -114,8 +142,8 @@ describe("WorkSetup", () => {
   it("a refresh after the Style library changed pushes the Story elements as they now look", async () => {
     rain();
     const items = [element("part", "heading")];
-    const editors = { setParagraphs: vi.fn(), setElements: vi.fn() };
-    const workSetup = new WorkSetup({ editors, library: { items, builtIn: ["part"] }, error: vi.fn() });
+    const editors = { setParagraphs: vi.fn(), setElements: vi.fn(), setMods: vi.fn() };
+    const workSetup = new WorkSetup({ editors, reader: noReader(), library: { items, builtIn: ["part"] }, error: vi.fn(), modsChanged: vi.fn() });
     await workSetup.open("Rain");
     items.push(element("letter"));
     await workSetup.refresh();
@@ -156,6 +184,29 @@ describe("WorkSetup", () => {
     expect(workSetup.of("Rain")).toEqual(held);
     expect(editors.setParagraphs).toHaveBeenCalledTimes(1);
     expect(editors.setElements).toHaveBeenCalledTimes(1);
+    expect(editors.setMods).toHaveBeenCalledTimes(1);
+  });
+
+  it("a Work whose fetch keeps failing, poll after poll, shows its error once, until a fetch works again", async () => {
+    rain();
+    memory.vault.texts.Snow = "It snowed.";
+    const { workSetup, error } = setup();
+    await workSetup.open("Rain");
+    await workSetup.open("Snow");
+    let locked = true;
+    memory.handle("get_mods", ({ id }, vault) => {
+      if (locked && id === "Rain") throw "vault.db couldn't be read: it's locked.";
+      return { work: vault.mods[id!] ?? [], newWorks: [], vault: [], hidden: [] };
+    });
+    for (let poll = 0; poll < 3; poll++) await workSetup.refresh();
+    expect(error.mock.calls).toEqual([["vault.db couldn't be read: it's locked."]]);
+
+    locked = false;
+    await workSetup.refresh();
+    locked = true;
+    await workSetup.refresh();
+    await workSetup.refresh("Rain");
+    expect(error).toHaveBeenCalledTimes(2); // failing again after working is said again, once
   });
 
   it("an answer overtaken by a later refresh is dropped", async () => {
@@ -181,12 +232,76 @@ describe("WorkSetup", () => {
   });
 });
 
+describe("a Work's Mods", () => {
+  it("a Mod switched on for the Work on another Device appears in its editor after the poll's refresh", async () => {
+    rain();
+    memory.vault.mods.Rain = ["counts"];
+    const { workSetup, editors, modsChanged } = setup();
+    await workSetup.open("Rain");
+    expect(lastMods(editors, "Rain")).toEqual(["counts"]);
+    expect(modsChanged.mock.calls).toEqual([["Rain"]]);
+
+    memory.vault.mods.Rain = ["counts", "spellcheck"]; // synced in from another Device
+    await workSetup.refresh(); // the 10-second poll
+    expect(lastMods(editors, "Rain")).toEqual(["counts", "spellcheck"]);
+    expect(lastContext(editors, "Rain")?.language).toBe("en");
+    expect(workSetup.modsInUse("Rain").map((m) => m.id)).toEqual(["counts", "spellcheck"]);
+    expect(modsChanged.mock.calls).toEqual([["Rain"], ["Rain"]]);
+  });
+
+  it("a Mod setting changed for the Vault, from one Work's editor, reaches every open Work", async () => {
+    rain();
+    memory.vault.texts.Snow = "It snowed.";
+    memory.vault.mods = { Rain: ["dialogue"], Snow: ["dialogue"] };
+    const { workSetup, editors } = setup();
+    await workSetup.open("Rain");
+    await workSetup.open("Snow");
+    lastContext(editors, "Rain")!.setSetting("vault", "dialogue.verbs", "said,asked");
+    await vi.waitFor(() => expect(editors.setMods).toHaveBeenCalledTimes(4));
+    expect(lastContext(editors, "Rain")?.settings.vault).toEqual({ "dialogue.verbs": "said,asked" });
+    expect(lastContext(editors, "Snow")?.settings.vault).toEqual({ "dialogue.verbs": "said,asked" });
+    expect(workSetup.of("Snow")?.settings.vault).toEqual({ "dialogue.verbs": "said,asked" });
+
+    // One for this Work alone reaches only it.
+    lastContext(editors, "Snow")!.setSetting("work", "dialogue.rule.x", "off");
+    await vi.waitFor(() => expect(editors.setMods).toHaveBeenCalledTimes(5));
+    expect(lastContext(editors, "Snow")?.settings.work).toEqual({ "dialogue.rule.x": "off" });
+    expect(memory.calls("get_mods").filter(({ id }) => id === "Rain")).toHaveLength(2);
+  });
+
+  it("a Mod hidden on this Device leaves every open Work that has it", async () => {
+    rain();
+    memory.vault.texts.Snow = "It snowed.";
+    memory.vault.mods = { Rain: ["spellcheck", "counts"], Snow: ["spellcheck"] };
+    const { workSetup, editors } = setup();
+    await workSetup.open("Rain");
+    await workSetup.open("Snow");
+    await backend.set_mod_hidden({ name: "spellcheck", hidden: true });
+    await workSetup.refresh();
+    expect(lastMods(editors, "Rain")).toEqual(["counts"]);
+    expect(lastMods(editors, "Snow")).toEqual([]);
+    expect(workSetup.of("Rain")?.mods.work).toEqual(["spellcheck", "counts"]); // the Work still has it
+  });
+
+  it("a Dictionary changing makes every open Work's Mods again, though nothing held changed", async () => {
+    rain();
+    memory.vault.mods.Rain = ["spellcheck"];
+    const { workSetup, editors, modsChanged } = setup();
+    await workSetup.open("Rain");
+    workSetup.remakeMods();
+    expect(editors.setMods).toHaveBeenCalledTimes(2);
+    expect(lastMods(editors, "Rain")).toEqual(["spellcheck"]);
+    expect(modsChanged).toHaveBeenCalledTimes(2);
+    expect(memory.calls("get_mods")).toHaveLength(1); // nothing fetched
+  });
+});
+
 describe("a Preamble changed by any route reaches the open Work's editor", () => {
   it("a WorkState whose Preamble count went up re-fetches and reconfigures the Paragraph setting and Story elements", async () => {
     rain();
     let workSetup!: WorkSetup;
     const editor = editorOf("Rain", () => workSetup);
-    workSetup = new WorkSetup({ editors: editor.editors, library, error: vi.fn() });
+    workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn() });
     await workSetup.open("Rain");
     expect(editor.paragraphs()).toEqual(["The rain had stopped.\nGulls circled."]);
 
@@ -206,11 +321,30 @@ describe("a Preamble changed by any route reaches the open Work's editor", () =>
     expect(memory.calls("get_preamble")).toHaveLength(fetched);
   });
 
+  it("a language changed with the Preamble count going up reaches the Mods at once, not at the next poll", async () => {
+    rain({ language: "en" });
+    memory.vault.mods.Rain = ["dialogue"];
+    let workSetup!: WorkSetup;
+    const editor = editorOf("Rain", () => workSetup);
+    workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn() });
+    await workSetup.open("Rain");
+    expect(lastContext(editor.editors, "Rain")?.language).toBe("en");
+
+    anotherDeviceSets({ language: "da" }); // taken in by a Sync
+    editor.type(0, "Then ");
+    await editor.sync.idle();
+    await settle();
+    expect(editor.editors.setMods).toHaveBeenCalledTimes(2);
+    expect(lastContext(editor.editors, "Rain")?.language).toBe("da");
+    expect(lastMods(editor.editors, "Rain")).toEqual(["dialogue"]);
+    expect(editor.editors.setParagraphs).toHaveBeenCalledTimes(1); // only what changed
+  });
+
   it("a Revert of the Preamble dialog's Change takes the Paragraph setting back, and the editor reads its prose by it at once", async () => {
     rain();
     let workSetup!: WorkSetup;
     const editor = editorOf("Rain", () => workSetup);
-    workSetup = new WorkSetup({ editors: editor.editors, library, error: vi.fn() });
+    workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn() });
     await workSetup.open("Rain");
     const { preamble } = memory.vault.preambles.Rain;
     await backend.set_preamble({ id: "Rain", preamble: { ...preamble, paragraphs: "line" } }); // the Preamble dialog, in another window
@@ -231,5 +365,104 @@ describe("a Preamble changed by any route reaches the open Work's editor", () =>
     await editor.sync.idle();
     await settle();
     expect(editor.paragraphs()).toEqual(["The rain had stopped.", "Gulls circled."]);
+  });
+});
+
+describe("the Reading panel", () => {
+  it("shows a Work that isn't open in a tab with its Paragraph setting and Story elements, and only its Preamble is fetched", async () => {
+    rain({ paragraphs: "line", elements: ["letter"] });
+    const { workSetup, editors, reader } = setup();
+    await workSetup.read("Rain");
+    expect(reader.setParagraphs.mock.calls).toEqual([["Rain", true]]);
+    expect(reader.setElements.mock.calls).toEqual([["Rain", [
+      { name: "part", title: "Part", shownAs: "heading", inWork: true },
+      { name: "letter", title: "Letter", shownAs: "block", inWork: true },
+    ]]]);
+    // It has no editor here, and no Mods at work.
+    expect(editors.setParagraphs).not.toHaveBeenCalled();
+    expect(editors.setElements).not.toHaveBeenCalled();
+    expect(editors.setMods).not.toHaveBeenCalled();
+    expect(memory.calls("get_mods")).toEqual([]);
+    expect(memory.calls("get_mod_settings")).toEqual([]);
+  });
+
+  it("follows a Paragraph setting changed in the Vault after the poll's refresh, and is told only that", async () => {
+    rain();
+    const { workSetup, reader } = setup();
+    await workSetup.read("Rain");
+    memory.vault.preambles.Rain.preamble.paragraphs = "line"; // the Preamble dialog, or a Sync, while it isn't open
+    await workSetup.refresh(); // the 10-second poll
+    expect(reader.setParagraphs.mock.calls).toEqual([["Rain", false], ["Rain", true]]);
+    expect(reader.setElements).toHaveBeenCalledTimes(1);
+  });
+
+  it("showing another Work holds that Work's setup, and drops the last one's", async () => {
+    rain({ paragraphs: "line" });
+    memory.vault.texts.Snow = "It snowed.";
+    const { workSetup, reader } = setup();
+    await workSetup.read("Rain");
+    await workSetup.read("Snow");
+    expect(reader.setParagraphs.mock.calls).toEqual([["Rain", true], ["Snow", false]]);
+    await workSetup.refresh(); // the poll: Rain isn't fetched any more
+    expect(memory.calls("get_preamble").map(({ id }) => id)).toEqual(["Rain", "Snow", "Snow"]);
+    await workSetup.read(null); // the panel closed: nothing is held
+    await workSetup.refresh();
+    expect(memory.calls("get_preamble")).toHaveLength(3);
+  });
+
+  it("showing a Work open in a tab tells the panel what's held at once, follows it with its editor, and leaves it held when it moves on", async () => {
+    rain({ paragraphs: "line" });
+    memory.vault.texts.Snow = "It snowed.";
+    const { workSetup, editors, reader } = setup();
+    await workSetup.open("Rain");
+    await workSetup.read("Rain");
+    expect(reader.setParagraphs.mock.calls).toEqual([["Rain", true]]);
+    expect(reader.setElements).toHaveBeenCalledTimes(1);
+    expect(memory.calls("get_preamble")).toHaveLength(1); // nothing fetched: its tab keeps it up to date
+
+    anotherDeviceSets({ paragraphs: "blank" });
+    await workSetup.refresh("Rain"); // its Preamble count went up
+    expect(editors.setParagraphs.mock.lastCall).toEqual(["Rain", false]);
+    expect(reader.setParagraphs.mock.lastCall).toEqual(["Rain", false]);
+
+    await workSetup.read("Snow");
+    expect(workSetup.of("Rain")?.atEveryLine).toBe(false); // its tab still holds it
+    anotherDeviceSets({ paragraphs: "line" });
+    await workSetup.refresh();
+    expect(editors.setParagraphs.mock.lastCall).toEqual(["Rain", true]);
+    expect(reader.setParagraphs.mock.calls.filter(([id]) => id === "Rain")).toHaveLength(2); // the panel isn't told of it any more
+  });
+
+  it("a Work shown in the panel whose tab opens: its editor is told all of it, and its Mods are fetched; its tab closed, the panel keeps it", async () => {
+    rain({ paragraphs: "line" });
+    memory.vault.mods.Rain = ["spellcheck"];
+    const { workSetup, editors, reader } = setup();
+    await workSetup.read("Rain");
+    await workSetup.open("Rain");
+    expect(editors.setParagraphs.mock.calls).toEqual([["Rain", true]]);
+    expect(editors.setElements).toHaveBeenCalledTimes(1);
+    expect(lastMods(editors, "Rain")).toEqual(["spellcheck"]);
+    expect(reader.setParagraphs).toHaveBeenCalledTimes(1);
+
+    workSetup.forget("Rain");
+    expect(workSetup.of("Rain")).toBeNull();
+    expect(workSetup.modsInUse("Rain")).toEqual([]);
+    memory.vault.preambles.Rain.preamble.paragraphs = "blank";
+    await workSetup.refresh(); // the poll
+    expect(reader.setParagraphs.mock.lastCall).toEqual(["Rain", false]);
+    expect(editors.setParagraphs).toHaveBeenCalledTimes(1);
+    expect(memory.calls("get_mods")).toHaveLength(1);
+  });
+
+  it("a Work only read whose Preamble can't be fetched keeps what it had, and says nothing: the panel says why it can't be read", async () => {
+    rain({ paragraphs: "line" });
+    const { workSetup, reader, error } = setup();
+    await workSetup.read("Rain");
+    memory.handle("get_preamble", () => {
+      throw "Rain is in the trash.";
+    });
+    await workSetup.refresh();
+    expect(error).not.toHaveBeenCalled();
+    expect(reader.setParagraphs.mock.calls).toEqual([["Rain", true]]);
   });
 });

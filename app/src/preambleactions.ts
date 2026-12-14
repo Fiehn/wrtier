@@ -10,7 +10,6 @@ import type { PagePreview } from "./preview";
 import type { LibraryPanel } from "./library";
 import type { Kind } from "./bindings/Kind";
 import type { PreambleDialog } from "./preambledialog";
-import type { ReadingPanel } from "./reading";
 import type { WorkSetup } from "./worksetup";
 import { $, act, ask, askText, confirmAsk, deviceChoice, keepDeviceChoice, showInfo } from "./ui";
 
@@ -19,11 +18,8 @@ export type PreambleDeps = {
   tabs: Tabs;
   library: LibraryPanel;
   preview: PagePreview;
-  readingPanel: ReadingPanel;
   workSetup: WorkSetup;
   dialog: PreambleDialog;
-  /** A Work's Mods follow its Preamble (its language). */
-  refreshMods(id?: string): Promise<void>;
   openLibraryFile(path: string): Promise<void>;
 };
 
@@ -240,13 +236,11 @@ export class PreambleActions {
     await this.deps.preview.milestonesChanged(id);
   }
 
-  /** A Work's Preamble changed in its dialog: how it's set up (its editor's, the Reading panel's), its Mods and its pages follow. */
+  /** A Work's Preamble changed in its dialog: how it's set up (its editor's and Mods', the Reading panel's) and its pages follow. */
   async preambleChanged(id: string) {
-    const { workSetup, readingPanel, preview, refreshMods } = this.deps;
+    const { workSetup, preview } = this.deps;
     await workSetup.refresh(id);
-    if (id === readingPanel.work) await readingPanel.elementsChanged();
     await preview.preambleChanged(id);
-    await refreshMods(id); // its language may have changed (the Dialogue checker is English only)
   }
 
   /** "Add it?": a Story element from the library goes into the Work's Preamble. */

@@ -1,6 +1,6 @@
 //! The Reading panel (v2 plan): one Work's text, to read beside the Work being written. Reading
-//! a Work never opens it and never records anything in its History: its text, Inclusions,
-//! Comments and Story elements are read from its `.db` (through the cache Inclusions use, so an
+//! a Work never opens it and never records anything in its History: its text, Inclusions and
+//! Comments are read from its `.db` (through the cache Inclusions use, so an
 //! unchanged file isn't read again), or from its Text file while it has no History yet.
 //!
 //! A History can take a while to read, so it's done in three steps: where the Work is (under
@@ -33,8 +33,6 @@ pub enum Reading {
         inclusions: Vec<InclusionView>,
         /// Its Comments on its own text (not Detached ones, nor Work comments), ranges in `text`.
         highlights: Vec<CommentHighlight>,
-        /// The Author's own Story elements it has (its Preamble's).
-        elements: Vec<String>,
     },
     /// In the trash, gone, from a newer version of the app, damaged: why.
     Unreadable { id: String, name: String, identity: Option<String>, reason: String },
@@ -120,7 +118,7 @@ impl Vault {
             (Found::Unreadable(reason), _) | (_, Loaded::Unreadable(reason)) => return unreadable(reason),
             (Found::TextFile(_), Loaded::Text(text)) => Reading::Text {
                 id: id.clone(), name: name.clone(), identity: None, stamp: String::new(), text,
-                inclusions: Vec::new(), highlights: Vec::new(), elements: Vec::new(),
+                inclusions: Vec::new(), highlights: Vec::new(),
             },
             (Found::History { located, .. }, loaded) => {
                 if let Loaded::Doc(stamp, doc) = loaded {
@@ -133,19 +131,19 @@ impl Vault {
             }
             (Found::TextFile(_), _) => return unreadable(format!("{name} can't be read right now.")),
         };
-        let Reading::Text { id, name, identity, text, inclusions, highlights, elements, .. } = reading else { return reading };
+        let Reading::Text { id, name, identity, text, inclusions, highlights, .. } = reading else { return reading };
         // The stamp is what's shown, so anything that changes it (the included Works, a
         // Reviewer's name) is sent again, and nothing else is.
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        serde_json::to_string(&(&id, &text, &inclusions, &highlights, &elements)).unwrap_or_default().hash(&mut hasher);
+        serde_json::to_string(&(&id, &text, &inclusions, &highlights)).unwrap_or_default().hash(&mut hasher);
         let stamp = format!("{:016x}", hasher.finish());
         if known == Some(stamp.as_str()) {
             return Reading::Unchanged;
         }
-        Reading::Text { id, name, identity, stamp, text, inclusions, highlights, elements }
+        Reading::Text { id, name, identity, stamp, text, inclusions, highlights }
     }
 
-    /// A History's text, Inclusions, Comments and Story elements (it's in the cache, or open).
+    /// A History's text, Inclusions and Comments (it's in the cache, or open).
     fn read_history(&mut self, located: &Located, identity: Option<String>) -> Result<Reading, String> {
         let index = self.work_index();
         let shelf = self.shelf();
@@ -198,7 +196,6 @@ impl Vault {
             id: located.id.clone(), name, identity, stamp: String::new(),
             inclusions: views(&text, &doc.inclusions().into_iter().map(|(id, _)| Some(id)).collect::<Vec<_>>(), &shown),
             highlights,
-            elements: Preamble::of(doc).elements,
             text,
         })
     }

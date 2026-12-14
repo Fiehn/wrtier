@@ -3,7 +3,9 @@
 // in it). Nothing can be typed in it, nothing is dragged out of it, and reading a Work never
 // opens it or records anything: a Work open in a tab is mirrored from its tab, so typing shows at
 // once; any other is read from its History by Rust (vault/reading.rs) and read again whenever the
-// Works list refreshes. Which Work, where it's scrolled to and the panel's width are Device state.
+// Works list refreshes. How it's set up (where its Paragraphs end, its Story elements) is held by
+// WorkSetup while it's read, and pushed here as to an editor. Which Work, where it's scrolled to
+// and the panel's width are Device state.
 //
 // The Work in front stays the one being written: the Side panel, the Chapter list, the counts
 // and undo are never about the Work being read. Find and replace finds here too (never replaces).
@@ -29,8 +31,8 @@ export type ReadingHooks = {
   tabView(id: string): EditorView | null;
   /** That tab's Comments, as Rust last gave them. */
   tabHighlights(id: string): CommentHighlight[];
-  /** The Story elements a Work has, from their names (null: ask its Preamble). */
-  elements(id: string, names: string[] | null): Promise<ElementInfo[]>;
+  /** The Work read here is this one now (null: none): how it's set up is pushed here (`setParagraphs`, `setElements`). */
+  read(id: string | null): Promise<void>;
   /** "Write in it": the Work comes to the front, with the cursor at `at`. */
   writeIn(id: string, at: number): void;
   /** "Open in the Comments panel": the Work comes to the front, showing these Comments. */
@@ -206,9 +208,12 @@ export class ReadingPanel {
     if (another) {
       // Nothing of the last one stays while this one is read.
       this.highlights = [];
-      this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, effects: [setInclusions.of([]), setHighlights.of([])] });
+      this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, effects: [
+        setInclusions.of([]), setHighlights.of([]),
+        elementsCompartment.reconfigure(storyElements([])), paragraphsCompartment.reconfigure(paragraphs(false)),
+      ] });
     }
-    await this.refresh();
+    await Promise.all([this.hooks.read(work), this.refresh()]);
     this.hooks.changed();
   }
 
@@ -222,6 +227,7 @@ export class ReadingPanel {
     this.highlights = [];
     this.hideCard();
     this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, effects: [setInclusions.of([]), setHighlights.of([])] });
+    void this.hooks.read(null);
     this.show(false);
     if (remember) this.hooks.changed();
   }
@@ -242,7 +248,7 @@ export class ReadingPanel {
     if (!id) return;
     const tab = this.hooks.tabView(id);
     if (tab) {
-      if (!this.mirrored) await this.mirror(id, tab);
+      if (!this.mirrored) this.mirror(id, tab);
       return;
     }
     if (this.mirrored) {
@@ -264,7 +270,10 @@ export class ReadingPanel {
     this.identity = reading.identity ?? this.identity;
     this.label.textContent = reading.name;
     this.label.title = reading.id;
-    if (moved) this.hooks.changed();
+    if (moved) {
+      void this.hooks.read(this.id); // followed by its Work ID: renamed or moved
+      this.hooks.changed();
+    }
     if (reading.kind === "unreadable") {
       this.stamp = "";
       this.showWhy(reading.reason);
@@ -274,17 +283,15 @@ export class ReadingPanel {
     this.stamp = reading.stamp;
     this.highlights = reading.highlights;
     this.setText(reading.text, reading.inclusions, reading.highlights);
-    await this.setElements(this.id, reading.elements);
   }
 
   /** Its Work's tab is open here: what it shows, as it is now (typing included), from now on. */
-  private async mirror(id: string, tab: EditorView) {
+  private mirror(id: string, tab: EditorView) {
     this.mirrored = true;
     this.stamp = "";
     this.showWhy(null);
     this.highlights = this.hooks.tabHighlights(id).map((m) => ({ ...m, ranges: rangesOf(tab, m.id) }));
     this.setText(tab.state.doc.toString(), inclusionsOf(tab.state), this.highlights);
-    await this.setElements(id, null);
   }
 
   /** A tab's editor changed: if it's the Work being read, the panel follows at once. */
@@ -324,6 +331,7 @@ export class ReadingPanel {
     this.id = to;
     this.label.textContent = to.split("/").pop() ?? to;
     this.label.title = to;
+    void this.hooks.read(to);
     this.hooks.changed();
   }
 
@@ -339,9 +347,14 @@ export class ReadingPanel {
     this.view.dispatch({ effects: commentsCompartment.reconfigure(commentClasses(this.options)) });
   }
 
-  /** The Story elements changed (the library, or a Preamble): read them again. */
-  async elementsChanged() {
-    if (this.id) await this.setElements(this.id, null);
+  /** Where the Work `id`'s Paragraphs end changed (WorkSetup): if it's the one read here, it's read so. */
+  setParagraphs(id: string, atEveryLine: boolean) {
+    if (id === this.id) this.view.dispatch({ effects: paragraphsCompartment.reconfigure(paragraphs(atEveryLine)) });
+  }
+
+  /** The Work `id`'s Story elements changed (its Preamble, or the Style library; WorkSetup): if it's the one read here, they're shown so. */
+  setElements(id: string, elements: ElementInfo[]) {
+    if (id === this.id) this.view.dispatch({ effects: elementsCompartment.reconfigure(storyElements(elements)) });
   }
 
   /** The first position shown (UTF-16). */
@@ -362,24 +375,6 @@ export class ReadingPanel {
       requestAnimationFrame(() => this.view.dispatch({ effects: EditorView.scrollIntoView(at, { y: "start" }) }));
     }
     this.fillChapters();
-  }
-
-  /** Its Story elements, and where its Paragraphs end (both from its Preamble). */
-  private async setElements(id: string, names: string[] | null) {
-    try {
-      const [elements, { preamble }] = await Promise.all([
-        this.hooks.elements(id, names),
-        backend.get_preamble({ id }),
-      ]);
-      if (this.id === id) {
-        this.view.dispatch({ effects: [
-          elementsCompartment.reconfigure(storyElements(elements)),
-          paragraphsCompartment.reconfigure(paragraphs(preamble.paragraphs === "line")),
-        ] });
-      }
-    } catch {
-      // gone or unreadable right now: it keeps what it had
-    }
   }
 
   /** Why the Work can't be read, in place of its text (null: it can). */
