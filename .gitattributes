@@ -3,3 +3,6 @@ app/src-tauri/dictionaries/** -text
 # The shipped default Styles are compiled in with include_str!, so the checkout's line endings
 # would end up in every Vault: always check them out with LF, whatever core.autocrlf says.
 app/src-tauri/defaults/** text eol=lf
+# The shared Paragraph cases (.scratch/paragraph-spec) are read byte for byte by the Rust and the
+# TypeScript tests: never convert their line endings.
+tests/fixtures/paragraphs.txt -text

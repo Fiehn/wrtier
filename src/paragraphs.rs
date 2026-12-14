@@ -7,10 +7,16 @@
 //! A blank line between two Paragraphs of prose, at the top level of the text, is a Gap: its
 //! first line ending is written as a call to `GAP_FUNCTION`, which the Preamble defines and a
 //! Style can show its own way (`<gap>`). A blank line anywhere else is only a paragraph break.
+//!
+//! The rule's cases, shared with the TypeScript side, are `tests/fixtures/paragraphs.txt`; `cases`
+//! checks each against Typst's own parse.
 
 use typst_syntax::{SyntaxKind, SyntaxNode};
 use crate::change::{INCLUSION, PREAMBLE_RECORD};
 use crate::doc::Doc;
+
+#[cfg(test)]
+pub(crate) mod cases;
 
 /// The Preamble's field saying where the Work's Paragraphs end: `AT_LINE` for every line ending;
 /// `AT_BLANK`, or no value (a Work from before the setting), only at a blank line, as in Typst.
@@ -61,11 +67,6 @@ pub fn written(text: &str) -> Vec<(usize, Written)> {
         }
     }
     out
-}
-
-/// Where the Gaps in `text` are: the byte offset of each one's first line ending.
-pub fn gaps(text: &str) -> Vec<usize> {
-    written(text).into_iter().filter(|(_, w)| *w == Written::Gap).map(|(at, _)| at).collect()
 }
 
 /// The reverse of `written`, for reading a Text file back (`TypstBody::read`): every Gap's call
@@ -152,31 +153,6 @@ fn walk(node: &SyntaxNode, start: usize, top: bool, out: &mut Vec<Run>) {
 #[cfg(test)]
 mod test {
     use super::*;
-
-    #[test]
-    fn a_blank_line_between_paragraphs_of_prose_is_a_gap() {
-        // (How Gaps and line endings are written: the table in `typst_body`.)
-        assert_eq!(gaps("One.\n\nTwo."), vec![4]);
-        // However many blank lines, one Gap.
-        assert_eq!(gaps("One.\n\n\n\nTwo.\nThree."), vec![4]);
-    }
-
-    #[test]
-    fn a_blank_line_anywhere_else_is_only_a_paragraph_break() {
-        for text in [
-            "= Rain\n\nIt fell.",                       // after a heading
-            "It fell.\n\n= Snow",                       // before one
-            "It fell.\n\n#scene-break()\n\nIt rose.",   // next to a Story element
-            "\n\nIt fell.\n\n",                         // at the start and the end
-            "#epigraph[\nOne.\n\nTwo.\n]",              // inside a Story element's text
-            "One.#footnote[A.\n\nB.] Two.",             // inside a Footnote's
-            "- a list\n\nThen prose.",                  // next to a list item
-            "Verse,\\\n\nProse.",                       // after a line break
-            "// a comment\n\nProse.",
-        ] {
-            assert!(gaps(text).is_empty(), "{text:?}");
-        }
-    }
 
     /// About a novel's worth of prose (~1 MB) at every line ending, with Gaps, scene breaks and
     /// Footnotes. Run on its own: `cargo test -p wrtier --release paragraphs_timing -- --ignored --nocapture`.

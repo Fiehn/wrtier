@@ -1,0 +1,7 @@
+# The shared Paragraph cases (.scratch/paragraph-spec) are read byte for byte: a trailing space or
+# tab is part of a case's text, and the file stays UTF-8 with LF line endings.
+[tests/fixtures/paragraphs.txt]
+charset = utf-8
+end_of_line = lf
+trim_trailing_whitespace = false
+insert_final_newline = true

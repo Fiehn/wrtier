@@ -1,0 +1,531 @@
+Where a Work's Paragraphs end and where its Gaps are, for either Paragraph setting: one
+specification that every implementation runs in its tests, with no exceptions. The reference is
+what Typst prints: a Paragraph ends wherever Typst's syntax starts a new block (a paragraph break,
+the end of a heading line, or a list, numbered-list or term item), at every depth of markup. With
+Paragraphs at every line ending that is checked on the text as the app writes it for Typst (ADR
+0024); with Paragraphs only at a blank line, on the text as typed. A Gap is a blank line between
+two lines of prose at the top level of the Work's text, and exists only at every line ending.
+(.scratch/paragraph-spec/spec.md)
+
+The format. Everything before the first case is this note. UTF-8, LF line endings, trailing
+whitespace kept (.gitattributes, .editorconfig).
+
+- A case starts with a line `=== <what it shows>`.
+- Under it, a `--- line` section and/or a `--- blank` section hold the case's text for that
+  Paragraph setting, annotated. A section's text is the lines between its header and the next
+  header. The line ending before a header is a separator, not the text's. A case ends with one
+  blank line (before the next `===` or the end of the file), also not the text's: a text that
+  ends with a line ending is followed by two blank lines.
+- ¶ right before a line ending: that line ending ends a Paragraph.
+- § right before a line ending: that line ending is the first of a Gap's blank lines (and ends
+  a Paragraph).
+- In a run of line endings with only spaces or tabs between them, only the first can carry a
+  marker. A line ending with no marker doesn't end a Paragraph.
+- The text itself never holds ¶ or §, and both sections of a case are the same text once the
+  markers are taken out. No line of a text starts with `=== ` or `--- `.
+
+=== a blank line between two Paragraphs of prose is a Gap
+--- line
+One.¶
+Two.§
+
+Three.
+--- blank
+One.
+Two.¶
+
+Three.
+
+=== a line ended with \ goes on in the same Paragraph
+--- line
+Roses are red,\
+violets are blue.¶
+Prose.
+
+=== a [ in a comment doesn't hide a Gap
+--- line
+// see [ above¶
+One.§
+
+Two.
+
+=== each list item is a block of its own
+--- blank
+- one¶
+- two¶
+
+After.
+
+=== every line ending ends a Paragraph, or none does
+--- line
+One.¶
+Two.¶
+Three.
+--- blank
+One.
+Two.
+Three.
+
+=== however many blank lines in a row, one Gap
+--- line
+One.§
+
+
+
+Two.¶
+Three.
+--- blank
+One.¶
+
+
+
+Two.
+Three.
+
+=== each blank line between prose is a Gap of its own
+--- line
+One.§
+
+Two.§
+
+
+Three.
+--- blank
+One.¶
+
+Two.¶
+
+
+Three.
+
+=== a blank line holding spaces and tabs is a Gap
+--- line
+One.§
+ 	 
+Two.
+--- blank
+One.¶
+ 	 
+Two.
+
+=== spaces at the end of a line come before its line ending
+--- line
+One.  ¶
+Two.	§
+
+Three.
+--- blank
+One.  
+Two.	¶
+
+Three.
+
+=== characters of more than one byte
+--- line
+Rain 😊.¶
+Snow é.§
+
+Sun.
+--- blank
+Rain 😊.
+Snow é.¶
+
+Sun.
+
+=== a heading line ends its block
+--- line
+= Rain¶
+It fell.¶
+It rose.
+--- blank
+= Rain¶
+It fell.
+It rose.
+
+=== a blank line after a heading is no Gap
+--- line
+= Rain¶
+
+It fell.
+--- blank
+= Rain¶
+
+It fell.
+
+=== a heading after text starts a block of its own
+--- line
+It fell.¶
+= Snow¶
+It rose.
+--- blank
+It fell.¶
+= Snow¶
+It rose.
+
+=== a blank line before a heading is no Gap
+--- line
+It fell.¶
+
+= Snow
+--- blank
+It fell.¶
+
+= Snow
+
+=== a Story element on its own line
+--- line
+One.¶
+#scene-break()¶
+Two.
+--- blank
+One.
+#scene-break()
+Two.
+
+=== a blank line next to a Story element is no Gap
+--- line
+It fell.¶
+
+#scene-break()¶
+
+It rose.
+--- blank
+It fell.¶
+
+#scene-break()¶
+
+It rose.
+
+=== line endings inside a Story element's text end Paragraphs there, and a blank line there is no Gap
+--- line
+#epigraph[¶
+One.¶
+Two.¶
+
+Three.¶
+]
+--- blank
+#epigraph[
+One.
+Two.¶
+
+Three.
+]
+
+=== a line ending inside a Footnote's text ends a Paragraph there
+--- line
+One.#footnote[A.¶
+B.] Two.
+--- blank
+One.#footnote[A.
+B.] Two.
+
+=== a blank line inside a Footnote's text is no Gap
+--- line
+One.#footnote[A.¶
+
+B.] Two.
+--- blank
+One.#footnote[A.¶
+
+B.] Two.
+
+=== a blank line after a line ending with a Footnote is a Gap
+--- line
+One.#footnote[A.]§
+
+Two.
+--- blank
+One.#footnote[A.]¶
+
+Two.
+
+=== a list next to prose
+--- line
+Prose.¶
+- one¶
+- two¶
+More.
+--- blank
+Prose.¶
+- one¶
+- two¶
+More.
+
+=== a list on its own
+--- line
+- one¶
+- two
+--- blank
+- one¶
+- two
+
+=== a blank line next to a list item is no Gap
+--- line
+- a list¶
+
+Then prose.
+--- blank
+- a list¶
+
+Then prose.
+
+=== a blank line inside a list item is no Gap
+--- line
+- One.¶
+
+  Two.
+--- blank
+- One.¶
+
+  Two.
+
+=== an indented line goes on in its list item
+--- line
+- one¶
+  more¶
+- two
+--- blank
+- one
+  more¶
+- two
+
+=== a nested list item is a block of its own
+--- line
+- a¶
+  - b¶
+- c
+--- blank
+- a¶
+  - b¶
+- c
+
+=== each numbered-list item is a block of its own
+--- line
++ one¶
++ two¶
+3. three
+--- blank
++ one¶
++ two¶
+3. three
+
+=== each term item is a block of its own
+--- line
+/ Rain: water¶
+/ Snow: ice
+--- blank
+/ Rain: water¶
+/ Snow: ice
+
+=== a line ended with \ before a blank line ends its Paragraph there
+--- line
+Verse,\¶
+
+Prose.
+--- blank
+Verse,\¶
+
+Prose.
+
+=== a line ended with \ at the end of the text
+--- line
+Roses are red,\
+violets are blue.\
+
+--- blank
+Roses are red,\
+violets are blue.\
+
+
+=== a line comment ends at its line ending
+--- line
+= Rain¶
+// a note¶
+It fell.
+--- blank
+= Rain¶
+// a note
+It fell.
+
+=== a blank line after a comment is no Gap
+--- line
+// a comment¶
+
+Prose.
+--- blank
+// a comment¶
+
+Prose.
+
+=== a [ in a block comment doesn't hide a Gap
+--- line
+One. /* a [ */§
+
+Two.
+--- blank
+One. /* a [ */¶
+
+Two.
+
+=== line endings and blank lines inside a block comment end nothing
+--- line
+/* a [
+
+b */¶
+Next.
+--- blank
+/* a [
+
+b */
+Next.
+
+=== a [ in a string doesn't hide a Gap
+--- line
+One #"[" two.§
+
+Three.
+--- blank
+One #"[" two.¶
+
+Three.
+
+=== line endings and blank lines inside a string end nothing
+--- line
+#let s = "a [
+
+b"¶
+Next.
+--- blank
+#let s = "a [
+
+b"
+Next.
+
+=== a [ in raw text doesn't hide a Gap
+--- line
+One `[` two.§
+
+Three.
+--- blank
+One `[` two.¶
+
+Three.
+
+=== line endings inside inline raw text end nothing
+--- line
+One `a
+b` two.¶
+Three.
+--- blank
+One `a
+b` two.
+Three.
+
+=== line endings and blank lines inside a raw block end nothing
+--- line
+One.¶
+```
+[
+raw
+
+text
+```¶
+Two.
+--- blank
+One.
+```
+[
+raw
+
+text
+```
+Two.
+
+=== line endings inside code end nothing
+--- line
+#set text(
+  size: 12pt,
+)¶
+Next.
+--- blank
+#set text(
+  size: 12pt,
+)
+Next.
+
+=== line endings and blank lines inside maths end nothing
+--- line
+$ x +
+
+  y $¶
+One $a +
+ b$ two.
+--- blank
+$ x +
+
+  y $
+One $a +
+ b$ two.
+
+=== blank lines at the start and the end of the text
+--- line
+¶
+
+It fell.¶
+
+
+--- blank
+¶
+
+It fell.¶
+
+
+
+=== a line ending at the end of the text
+--- line
+One.¶
+Two.¶
+
+--- blank
+One.
+Two.
+
+
+=== an Inclusion's character on its own line
+--- line
+One.¶
+￼¶
+Two.
+--- blank
+One.
+￼
+Two.
+
+=== a blank line next to an Inclusion's character is no Gap
+--- line
+One.¶
+
+￼¶
+
+Two.
+--- blank
+One.¶
+
+￼¶
+
+Two.
+
+=== emphasis on lines of its own
+--- line
+*Bold.*¶
+_It._§
+
+The end.¶
+
+--- blank
+*Bold.*
+_It._¶
+
+The end.
+

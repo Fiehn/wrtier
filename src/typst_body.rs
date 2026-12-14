@@ -796,32 +796,17 @@ mod test {
         doc
     }
 
-    /// Text with no Inclusions, its Paragraph setting, and the body it's written as.
+    /// Text with no Inclusions, its Paragraph setting, and the body it's written as. (Which line
+    /// endings end Paragraphs and which are Gaps: the cases in `paragraphs::cases`.)
     const TABLE: &[(&str, bool, &str)] = &[
         // Only at blank lines, as in Typst: written as typed.
         ("One.\nTwo.\n\nThree.", false, "One.\nTwo.\n\nThree."),
         ("#image(\"rain.png\")\nIt fell.", false, "#image(\"rain.png\")\nIt fell."),
         // At every line ending: each line ending that ends a Paragraph written twice.
         ("One.\nTwo.\nThree.", true, "One.\n\nTwo.\n\nThree."),
-        // A Gap: a blank line between Paragraphs of prose, written as its call.
+        // A Gap: its first line ending written as its call, the rest of its run twice.
         ("One.\n\nTwo.", true, "One.\n\n#wrtier-gap()\n\n\nTwo."),
-        // A blank line after a heading is no Gap.
-        ("= Rain\n\nIt fell.", true, "= Rain\n\n\n\nIt fell."),
-        // A line ending after `\` goes on in the same Paragraph.
-        ("Roses are red,\\\nviolets are blue.\nNext.", true, "Roses are red,\\\nviolets are blue.\n\nNext."),
-        // Code, strings, comments, raw text and maths are left alone.
-        ("#set text(\n  size: 12pt,\n)\nNext.", true, "#set text(\n  size: 12pt,\n)\n\nNext."),
-        ("#let s = \"a\nb\"\nNext.", true, "#let s = \"a\nb\"\n\nNext."),
-        ("/* a\nb */\nNext.", true, "/* a\nb */\n\nNext."),
-        ("```\nraw\ntext\n```\nNext.", true, "```\nraw\ntext\n```\n\nNext."),
-        ("$ x\n y $\nNext.", true, "$ x\n y $\n\nNext."),
-        // A bracketed body is markup too; line comments and headings end at their line ending.
-        ("#epigraph[\nOne.\nTwo.\n]", true, "#epigraph[\n\nOne.\n\nTwo.\n\n]"),
-        ("= Rain\n// a note\nIt fell.", true, "= Rain\n\n// a note\n\nIt fell."),
-        ("*Bold.*\n_It._\n", true, "*Bold.*\n\n_It._\n\n"),
-        // More than one blank line is one Gap, and the rest written twice; so is a line of spaces.
-        ("One.\n\nTwo.\n\n\nThree.", true, "One.\n\n#wrtier-gap()\n\n\nTwo.\n\n#wrtier-gap()\n\n\n\n\nThree."),
-        ("= Rain\n\nOne.\n \nTwo.", true, "= Rain\n\n\n\nOne.\n\n#wrtier-gap()\n \n\nTwo."),
+        ("One.\n \n\nTwo.", true, "One.\n\n#wrtier-gap()\n \n\n\n\nTwo."),
         // Image names as typed.
         ("#image(\"rain.png\")\nIt fell.", true, "#image(\"rain.png\")\n\nIt fell."),
         // Characters of two UTF-16 units and of two bytes.
@@ -862,6 +847,14 @@ mod test {
     fn every_place_maps_into_the_body_and_back() {
         for &(text, at_every_line, _) in TABLE {
             round_trips(text, &TypstBody::of(&work(text, at_every_line), &Inclusions::new()));
+        }
+        // (A text with an Inclusion's character maps through its block: see the Inclusions' own tests.)
+        for section in crate::paragraphs::cases::cases().iter().flat_map(|case| &case.sections) {
+            let text = section.text();
+            if text.contains(INCLUSION) {
+                continue;
+            }
+            round_trips(&text, &TypstBody::of(&work(&text, section.at_every_line), &Inclusions::new()));
         }
         round_trips("Rain 😊.\nSnow.", &TypstBody::plain("Rain 😊.\nSnow."));
     }
