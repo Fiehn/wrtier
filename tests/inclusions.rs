@@ -5,11 +5,13 @@ use std::collections::HashMap;
 use wrtier::change::{inclusion_record, INCLUSION};
 use wrtier::doc::Doc;
 use wrtier::ids::{CharId, DeviceId};
-use wrtier::storage::{self, Expansions};
-use wrtier::text_file::{collapse_inclusions, inclusion_block};
+use wrtier::storage;
+use wrtier::text_file::{collapse_inclusions, inclusion_block, INCLUSION_END};
+use wrtier::typst_body::{Included, Inclusion, Inclusions, TypstBody};
 
-/// A Work with two Inclusions between paragraphs of its own, saved with its Text file written.
-fn collection(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, Doc, Expansions) {
+/// A Work with two Inclusions between paragraphs of its own, saved with its Text file written;
+/// also each Inclusion's block as the file has it.
+fn collection(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, Doc, HashMap<CharId, String>) {
     let db = dir.join("Collected.db");
     let typ = dir.join("Collected.typ");
     let mut doc = Doc::new(DeviceId(1));
@@ -17,13 +19,23 @@ fn collection(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf,
     let mut changes = vec![doc.insert_local(0, &text, 1000)];
     let found = doc.inclusions();
     assert_eq!(found.len(), 2);
-    let mut blocks = HashMap::new();
+    let mut inclusions = Inclusions::new();
     for (i, &(id, _)) in found.iter().enumerate() {
         changes.push(doc.set_field_local(&inclusion_record(id), "work", &format!("story-{i}"), 1000));
-        blocks.insert(id, inclusion_block(id, &format!("Story {i}"), &format!("#[\nThe text of story {i}.\n]")));
+        let included = Included {
+            body: TypstBody::plain(&format!("The text of story {i}.")), key: format!("story-{i}"), language: String::new(),
+            heading: None, styles: Vec::new(), scope_name: format!("Story {i}"),
+        };
+        inclusions.insert(id, Inclusion { label: format!("Story {i}"), shown: Ok(included) });
     }
     storage::save(&db, &changes, &doc).unwrap();
-    storage::write_text_file_with(&db, &typ, &doc, "", &blocks, 1000).unwrap();
+    storage::write_text_file_with(&db, &typ, &doc, "", &inclusions, 1000).unwrap();
+    let file = std::fs::read_to_string(&typ).unwrap();
+    let blocks = found.iter().map(|&(id, _)| {
+        let start = file.find(&format!("// ---- Included by wrtier ({id})")).expect("its block");
+        let end = start + file[start..].find(INCLUSION_END).expect("its end") + INCLUSION_END.len();
+        (id, file[start..end].to_string())
+    }).collect();
     (db, typ, doc, blocks)
 }
 

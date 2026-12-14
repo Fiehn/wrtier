@@ -415,7 +415,7 @@ pub struct OpenWork {
     pub shelves: crate::preamble::ShelfCache,
     /// What the Text file writes out for each Inclusion (ADR 0015), kept up to date by the Vault,
     /// which can find the included Works.
-    pub inclusions: storage::Expansions,
+    pub inclusions: wrtier::typst_body::Inclusions,
     /// The included Works' Images whose copies go beside the Text file, kept up to date by the
     /// Vault with `inclusions`.
     pub included_images: Vec<crate::images::IncludedCopy>,
@@ -467,7 +467,7 @@ impl OpenWork {
             styles_checked: None,
             style_notice: None,
             shelves: crate::preamble::ShelfCache::default(),
-            inclusions: storage::Expansions::new(),
+            inclusions: wrtier::typst_body::Inclusions::new(),
             included_images: Vec::new(),
             images_stamp: crate::images::folder_stamp(&db),
             stretch: None,

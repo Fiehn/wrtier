@@ -19,7 +19,7 @@ use wrtier::doc::Doc;
 use wrtier::ids::{CharId, DeviceId};
 use wrtier::storage;
 use wrtier::text_file::{parse_version, version_text};
-use wrtier::typst_body::{self, How, Included, Inclusion, Inclusions, Text, TypstBody};
+use wrtier::typst_body::{How, Included, Inclusion, Inclusions, Text, TypstBody};
 use crate::library::Kind;
 use crate::preamble::{self, Preamble, Shelf, Version};
 use crate::work::{CommentHighlight, Op, OpenWork};
@@ -615,12 +615,6 @@ fn shifted(note: &NoteShown, by: usize) -> NoteShown {
     }
 }
 
-/// What the Text file writes out for each Inclusion. (TEMPORARY, remove with typst-body issue
-/// 04: the Text file written by `TypstBody`.)
-pub fn expansions(shown: &[Shown]) -> storage::Expansions {
-    shown.iter().map(|s| (s.at, typst_body::block_of(s.at, &s.clone().into_inclusion()))).collect()
-}
-
 /// Where Comments are in the Work's Typst body, as byte ranges: `own`, the Work's own, with
 /// ranges in its text (UTF-16), and each Inclusion's Comments on its included text
 /// (`Shown::comments`), wherever that text came out. A Work comment has no ranges; a Comment on
@@ -846,7 +840,7 @@ impl Vault {
         let key = self.current_id(id);
         let Ok(shown) = self.shown_in(id, true) else { return };
         if let Some(work) = self.works.get_mut(&key) {
-            work.inclusions = expansions(&shown);
+            work.inclusions = inclusions(&shown);
             work.included_images = super::images::included_copies(&shown);
         }
     }

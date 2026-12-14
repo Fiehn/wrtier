@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 use crate::change::INCLUSION;
+use crate::images::INCLUDED;
 use crate::doc::Doc;
 use crate::ids::CharId;
 use crate::paragraphs;
@@ -29,15 +30,21 @@ pub struct TypstBody {
     blocks: Vec<Block>,
     /// Where the Work's own text names an Image (a name with no `/`): the bytes in the body the
     /// names start at. Where the body is spliced into another, they're named in its Work's folder.
+    /// (None in a body that names them in a folder already, `Images::Folder`.)
     names: Vec<usize>,
+    /// Where an included Work's Image names are, in its folder under `images::INCLUDED`: the
+    /// bytes in the body that root starts at. Where the body is spliced into a Text file's, the
+    /// root is the folder beside the file instead.
+    rooted: Vec<usize>,
 }
 
 /// How many characters of the text there are between checkpoints.
 const EVERY: usize = 256;
 
 /// A character of the Work's text written as something other than itself: a line ending written
-/// twice or as a Gap (ADR 0024), one followed by Footnotes, or an Inclusion written out (or, in
-/// the open burst, as nothing).
+/// twice or as a Gap (ADR 0024), one followed by Footnotes, the `"` before an Image name written
+/// into a folder (followed by the folder), or an Inclusion written out (or, in the open burst,
+/// as nothing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Rewritten {
     /// Where it is in the text (UTF-16).
@@ -71,48 +78,66 @@ struct Block {
 }
 
 /// An included Work's body as it's written into its Inclusion's block: from `start` (a byte in
-/// the body around it), with each of its Image names in that Work's folder (`prefix` bytes more
-/// before each).
+/// the body around it), with its Image names in folders (`edits`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Spliced {
     body: TypstBody,
     start: usize,
-    prefix: usize,
+    edits: Vec<Edit>,
+}
+
+/// Where an included body is written as something else: bytes `at..at + cut` of it as `put`
+/// bytes, `out` bytes after its start in the block. Each of its own Image names gets its Work's
+/// folder before it (nothing cut); each of its Inclusions' gets its root (`TypstBody::rooted`)
+/// written again, or replaced in a Text file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Edit {
+    at: usize,
+    cut: usize,
+    put: usize,
+    out: usize,
 }
 
 impl Spliced {
     /// A byte of the included body as a byte in the body around it. On an Image name, the
     /// start of its folder.
     fn to_outer(&self, byte: usize) -> usize {
-        self.start + byte + self.prefix * self.body.names.partition_point(|&n| n < byte)
+        self.start + self.shifted(byte, false)
     }
 
     /// `to_outer`, but on an Image name, the name itself (after its folder).
     fn to_outer_after(&self, byte: usize) -> usize {
-        self.start + byte + self.prefix * self.body.names.partition_point(|&n| n <= byte)
+        self.start + self.shifted(byte, true)
+    }
+
+    /// A byte of the included body as bytes after its start in the block. On an edit, the start
+    /// of what it's written as, or its end if `after`.
+    fn shifted(&self, byte: usize, after: bool) -> usize {
+        let k = self.edits.partition_point(|e| e.at < byte || (after && e.at == byte));
+        match k.checked_sub(1).map(|k| &self.edits[k]) {
+            None => byte,
+            Some(e) if byte > e.at && byte < e.at + e.cut => e.out, // in what's cut
+            Some(e) => e.out + e.put + (byte - e.at).saturating_sub(e.cut),
+        }
     }
 
     /// A byte in the body around it (`contains`) as a byte of the included body. In an Image
-    /// name's folder, the name's start.
+    /// name's folder, the start of what it was written for.
     fn to_inner(&self, byte: usize) -> usize {
         let at = byte - self.start;
-        let names = &self.body.names;
-        // How many of the names' folders end before `at`.
-        let (mut lo, mut hi) = (0, names.len());
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            if names[mid] + (mid + 1) * self.prefix <= at { lo = mid + 1 } else { hi = mid }
-        }
-        match names.get(lo) {
-            Some(&name) if at >= name + lo * self.prefix => name,
-            _ => at - lo * self.prefix,
+        let k = self.edits.partition_point(|e| e.out + e.put <= at);
+        match self.edits.get(k) {
+            Some(e) if at >= e.out => e.at,
+            _ => match k.checked_sub(1).map(|k| &self.edits[k]) {
+                None => at,
+                Some(e) => e.at + e.cut + (at - e.out - e.put),
+            },
         }
     }
 
     /// Whether a byte of the body around it is in the included text (its end included).
     fn contains(&self, byte: usize) -> bool {
-        let len = self.body.typst.len() + self.prefix * self.body.names.len();
-        (self.start..=self.start + len).contains(&byte)
+        (self.start..=self.to_outer(self.body.typst.len())).contains(&byte)
     }
 }
 
@@ -186,7 +211,8 @@ impl Writer {
     /// A body for a text whose first character is at `at` (UTF-16), after `lines` lines.
     fn new(capacity: usize, at: usize, lines: usize) -> Writer {
         let body = TypstBody {
-            typst: String::with_capacity(capacity), rewritten: Vec::new(), checkpoints: Vec::new(), blocks: Vec::new(), names: Vec::new(),
+            typst: String::with_capacity(capacity), rewritten: Vec::new(), checkpoints: Vec::new(), blocks: Vec::new(),
+            names: Vec::new(), rooted: Vec::new(),
         };
         Writer { body, chars: 0, at, lines }
     }
@@ -210,10 +236,13 @@ impl Writer {
     }
 
     /// The Inclusion whose character is next, written out as its block (see `block`).
-    fn inclusion(&mut self, id: CharId, inclusion: Option<&Inclusion>) {
-        let (block, spliced) = block(id, inclusion);
+    fn inclusion(&mut self, id: CharId, inclusion: Option<&Inclusion>, images: &Images) {
+        let (block, spliced) = block(id, inclusion, images);
         let start = self.body.typst.len();
         let spliced = spliced.map(|s| Spliced { start: start + s.start, ..s });
+        if let (Images::AsTyped, Some(s)) = (images, &spliced) {
+            self.body.rooted.extend(s.edits.iter().map(|e| s.start + e.out));
+        }
         self.body.blocks.push(Block { inclusion: id, at: self.at, spliced });
         self.write(INCLUSION, Some(&block));
     }
@@ -248,22 +277,24 @@ impl TypstBody {
         BUILT.with(|built| built.set(built.get() + 1));
         let written = if text.at_every_line { paragraphs::written(&text.text) } else { Vec::new() };
         let mut rewritten = written.into_iter().peekable();
-        let mut names = crate::images::named_in(&text.text).into_iter()
-            .filter(|name| !name.is_empty() && !text.text[name.clone()].contains('/'))
-            .map(|name| name.start)
-            .peekable();
+        let mut names = own_names(&text.text).into_iter().peekable();
         let mut notes: Vec<&(usize, String)> = how.notes.iter().collect();
         notes.sort_by_key(|&&(at, _)| at); // (stable: notes at one place print in their order)
         let mut notes = notes.into_iter().peekable();
         let mut ids = text.inclusions.iter();
+        // Into a folder, each name is written after the `"` before it, as that `"` and the folder.
+        let folder = match &how.images {
+            Images::AsTyped => None,
+            Images::Folder(folder) => Some(format!("{}/", crate::images::escaped(folder))),
+        };
         let mut out = Writer::new(text.text.len() + text.text.len() / 8, text.at, text.lines);
         for (byte, c) in text.text.char_indices() {
-            if names.next_if_eq(&byte).is_some() {
+            if folder.is_none() && names.next_if_eq(&byte).is_some() {
                 out.body.names.push(out.body.typst.len());
             }
             if c == INCLUSION {
                 match ids.next() {
-                    Some(&Some(id)) => out.inclusion(id, inclusions.get(&id)),
+                    Some(&Some(id)) => out.inclusion(id, inclusions.get(&id), &how.images),
                     // One only in the open burst is written as nothing: there's nothing to show yet.
                     _ => out.write(c, Some("")),
                 }
@@ -273,15 +304,18 @@ impl TypstBody {
             // Footnotes after it: what's written there goes after them.
             let after = out.at + c.len_utf16();
             while notes.next_if(|&&(at, _)| at < after).is_some() {} // (none can be printed inside a character)
-            let mut footnotes = String::new();
+            let mut more = String::new();
             while let Some((_, note)) = notes.next_if(|&&(at, _)| at == after) {
-                footnotes.push_str(&format!("#footnote[{note}]"));
+                more.push_str(&format!("#footnote[{note}]"));
             }
-            if footnotes.is_empty() {
+            if let Some(folder) = folder.as_deref().filter(|_| names.next_if_eq(&(byte + c.len_utf8())).is_some()) {
+                more.push_str(folder);
+            }
+            if more.is_empty() {
                 out.write(c, how);
             } else {
                 let mut written = how.map_or_else(|| c.to_string(), str::to_string);
-                written.push_str(&footnotes);
+                written.push_str(&more);
                 out.write(c, Some(&written));
             }
         }
@@ -404,26 +438,26 @@ pub fn built() -> usize {
 
 /// An Inclusion's block (see `text_file::inclusion_block`), and the included body in it, with
 /// its start in the block. One with no entry is a placeholder; one that can't be shown, a note
-/// saying why.
-fn block(id: CharId, inclusion: Option<&Inclusion>) -> (String, Option<Spliced>) {
+/// saying why. The included Work's Image names go into its own folder: under
+/// `images::INCLUDED`, or inside the Text file's folder (`images`).
+fn block(id: CharId, inclusion: Option<&Inclusion>, images: &Images) -> (String, Option<Spliced>) {
     let Some(inclusion) = inclusion else { return (inclusion_block(id, "an Inclusion", ""), None) };
     let label = &inclusion.label;
     match &inclusion.shown {
         Err(why) => (inclusion_block(id, label, &format!("#[\n\n#emph({})\n\n]", string(&format!("[{label}: {why}]")))), None),
         Ok(included) => {
-            let folder = format!("{}{}/", crate::images::INCLUDED, included.key);
-            let (wrapped, at) = included.wrapped(&included.in_folder(&folder));
+            // Where its own names go, and its Inclusions' (rooted under `INCLUDED` already).
+            let root = match images {
+                Images::AsTyped => INCLUDED.to_string(),
+                Images::Folder(folder) => format!("{}/", crate::images::escaped(folder)),
+            };
+            let (typst, edits) = included.renamed(&format!("{root}{}/", included.key), &root);
+            let (wrapped, at) = included.wrapped(&typst, images);
             let block = inclusion_block(id, label, &wrapped);
             let start = block.find('\n').map_or(0, |n| n + 1) + at;
-            (block, Some(Spliced { body: included.body.clone(), start, prefix: folder.len() }))
+            (block, Some(Spliced { body: included.body.clone(), start, edits }))
         }
     }
-}
-
-/// TEMPORARY, remove with typst-body issue 04 (the Text file written by `TypstBody`): the block
-/// the Text file writes for an Inclusion.
-pub fn block_of(id: CharId, inclusion: &Inclusion) -> String {
-    block(id, Some(inclusion)).0
 }
 
 /// A Work's text to write as Typst: the text, its Inclusions' characters, and where its
@@ -504,18 +538,25 @@ pub const SCOPE_START: &str = "wrtier-inclusion-start";
 pub const SCOPE_END: &str = "wrtier-inclusion-end";
 
 impl Included {
-    /// The body's Typst with its Image names in `folder`.
-    fn in_folder(&self, folder: &str) -> String {
-        let typst = &self.body.typst;
-        let mut out = String::with_capacity(typst.len() + folder.len() * self.body.names.len());
+    /// The body's Typst with its own Image names in `folder`, and its Inclusions' with their root
+    /// (`INCLUDED`) replaced by `root`; and where it's written so.
+    fn renamed(&self, folder: &str, root: &str) -> (String, Vec<Edit>) {
+        let body = &self.body;
+        let mut renamed: Vec<(usize, usize, &str)> = body.names.iter().map(|&at| (at, 0, folder))
+            .chain(body.rooted.iter().map(|&at| (at, INCLUDED.len(), root)))
+            .collect();
+        renamed.sort_unstable_by_key(|&(at, _, _)| at);
+        let mut out = String::with_capacity(body.typst.len() + folder.len() * body.names.len());
+        let mut edits = Vec::with_capacity(renamed.len());
         let mut last = 0;
-        for &name in &self.body.names {
-            out.push_str(&typst[last..name]);
-            out.push_str(folder);
-            last = name;
+        for (at, cut, put) in renamed {
+            out.push_str(&body.typst[last..at]);
+            edits.push(Edit { at, cut, put: put.len(), out: out.len() });
+            out.push_str(put);
+            last = at + cut;
         }
-        out.push_str(&typst[last..]);
-        out
+        out.push_str(&body.typst[last..]);
+        (out, edits)
     }
 
     /// `text` as Typst that renders in the including Work's Look: in its own language, a whole
@@ -524,7 +565,7 @@ impl Included {
     /// own Styles, kept apart from the text around it by paragraph breaks. With Styles of its
     /// own, the text after the title is bracketed by `SCOPE_START` and `SCOPE_END` metadata.
     /// Returns the Typst, and where in it (in bytes) `text` starts.
-    fn wrapped(&self, text: &str) -> (String, usize) {
+    fn wrapped(&self, text: &str, images: &Images) -> (String, usize) {
         let mut out = String::from("#[\n\n");
         if !self.language.trim().is_empty() {
             out.push_str(&format!("#set text({})\n", text_language(&self.language)));
@@ -541,7 +582,12 @@ impl Included {
             out.push_str(&format!("#metadata({})<{SCOPE_START}>\n", string(&self.scope_name)));
         }
         for style in &self.styles {
-            out.push_str(style);
+            match images {
+                Images::AsTyped => out.push_str(style),
+                // A name in a Style is the including Work's Image (the compiler finds it by
+                // name), so in a Text file it's that Image's copy in the folder.
+                Images::Folder(folder) => out.push_str(&in_folder(style, folder)),
+            }
             if !style.ends_with('\n') {
                 out.push('\n');
             }
@@ -560,9 +606,54 @@ impl Included {
 /// How a body is written, beyond the text's own setting.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct How {
+    /// How the Work's own Image names are written.
+    pub images: Images,
     /// Footnotes to print after places in the text (UTF-16), each its body as Typst: an
     /// included Work's Annotations (ADR 0020). Those at one place print in this order.
     pub notes: Vec<(usize, String)>,
+}
+
+impl How {
+    /// The Text file's body: its Images named in `folder`, the folder beside the file that
+    /// holds copies of them (ADR 0021), so the file compiles anywhere (ADR 0011).
+    pub fn text_file(folder: &str) -> How {
+        How { images: Images::Folder(folder.to_string()), ..How::default() }
+    }
+}
+
+/// How a body names its Work's Images (a name with no `/`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Images {
+    /// As typed: what the compiler is given finds them by name. Only such a body can be an
+    /// included Work's, whose names go into that Work's folder as it's written into its block.
+    #[default]
+    AsTyped,
+    /// In this folder (as the Text file names it): `"<folder>/map.png"`. An included Work's go
+    /// into a folder of their own inside it, `"<folder>/<key>/map.png"`.
+    Folder(String),
+}
+
+/// Where some Typst names an Image of its Work's own (a name with no `/`): the byte each name
+/// starts at.
+fn own_names(typst: &str) -> Vec<usize> {
+    crate::images::named_in(typst).into_iter()
+        .filter(|name| !name.is_empty() && !typst[name.clone()].contains('/'))
+        .map(|name| name.start)
+        .collect()
+}
+
+/// Typst with its Work's own Image names in `folder` (see `Images::Folder`).
+fn in_folder(typst: &str, folder: &str) -> String {
+    let folder = format!("{}/", crate::images::escaped(folder));
+    let mut out = String::with_capacity(typst.len());
+    let mut last = 0;
+    for name in own_names(typst) {
+        out.push_str(&typst[last..name]);
+        out.push_str(&folder);
+        last = name;
+    }
+    out.push_str(&typst[last..]);
+    out
 }
 
 /// A Typst string literal for `s` (on one line).
@@ -686,7 +777,7 @@ mod test {
     #[test]
     fn a_range_ends_after_its_last_character_not_after_what_is_written_after_it() {
         // Footnotes printed after its last character.
-        let how = How { notes: vec![(12, "Truant.".into()), (21, "Last.".into())] };
+        let how = How { notes: vec![(12, "Truant.".into()), (21, "Last.".into())], ..How::default() };
         let body = TypstBody::build(Text::committed(&work("The rain had stopped.", false)), &Inclusions::new(), &how);
         assert_eq!(body.text(), "The rain had#footnote[Truant.] stopped.#footnote[Last.]");
         assert_eq!(&body.text()[body.to_body_range(4..12)], "rain had");
@@ -779,6 +870,28 @@ mod test {
         assert_eq!(built() - before, 2);
     }
 
+    /// The folder beside a Text file, as `How::text_file` takes it.
+    const FOLDER: &str = "The \"Long\" Night.images";
+
+    /// Text, its Paragraph setting, and the Text file's body with the folder `FOLDER`: only the
+    /// Work's own Image names (no `/`) go into it.
+    const IN_A_FOLDER: &[(&str, bool, &str)] = &[
+        ("#image(\"map.png\")\nSee #image(\"/shared/x.png\") and #image(\"\").", false,
+         "#image(\"The \\\"Long\\\" Night.images/map.png\")\nSee #image(\"/shared/x.png\") and #image(\"\")."),
+        ("#image(\"map.png\")\nIt fell 😊.\n\n#figure(std.image( \"a b.svg\"))", true,
+         "#image(\"The \\\"Long\\\" Night.images/map.png\")\n\nIt fell 😊.\n\n\n\n#figure(std.image( \"The \\\"Long\\\" Night.images/a b.svg\"))"),
+        ("No pictures.\nNone.", true, "No pictures.\n\nNone."),
+    ];
+
+    #[test]
+    fn a_text_files_own_image_names_go_into_its_folder() {
+        for &(text, at_every_line, expected) in IN_A_FOLDER {
+            let body = TypstBody::build(Text::committed(&work(text, at_every_line)), &Inclusions::new(), &How::text_file(FOLDER));
+            assert_eq!(body.text(), expected, "{text:?}");
+            round_trips(text, &body);
+        }
+    }
+
     #[test]
     fn a_plain_body_is_the_text_as_it_is() {
         assert_eq!(TypstBody::plain("One.\nTwo.\n\nThree.").text(), "One.\nTwo.\n\nThree.");
@@ -852,7 +965,7 @@ mod test {
                 "One.\n\n{start} ({0}): Rain. Change it in that Work: edits here are dropped. ----\n#[\n\nA.\nB.\n\n]\n{end}\n\nTwo."),
             one("Annotations' Footnotes, after the text they're on", false,
                 live("Rain", shown(TypstBody::build(Text::committed(&work("The rain had stopped.", false)), &Inclusions::new(), &How {
-                    notes: vec![(21, "Last.".into()), (12, "Truant.#footnote[Editors.]".into()), (12, "Again.".into())],
+                    notes: vec![(21, "Last.".into()), (12, "Truant.#footnote[Editors.]".into()), (12, "Again.".into())], ..How::default()
                 }), "rain")),
                 "One.\n{start} ({0}): Rain. Change it in that Work: edits here are dropped. ----\n#[\n\n\
                  The rain had#footnote[Truant.#footnote[Editors.]]#footnote[Again.] stopped.#footnote[Last.]\n\n]\n{end}\nTwo."),
@@ -913,6 +1026,53 @@ mod test {
         }
     }
 
+    /// The Text file's body of a case in the table, its folder `FOLDER`.
+    fn in_text_file(case: &Case) -> TypstBody {
+        TypstBody::build(Text::committed(&case.outer), &case.inclusions, &How::text_file(FOLDER))
+    }
+
+    #[test]
+    fn in_a_text_file_an_included_works_images_are_named_in_a_folder_of_their_own_inside_its_folder() {
+        let named = [
+            ("Image names, in the included Work's folder",
+             "One.\n{start} ({0}): Rain. Change it in that Work: edits here are dropped. ----\n#[\n\n\
+              #image(\"The \\\"Long\\\" Night.images/rain/map.png\")\nSee #image(\"/shared/x.png\") and #image(\"\").\n\n]\n{end}\nTwo."),
+            // Each Work's in its own: Rain's inside Story's inside Book's.
+            ("two deep",
+             "Book.\n{start} ({0}): Story. Change it in that Work: edits here are dropped. ----\n#[\n\n\
+              Story.\n{start} ({1}): Rain. Change it in that Work: edits here are dropped. ----\n#[\n\n\
+              Rain #image(\"The \\\"Long\\\" Night.images/rain/g.png\").\n\n]\n{end}\n\
+              End #image(\"The \\\"Long\\\" Night.images/story/c.png\").\n\n]\n{end}"),
+        ];
+        for case in cases().into_iter().filter(|c| c.outer.burst().is_none()) {
+            let expected = match named.iter().find(|(name, _)| *name == case.name) {
+                Some((_, body)) => {
+                    let (two, in_story, _, _) = two_deep();
+                    let ids = if case.name == "two deep" { vec![*two.inclusions.keys().next().unwrap(), in_story] } else { ids(&case.outer) };
+                    fill(body, &ids)
+                }
+                // With no Image names, as the preview writes it; a missing Inclusion as its note,
+                // and one with no entry as the placeholder.
+                None => case.body.clone(),
+            };
+            assert_eq!(in_text_file(&case).text(), expected, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn in_a_text_file_an_inclusions_styles_find_the_including_works_images_in_its_folder() {
+        // In the preview a name in a Style is the including Work's Image, as typed; in the Text
+        // file it's that Image's copy in the folder beside it.
+        let ornament = "#let scene-break() = image(\"ornament.png\")\n#show figure: f => image(\"/shared/x.png\")";
+        let included = Included { styles: vec![ornament.into()], ..shown(TypstBody::plain("The rain."), "rain") };
+        let case = one("Styles naming Images", false, live("Rain", included),
+            "One.\n{start} ({0}): Rain. Change it in that Work: edits here are dropped. ----\n#[\n\n#metadata(\"rain\")<wrtier-inclusion-start>\n\
+             #let scene-break() = image(\"The \\\"Long\\\" Night.images/ornament.png\")\n#show figure: f => image(\"/shared/x.png\")\n\
+             The rain.\n\n#metadata(none)<wrtier-inclusion-end>\n]\n{end}\nTwo.");
+        assert_eq!(in_text_file(&case).text(), case.body);
+        assert_eq!(TypstBody::of(&case.outer, &case.inclusions).text(), case.body.replace("The \\\"Long\\\" Night.images/", ""));
+    }
+
     #[test]
     fn every_place_around_inclusions_maps_into_the_body_and_back() {
         for case in cases() {
@@ -948,9 +1108,10 @@ mod test {
             if nested.to_text(inner).at != at {
                 continue; // inside a character of two UTF-16 units
             }
-            // The same Typst there, or an Image name's folder before it.
+            // The same Typst there, or an Image name's folder before it (in a Text file's folder).
             let (wanted, written) = (nested.text()[inner..].chars().next(), &outer.text()[byte..]);
-            assert!(wanted.is_none() || written.chars().next() == wanted || written.starts_with(crate::images::INCLUDED),
+            let folder = written.starts_with(INCLUDED) || written.starts_with(&crate::images::escaped(FOLDER));
+            assert!(wanted.is_none() || written.chars().next() == wanted || folder,
                 "{name}: {at} is written as {written:?}");
             assert_eq!(outer.to_text(byte), inside(nested.to_text(inner)), "{name}: {at}");
         }
@@ -961,33 +1122,45 @@ mod test {
         body.to_text(body.text().find(&format!("({id})")).expect("its block"))
     }
 
+    /// The bodies of a case in the table that are checked: the preview's, and (with nothing in
+    /// the open burst) the Text file's.
+    fn bodies(case: &Case) -> Vec<(TypstBody, String)> {
+        let mut bodies = vec![(TypstBody::of(&case.outer, &case.inclusions), case.name.to_string())];
+        if case.outer.burst().is_none() {
+            bodies.push((in_text_file(case), format!("{}, in a Text file", case.name)));
+        }
+        bodies
+    }
+
     #[test]
     fn an_included_works_places_map_through_its_inclusion_into_the_body_and_back() {
         for case in cases() {
-            let body = TypstBody::of(&case.outer, &case.inclusions);
-            for (&id, inclusion) in &case.inclusions {
-                let Ok(included) = &inclusion.shown else {
-                    assert!(body.included(id).is_none(), "{}: nothing is shown", case.name);
-                    continue;
-                };
-                let place = block_place(&body, id);
-                let inside = |inner: Place| Place { inside: Some(Inside { inclusion: id, place: Some(Box::new(inner)) }), ..place.clone() };
-                maps_through(&body, &body.included(id).expect("it's shown"), &included.body, inside, case.name);
+            for (body, name) in bodies(&case) {
+                for (&id, inclusion) in &case.inclusions {
+                    let Ok(included) = &inclusion.shown else {
+                        assert!(body.included(id).is_none(), "{name}: nothing is shown");
+                        continue;
+                    };
+                    let place = block_place(&body, id);
+                    let inside = |inner: Place| Place { inside: Some(Inside { inclusion: id, place: Some(Box::new(inner)) }), ..place.clone() };
+                    maps_through(&body, &body.included(id).expect("it's shown"), &included.body, inside, &name);
+                }
             }
         }
         // Two deep: "Rain" inside "Story" inside "Book".
         let (case, in_story, story, rain) = two_deep();
-        let body = TypstBody::of(&case.outer, &case.inclusions);
         let in_book = *case.inclusions.keys().next().unwrap();
-        let (book_place, story_place) = (block_place(&body, in_book), block_place(&story, in_story));
-        let inside = |inner: Place| Place {
-            inside: Some(Inside { inclusion: in_book, place: Some(Box::new(Place {
-                inside: Some(Inside { inclusion: in_story, place: Some(Box::new(inner)) }), ..story_place.clone()
-            })) }),
-            ..book_place.clone()
-        };
-        let through = body.included(in_book).unwrap().included(in_story).expect("shown in it");
-        maps_through(&body, &through, &rain, inside, "two deep");
+        for (body, name) in bodies(&case) {
+            let (book_place, story_place) = (block_place(&body, in_book), block_place(&story, in_story));
+            let inside = |inner: Place| Place {
+                inside: Some(Inside { inclusion: in_book, place: Some(Box::new(Place {
+                    inside: Some(Inside { inclusion: in_story, place: Some(Box::new(inner)) }), ..story_place.clone()
+                })) }),
+                ..book_place.clone()
+            };
+            let through = body.included(in_book).unwrap().included(in_story).expect("shown in it");
+            maps_through(&body, &through, &rain, inside, &name);
+        }
     }
 
     #[test]

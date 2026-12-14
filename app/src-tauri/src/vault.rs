@@ -795,8 +795,7 @@ impl Vault {
                 }
                 // Its Inclusions are written out at the versions it recorded (ADR 0015).
                 let shown = self.shown_in_doc(&doc);
-                let expansions = inclusions::expansions(&shown);
-                mine.extend(storage::sync_text_file_with(&db, &typ, &mut doc, &header, &expansions, now_ms).map_err(err)?);
+                mine.extend(storage::sync_text_file_with(&db, &typ, &mut doc, &header, &inclusions::inclusions(&shown), now_ms).map_err(err)?);
                 // Its Images (ADR 0021): copies changed in another program meanwhile are taken
                 // in, the History file keeps just the current pictures, and the copies are
                 // written for the Text file.
