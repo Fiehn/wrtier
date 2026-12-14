@@ -19,6 +19,7 @@ import type { Layout } from "../bindings/Layout";
 import type { MilestoneInfo } from "../bindings/MilestoneInfo";
 import type { PageSize } from "../bindings/PageSize";
 import type { PastPicture } from "../bindings/PastPicture";
+import type { Preamble } from "../bindings/Preamble";
 import type { PreambleView } from "../bindings/PreambleView";
 import type { Settings } from "../bindings/Settings";
 import type { SyncProblem } from "../bindings/SyncProblem";
@@ -62,6 +63,10 @@ export type Vault = {
   texts: Record<string, string>;
   /** Each Work's Preamble; a Work missing here has the default one, titled with its name. */
   preambles: Record<string, PreambleView>;
+  /** The Changes the Preamble dialog made (set_preamble), oldest first: what a Revert takes back and a Restore brings back. */
+  preambleSets: { change: string; work: string; before: Preamble; after: Preamble }[];
+  /** How many times each open Work's Preamble changed since it was opened (`WorkState.preambleChanges`). */
+  preambleChanges: Record<string, number>;
   /** Each Work's Comments, as its editor shows them. */
   comments: Record<string, CommentHighlight[]>;
   /** What each Work's Inclusions include, in reading order. */
@@ -139,6 +144,8 @@ export function emptyVault(): Vault {
     lastVault: null,
     texts: {},
     preambles: {},
+    preambleSets: [],
+    preambleChanges: {},
     comments: {},
     included: {},
     includedComments: {},

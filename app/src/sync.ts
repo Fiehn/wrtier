@@ -119,6 +119,8 @@ export type SyncEvents = {
   dismissed?(dismissed: DismissedMark[]): void;
   /** The History grew (a burst recorded, something taken in, a Revert...): the History tab follows. */
   grew(): void;
+  /** The Work's Preamble changed, by whatever route (the dialog, a Revert, a Sync...): how the Work is set up is read again. */
+  preambleChanged(): void;
   error(message: string): void;
 };
 
@@ -154,6 +156,8 @@ export class WorkSync {
   private outside = 0;
   /** The History's size when the highlights were last asked for (see `WorkState.changes`). */
   private changes = -1;
+  /** The last Preamble count heard (see `WorkState.preambleChanges`). */
+  private preambleChanges = 0;
   /** Those waiting for `idle()`: answered once the queue has drained. */
   private waiting: (() => void)[] = [];
   /** "Colour text by Session" is on: the tints are asked for whenever the History grows. */
@@ -232,6 +236,7 @@ export class WorkSync {
     this.noteBurst(state.burst);
     this.noteOutside(state.outside);
     this.noteChanges(state.changes);
+    this.notePreamble(state.preambleChanges);
     this.events.state(state);
   }
 
@@ -348,6 +353,13 @@ export class WorkSync {
     this.events.grew();
   }
 
+  /** The Work's Preamble changed, by whatever route: Rust counts each time it does. */
+  private notePreamble(count: number) {
+    if (count <= this.preambleChanges) return;
+    this.preambleChanges = count;
+    this.events.preambleChanged();
+  }
+
   /**
    * Something changed outside the app (Syncthing, another editor). It's taken in through the
    * queue, in order with the typing, so the patches it brings fit around everything typed.
@@ -434,6 +446,7 @@ export class WorkSync {
     this.noteBurst(state.burst, undone);
     this.noteOutside(state.outside);
     this.noteChanges(state.changes);
+    this.notePreamble(state.preambleChanges);
     this.events.state(state);
   }
 

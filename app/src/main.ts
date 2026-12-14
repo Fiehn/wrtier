@@ -45,6 +45,7 @@ import { FindInVault, type VaultWork } from "./findinvault";
 import { ReadingPanel } from "./reading";
 import { $, act, ask, askText, clearError, confirmAsk, offer, onUpdatesAsked, showError, showProblems, SYMBOLS, symbolButton, wireCloseButtons, closeDialogsOnClickOutside } from "./ui";
 import { PreambleActions } from "./preambleactions";
+import { elementInfos, WorkSetup } from "./worksetup";
 import { VaultBrowser } from "./vaultbrowser";
 import type { Entry } from "./bindings/Entry";
 import { MovingWorks } from "./movingworks";
@@ -117,9 +118,13 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
   closed: (id) => {
     preview.forget(id);
     modsOf.delete(id);
+    workSetup.forget(id);
     readingPanel.tabClosed(id);
   },
-  renamed: (from, to) => readingPanel.renamed(from, to),
+  renamed: (from, to) => {
+    readingPanel.renamed(from, to);
+    void workSetup.open(to);
+  },
   tabMenu: (id, x, y) => showMenu(x, y, [
     { label: "Read beside", run: () => readBeside(id, tabs.cursorOf(id) ?? 0) },
     "separator",
@@ -143,6 +148,7 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
     historyPanel.grew(id);
     imagesPanel.changed(id);
   },
+  preambleChanged: (id) => void workSetup.refresh(id),
   textHistory: (id) => textHistory(id),
   notices: (count) => {
     showCount($("panel-tab-history"), "History", count);
@@ -192,7 +198,7 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
 const readingPanel: ReadingPanel = new ReadingPanel({
   tabView: (id) => tabs.viewOf(id),
   tabHighlights: (id) => tabs.highlightsOf(id),
-  elements: async (id, names) => preambleActions.elementInfos(names ?? (await backend.get_preamble({ id })).preamble.elements),
+  elements: async (id, names) => elementInfos(library.items, library.builtIn, names ?? (await backend.get_preamble({ id })).preamble.elements),
   writeIn: (id, at) => act(async () => {
     await openWork(id, at);
     await tabs.reveal(id, at, at); // also when it was open already
@@ -894,7 +900,8 @@ async function removeLibraryItem(item: LibraryItem) {
   await tabs.close(libraryId(item.path)); // saved first, then closed
   await backend.trash_library({ path: item.path });
   await library.refresh();
-  await preambleActions.refreshElements();
+  await workSetup.refresh();
+  await readingPanel.elementsChanged();
 }
 
 async function openLibraryFile(path: string, title: string = library.titleOf(path)): Promise<void> {
@@ -905,7 +912,10 @@ async function openLibraryFile(path: string, title: string = library.titleOf(pat
 // The library changed: in a tab here, in another editor, or from another Device. The Page
 // preview uses the library's versions, so it's compiled again too.
 backend.on("library-changed", () => {
-  library.refresh().then(() => preambleActions.refreshElements()).then(() => findInVault.libraryChanged()).catch(showError);
+  library.refresh()
+    .then(() => Promise.all([workSetup.refresh(), readingPanel.elementsChanged()]))
+    .then(() => findInVault.libraryChanged())
+    .catch(showError);
   void tabs.libraryChanged();
   void preview.preambleChanged(tabs.activeIsWork ? tabs.active : null);
 });
@@ -1117,11 +1127,15 @@ window.setInterval(() => tabs.refreshInclusions(), 2000);
 
 // ---- A Work's Preamble ----
 
+/** How each open Work is set up from its Preamble (worksetup.ts): its editor is told when that changes. */
+const workSetup = new WorkSetup({ editors: tabs, library, error: showError });
+
 const preambleActions: PreambleActions = new PreambleActions({
   tabs,
   library,
   preview,
   readingPanel,
+  workSetup,
   dialog: new PreambleDialog(ask),
   refreshMods: (id) => refreshMods(id),
   openLibraryFile: (path) => openLibraryFile(path),
@@ -1134,7 +1148,7 @@ async function openWork(id: string, cursor?: number, restoring = false) {
   if (tabs.has(id)) return tabs.activate(id);
   const work = await backend.open_work({ id });
   await tabs.add(work, cursor);
-  await preambleActions.refreshElements(work.id);
+  await workSetup.open(work.id);
   await refreshMods(work.id);
   if (work.problems.length > 0) showProblems(work.problems);
   await browser.refresh(); // a Text file may have become a Work
@@ -1152,6 +1166,7 @@ const browser: VaultBrowser = new VaultBrowser({
   phone,
   syncPanel,
   preamble: preambleActions,
+  workSetup,
   findInVault: { reset: () => findInVault.reset(), refresh: () => findInVault.refresh() },
   loadSettings: () => settings.load(),
   openWork: (id, cursor, restoring) => openWork(id, cursor, restoring),
@@ -1234,7 +1249,7 @@ async function showFound(id: string, from: number, to: number, focus: boolean) {
   if (!tabs.has(id)) {
     const work = await backend.open_work({ id });
     await tabs.addPassing(work, focus);
-    await preambleActions.refreshElements(work.id);
+    await workSetup.open(work.id);
     await refreshMods(work.id);
     if (work.problems.length > 0) showProblems(work.problems);
     if (browser.entries.some((e) => e.id === id && e.kind === "newWork")) await browser.refresh(); // it has a History now

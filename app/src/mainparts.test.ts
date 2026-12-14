@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from "vitest";
 
-import { elementInfos, missingQuestion, pdfExported, restoredLine } from "./preambleactions";
+import { missingQuestion, pdfExported, restoredLine } from "./preambleactions";
+import { elementInfos } from "./worksetup";
 import { entryNote, folderPath, isDisabled, pickedAfterFolderMove, pickedAfterRename, vaultName } from "./vaultbrowser";
 import type { Entry } from "./bindings/Entry";
 import { dropFolder, RefusedLine } from "./movingworks";

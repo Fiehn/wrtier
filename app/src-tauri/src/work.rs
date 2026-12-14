@@ -9,10 +9,10 @@ use crate::patch::{self, Patch};
 use crate::positions::{byte_at_utf16, replace_utf16, Positions};
 use crate::recovery::Recovery;
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use wrtier::change::{image_record, Change, ChangeKind, NoticeKey, IMAGE_FIELD};
+use wrtier::change::{image_record, Change, ChangeKind, NoticeKey, IMAGE_FIELD, PREAMBLE_RECORD};
 use wrtier::images::ImageValue;
 use wrtier::conflicts::{conflict_copies, copies_among, files_beside};
 use wrtier::doc::{BurstKind, CutPasted, Doc, MergeNotice, Stretch};
@@ -295,6 +295,10 @@ pub struct WorkState {
     pub changes: usize,
     /// How many Merge notices the History tab shows (not dismissed): "History (n)".
     pub notices: usize,
+    /// Goes up each time the Work's Preamble record changes, by whatever route: the Preamble
+    /// dialog, a Revert, a Restore, a return to a Milestone, a `Sync` taking Changes in. The
+    /// interface then reads the Preamble again (its Paragraph setting, Story elements, language).
+    pub preamble_changes: u32,
     /// The Comments' highlights, in the answer to a batch with `Op::Highlights`.
     pub highlights: Option<Vec<CommentHighlight>>,
     /// The newest Sessions' text, in the answer to a batch with `Op::Tints`.
@@ -430,6 +434,16 @@ pub struct OpenWork {
     /// How many Merge notices the History tab shows, as of how many Changes the History held:
     /// they only change when a Change is made or taken in.
     notice_count: Cell<Option<(usize, usize)>>,
+    /// The Preamble record as last looked at (see `WorkState::preamble_changes`).
+    preamble_seen: RefCell<PreambleSeen>,
+}
+
+/// A Work's Preamble record as last looked at, as of how many Changes the History held (it
+/// only changes when a Change is made or taken in), and how many times it had changed by then.
+struct PreambleSeen {
+    at: usize,
+    fields: Vec<(String, String)>,
+    changes: u32,
 }
 
 /// The Merge notices the History tab shows: all but a Comment body edited on two Devices,
@@ -463,6 +477,7 @@ impl OpenWork {
     pub fn new(db: PathBuf, typ: PathBuf, doc: Doc, now_ms: u64, recovery: Recovery, sitting: Vec<ChangeId>, mine: Vec<Change>) -> Self {
         let positions = Positions::new(&doc.text());
         let (db_stamp, typ_stamp) = (stamp(&db), stamp(&typ));
+        let preamble_seen = RefCell::new(PreambleSeen { at: doc.change_count(), fields: doc.fields_of(PREAMBLE_RECORD), changes: 0 });
         OpenWork {
             identity: storage::identity(&db).ok().flatten(),
             whereabouts: None,
@@ -476,6 +491,7 @@ impl OpenWork {
             stretch_answer: None,
             dismissing: Vec::new(),
             notice_count: Cell::new(None),
+            preamble_seen,
             mine,
             db_stamp,
             typ_stamp,
@@ -532,6 +548,7 @@ impl OpenWork {
             style_notice: self.style_notice.clone(),
             changes: self.doc.change_count(),
             notices: self.notice_count(),
+            preamble_changes: self.preamble_changes(),
             highlights: None,
             tints: None,
             located: None,
@@ -552,6 +569,22 @@ impl OpenWork {
                 count
             }
         }
+    }
+
+    /// How many times the Preamble record changed since the Work was opened, looked at again
+    /// only after a Change.
+    fn preamble_changes(&self) -> u32 {
+        let mut seen = self.preamble_seen.borrow_mut();
+        let at = self.doc.change_count();
+        if seen.at != at {
+            seen.at = at;
+            let fields = self.doc.fields_of(PREAMBLE_RECORD);
+            if fields != seen.fields {
+                seen.fields = fields;
+                seen.changes += 1;
+            }
+        }
+        seen.changes
     }
 
     /// Dismisses a Merge notice (named by `notice_key`): recorded as a Change, so it's gone on
@@ -1577,6 +1610,7 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preamble::{Paragraphs, Preamble, Shelf};
     use wrtier::ids::DeviceId;
 
     /// A Work with `text` saved in a temporary folder, as the app opens it.
@@ -2069,5 +2103,100 @@ mod tests {
         w.edit(vec![typing(3, "d")], None, None, 1000).unwrap();
         w.leave(2000);
         assert_eq!(std::fs::read_to_string(&w.typ).unwrap(), "edited in vim");
+    }
+
+    // ---- The Preamble counter (`WorkState::preamble_changes`) ----
+
+    fn preamble_changes(w: &OpenWork) -> u32 {
+        w.state(Vec::new()).preamble_changes
+    }
+
+    /// The Preamble dialog saves the Work's Preamble with its Paragraphs ending `at`.
+    fn dialog_sets_paragraphs(w: &mut OpenWork, at: Paragraphs, now_ms: u64) -> WorkState {
+        let preamble = Preamble { paragraphs: at, ..Preamble::of(&w.doc) };
+        w.set_preamble(&preamble, &Shelf::default(), 1, now_ms)
+    }
+
+    /// The ID of the latest Change to the Preamble record saved in the `.db`.
+    fn latest_preamble_change(w: &OpenWork) -> String {
+        storage::read_all(&w.db).unwrap().iter().rev()
+            .find(|c| matches!(&c.kind, ChangeKind::SetField { record, .. } if record == PREAMBLE_RECORD))
+            .expect("a Change to the Preamble").id.to_string()
+    }
+
+    /// Another Device's Change to the Preamble: its Paragraphs end at every line ending.
+    fn phones_paragraphs_at_every_line(db: &Path) {
+        let (_, mut phone) = storage::load(db, DeviceId(2)).unwrap();
+        let change = phone.set_field_local(PREAMBLE_RECORD, wrtier::paragraphs::FIELD, wrtier::paragraphs::AT_LINE, 5000);
+        storage::save(db, &[change], &phone).unwrap();
+    }
+
+    #[test]
+    fn the_preamble_counter_stays_the_same_after_edits_to_the_text_alone() {
+        let (_dir, mut w) = work("The rain had stopped.");
+        let start = preamble_changes(&w);
+        let state = w.edit(vec![typing(21, " Then")], None, None, 1000).unwrap();
+        assert_eq!(state.preamble_changes, start);
+        w.tick(10_000); // the burst closed and was saved: a Change to the text
+        assert!(w.doc.change_count() > 1);
+        assert_eq!(preamble_changes(&w), start);
+        std::fs::write(&w.typ, "The rain had eased.").unwrap(); // an External edit, in vim
+        let state = notice_and_sync(&mut w, 20_000);
+        assert!(w.text().contains("eased"), "taken in: {}", w.text());
+        assert_eq!(state.preamble_changes, start, "an External edit is to the text alone");
+    }
+
+    #[test]
+    fn the_preamble_counter_goes_up_when_the_dialog_changes_the_preamble() {
+        let (_dir, mut w) = work("The rain had stopped.");
+        let start = preamble_changes(&w);
+        let state = dialog_sets_paragraphs(&mut w, Paragraphs::Line, 1000);
+        assert_eq!(state.preamble_changes, start + 1);
+        let state = dialog_sets_paragraphs(&mut w, Paragraphs::Line, 2000);
+        assert_eq!(state.preamble_changes, start + 1, "saved with nothing changed: no Change, so no count");
+    }
+
+    #[test]
+    fn the_preamble_counter_goes_up_after_a_revert_a_restore_and_a_return_to_a_milestone() {
+        let (_dir, mut w) = work("The rain had stopped.");
+        let draft = w.doc.make_milestone_local("Draft 1", 500).id;
+        dialog_sets_paragraphs(&mut w, Paragraphs::Line, 1000);
+        let set = latest_preamble_change(&w);
+        let before = preamble_changes(&w);
+
+        let state = w.edit(vec![Op::Revert { changes: vec![set.clone()], dependents: false }], None, None, 2000).unwrap();
+        assert_eq!(Paragraphs::of(&w.doc), Paragraphs::Blank, "the Revert took the setting back");
+        assert_eq!(state.preamble_changes, before + 1);
+
+        let state = w.edit(vec![Op::Restore { changes: vec![set] }], None, None, 3000).unwrap();
+        assert_eq!(Paragraphs::of(&w.doc), Paragraphs::Line);
+        assert_eq!(state.preamble_changes, before + 2);
+
+        let state = w.edit(vec![Op::ReturnTo { milestone: draft.to_string(), keep: Vec::new() }], None, None, 4000).unwrap();
+        assert_eq!(Paragraphs::of(&w.doc), Paragraphs::Blank, "Draft 1 had no setting");
+        assert_eq!(state.preamble_changes, before + 3);
+    }
+
+    #[test]
+    fn the_preamble_counter_goes_up_when_a_sync_takes_in_another_devices_preamble() {
+        let (_dir, mut w) = work("abc");
+        let before = preamble_changes(&w);
+        phones_paragraphs_at_every_line(&w.db);
+        let state = notice_and_sync(&mut w, 6000);
+        assert!(Paragraphs::of(&w.doc).at_every_line());
+        assert_eq!(state.preamble_changes, before + 1);
+    }
+
+    #[test]
+    fn the_preamble_counter_goes_up_when_a_conflict_copy_read_back_changes_the_preamble() {
+        let (dir, mut w) = work("abc");
+        let before = preamble_changes(&w);
+        let copy = dir.path().join("w.sync-conflict-20261106-120000-ABCDEFG.db");
+        std::fs::copy(&w.db, &copy).unwrap();
+        phones_paragraphs_at_every_line(&copy);
+        let state = notice_and_sync(&mut w, 6000);
+        assert!(!copy.exists(), "merged and deleted");
+        assert!(Paragraphs::of(&w.doc).at_every_line());
+        assert_eq!(state.preamble_changes, before + 1);
     }
 }

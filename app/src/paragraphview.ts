@@ -15,7 +15,7 @@
 // It also keeps the Work's text as it reads for every Mod (`proseOf`, prose.ts): one `Prose` per
 // version of the text, read only when a Mod first asks, with the Paragraph setting this editor has.
 
-import { type EditorState, type Extension, Facet, RangeSetBuilder, StateField, type Text } from "@codemirror/state";
+import { Compartment, type EditorState, type Extension, Facet, RangeSetBuilder, type StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import {
   contentStart, isBlankLine, isProse, type LineBracket, type LineRead, type OpenBracket, type Paragraphs, readLine, sameBracket,
@@ -263,6 +263,16 @@ const paragraphPlugin = ViewPlugin.fromClass(class {
 export function paragraphs(atLine: boolean): Extension {
   return atLine ? [atEveryLineFacet.of(true), proseField, linesField, paragraphPlugin] : [atEveryLineFacet.of(false), proseField];
 }
+
+/** Where an editor's Paragraph setting is, so it can change while the editor is open. */
+const settingCompartment = new Compartment();
+
+/** `paragraphs(atLine)` in an editor whose Paragraph setting can change while it's open (`paragraphSettingEffects`). */
+export const changingParagraphs = (atLine: boolean): Extension => settingCompartment.of(paragraphs(atLine));
+
+/** What makes an editor set up with `changingParagraphs` end its Paragraphs `atLine`: nothing if it does already. */
+export const paragraphSettingEffects = (state: EditorState, atLine: boolean): StateEffect<unknown>[] =>
+  atEveryLine(state) === atLine ? [] : [settingCompartment.reconfigure(paragraphs(atLine))];
 
 /** For the tests: the editor's marks over all of `state`'s text, as line numbers: the lines whose line ending ends a Paragraph, and the blank lines that are Gaps. */
 export function marksOf(state: EditorState): { ends: number[]; gaps: number[] } {

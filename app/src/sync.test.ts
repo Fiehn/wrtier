@@ -64,7 +64,7 @@ function inMemory(start: string) {
 
 /** A WorkSync on a stand-in for the editor: a real EditorState, with every transaction tracked. */
 function editor(doc: string) {
-  const events = { state: vi.fn(), burstClosed: vi.fn(), highlights: vi.fn(), tints: vi.fn(), grew: vi.fn(), error: vi.fn() };
+  const events = { state: vi.fn(), burstClosed: vi.fn(), highlights: vi.fn(), tints: vi.fn(), grew: vi.fn(), preambleChanged: vi.fn(), error: vi.fn() };
   const view = {
     state: EditorState.create({ doc }),
     dispatch(spec: TransactionSpec) {

@@ -7,7 +7,7 @@ import { EditorView, dropCursor, highlightActiveLine, highlightActiveLineGutter,
 import { history, historyKeymap, standardKeymap } from "@codemirror/commands";
 import { LibraryFile, fromDisk, libraryId } from "./libraryfile";
 import { storyElements, type ElementInfo } from "./elements";
-import { atEveryLine, paragraphs, proseOf } from "./paragraphview";
+import { changingParagraphs, paragraphSettingEffects, proseOf } from "./paragraphview";
 import { WorkSync } from "./sync";
 import { backend } from "./backend";
 import type { Layout } from "./bindings/Layout";
@@ -80,6 +80,8 @@ export type TabEvents = {
   longPressSelects: boolean;
   /** A Work's History grew (typing recorded, something taken in, a Revert...). */
   historyGrew(id: string): void;
+  /** A Work's Preamble changed, by whatever route (the dialog, a Revert, a Sync...): how it's set up is read again. */
+  preambleChanged(id: string): void;
   /** Its key (Ctrl+Shift+H at first): the History of the selection, or the paragraph. */
   textHistory(id: string): void;
   /** How many Merge notices the Work in front has (0 if it isn't a Work): "History (n)". */
@@ -109,8 +111,6 @@ export const viewExtension = (formatted: boolean) => (formatted ? [formattedView
 const linesCompartment = new Compartment();
 /** The Story elements the Work has (from its Preamble and the Style library). */
 const elementsCompartment = new Compartment();
-/** Where the Work's Paragraphs end (from its Preamble, paragraphview.ts). */
-const paragraphsCompartment = new Compartment();
 /** Which Comment highlights are painted (a setting, and "Show resolved"). */
 const commentsCompartment = new Compartment();
 /** The editor's commands on the keys the Author gave them. */
@@ -306,7 +306,7 @@ class Tab {
           dragToMove(),
           completions({ work: () => this.sync.id, settled: () => this.sync.idle() }),
           elementsCompartment.of(storyElements([])),
-          paragraphsCompartment.of(paragraphs(false)),
+          changingParagraphs(false),
           viewCompartment.of(viewExtension(tabs.formatted)),
           linesCompartment.of(lineExtensions(tabs.options)),
           commentHighlights(() => tabs.commentOptions, (ids) => tabs.events.openComments(this.id, ids)),
@@ -356,6 +356,7 @@ class Tab {
         tabs.events.historyGrew(this.id);
         void this.refreshInclusions(tabs.events);
       },
+      preambleChanged: () => tabs.events.preambleChanged(this.sync.id),
       error: (message) => tabs.events.error(message),
     });
     this.hasInclusions = work.text.includes(INCLUSION);
@@ -1018,9 +1019,9 @@ export class Tabs {
   /** Tells a Work's editor where its Paragraphs end (`atLine`: at every line ending). */
   setParagraphs(id: string, atLine: boolean) {
     const tab = this.find(id);
-    if (tab?.isWork && atEveryLine(tab.view.state) !== atLine) {
-      tab.view.dispatch({ effects: paragraphsCompartment.reconfigure(paragraphs(atLine)) });
-    }
+    if (!tab?.isWork) return;
+    const effects = paragraphSettingEffects(tab.view.state, atLine);
+    if (effects.length > 0) tab.view.dispatch({ effects });
   }
 
   /** Is the tab in front a Work's (not a library file's)? */

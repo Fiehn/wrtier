@@ -41,7 +41,7 @@ describe("asking Rust for the tints", () => {
 
   const state = (tints: Tint[] | null = null): WorkState => ({
     len: 6, patches: [], burst: null, saveError: null, textFileProblem: null, recoveryProblem: null, outside: 0,
-    tookIn: null, syncProblem: null, moved: null, styleNotice: null, changes: history, notices: 0, highlights: null, tints, dismissed: null,
+    tookIn: null, syncProblem: null, moved: null, styleNotice: null, changes: history, notices: 0, preambleChanges: 0, highlights: null, tints, dismissed: null,
   });
 
   beforeEach(() => {
@@ -52,7 +52,7 @@ describe("asking Rust for the tints", () => {
   it("never asks while the switch is off, and asks whenever the History grows while it's on", async () => {
     const view = { state: EditorState.create({ doc: "abcdef" }), dispatch: () => {} } as unknown as EditorView;
     const got: Tint[][] = [];
-    const sync = new WorkSync("Rain", view, { state: () => {}, burstClosed: () => {}, highlights: () => {}, tints: (t) => got.push(t), grew: () => {}, error: (m) => { throw new Error(m); } });
+    const sync = new WorkSync("Rain", view, { state: () => {}, burstClosed: () => {}, highlights: () => {}, tints: (t) => got.push(t), grew: () => {}, preambleChanged: () => {}, error: (m) => { throw new Error(m); } });
 
     sync.status(state()); // the History grew: the highlights are asked for, the tints aren't
     await sync.idle();
@@ -80,7 +80,7 @@ describe("asking Rust for the tints", () => {
   it("are asked for only while the editor shows Marks, and a dismissal goes in order with the typing", async () => {
     const view = { state: EditorState.create({ doc: "abcdef" }), dispatch: () => {} } as unknown as EditorView;
     const got: unknown[] = [];
-    const sync = new WorkSync("Rain", view, { state: () => {}, burstClosed: () => {}, highlights: () => {}, tints: () => {}, dismissed: (d) => got.push(d), grew: () => {}, error: (m) => { throw new Error(m); } });
+    const sync = new WorkSync("Rain", view, { state: () => {}, burstClosed: () => {}, highlights: () => {}, tints: () => {}, dismissed: (d) => got.push(d), grew: () => {}, preambleChanged: () => {}, error: (m) => { throw new Error(m); } });
     await sync.idle();
     expect(batches().flat()).not.toContain("dismissed");
     sync.setMarking(true);

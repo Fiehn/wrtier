@@ -16,6 +16,7 @@ import type { LibraryPanel } from "./library";
 import type { PhoneLayout } from "./phone";
 import type { SyncPanel } from "./syncpanel";
 import type { PreambleActions } from "./preambleactions";
+import type { WorkSetup } from "./worksetup";
 import { FOLDER_DRAG } from "./movingworks";
 import { $, act, actionButton, ask, askText, clearError, confirmAsk, FOLDER_HINT, showError, showProblems, small, symbol, SYMBOLS } from "./ui";
 import type { Colours } from "./bindings/Colours";
@@ -30,6 +31,7 @@ export type VaultBrowserDeps = {
   phone: PhoneLayout;
   syncPanel: SyncPanel;
   preamble: PreambleActions;
+  workSetup: WorkSetup;
   findInVault: { reset(): void; refresh(): Promise<void> };
   /** Reads the Vault's settings and applies them. */
   loadSettings(): Promise<void>;
@@ -455,7 +457,7 @@ export class VaultBrowser {
     if (id === null) return;
     const created = await backend.create_work({ id });
     await this.deps.tabs.add(created);
-    await this.deps.preamble.refreshElements(created.id);
+    await this.deps.workSetup.open(created.id);
     await this.refresh();
   }
 
@@ -650,7 +652,7 @@ export class VaultBrowser {
     const created = await backend.create_collection({ id, works });
     this.picked = [];
     await this.deps.tabs.add(created);
-    await this.deps.preamble.refreshElements(created.id);
+    await this.deps.workSetup.open(created.id);
     await this.refresh();
   }
 }

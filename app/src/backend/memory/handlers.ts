@@ -7,6 +7,7 @@ import type { InclusionView } from "../../bindings/InclusionView";
 import type { ModSettings } from "../../bindings/ModSettings";
 import type { Mods } from "../../bindings/Mods";
 import type { Op } from "../../bindings/Op";
+import type { Preamble } from "../../bindings/Preamble";
 import type { PreambleView } from "../../bindings/PreambleView";
 import type { Settings } from "../../bindings/Settings";
 import type { WorkState } from "../../bindings/WorkState";
@@ -40,11 +41,19 @@ function preambleOf(vault: Vault, id: string): PreambleView {
   });
 }
 
+/** Makes the Work's Preamble this one; as Rust counts, a change to it puts the Work's count up. */
+function setPreamble(vault: Vault, id: string, preamble: Preamble) {
+  const view = preambleOf(vault, id);
+  if (JSON.stringify(view.preamble) === JSON.stringify(preamble)) return;
+  view.preamble = preamble;
+  vault.preambleChanges[id] = (vault.preambleChanges[id] ?? 0) + 1;
+}
+
 function workState(vault: Vault, id: string, extra: Partial<WorkState> = {}): WorkState {
   return {
     len: textOf(vault, id).length, patches: [], burst: null, saveError: null, textFileProblem: null, recoveryProblem: null,
     outside: 0, tookIn: null, syncProblem: null, moved: null, styleNotice: null, changes: vault.changes, notices: 0,
-    highlights: null, tints: null, dismissed: null, ...extra,
+    preambleChanges: vault.preambleChanges[id] ?? 0, highlights: null, tints: null, dismissed: null, ...extra,
   };
 }
 
@@ -106,6 +115,13 @@ function apply(vault: Vault, id: string, op: Op): boolean {
     }
     case "deleteImage":
       delete vault.images[id]?.[op.name.toLowerCase()];
+      return false;
+    // Of the History's Changes, the in-memory Vault knows only the Preamble dialog's.
+    case "revert":
+    case "restore":
+      for (const set of vault.preambleSets) {
+        if (set.work === id && op.changes.includes(set.change)) setPreamble(vault, id, op.op === "revert" ? set.before : set.after);
+      }
       return false;
     case "include":
       // The Inclusion character the paste just put at `at`.
@@ -334,7 +350,10 @@ export const handlers: Handlers = {
   // ---- An open Work ----
   open_work: ({ id }, vault) => {
     const text = textOf(vault, id);
-    if (!vault.open.includes(id)) vault.open.push(id);
+    if (!vault.open.includes(id)) {
+      vault.open.push(id);
+      vault.preambleChanges[id] = 0; // counted from opening
+    }
     return { id, name: nameOf(id), text, problems: [], notice: null };
   },
   leave_work: ({ id }, vault) => workState(vault, id),
@@ -360,10 +379,14 @@ export const handlers: Handlers = {
   },
   work_text: ({ id }, vault) => ({ text: textOf(vault, id), state: workState(vault, id) }),
   get_preamble: ({ id }, vault) => preambleOf(vault, id),
-  // The in-memory Vault keeps no open Work's state to answer.
+  // Recorded as a Change, which a Revert can take back; the Work's state if it's open.
   set_preamble: ({ id, preamble }, vault) => {
-    preambleOf(vault, id).preamble = preamble;
-    return null;
+    const before = preambleOf(vault, id).preamble;
+    if (JSON.stringify(before) !== JSON.stringify(preamble)) {
+      vault.preambleSets.push({ change: `00000001:${500 + vault.preambleSets.length}`, work: id, before, after: preamble });
+      setPreamble(vault, id, preamble);
+    }
+    return vault.open.includes(id) ? workState(vault, id) : null;
   },
   get_milestones: ({ id }, vault) => vault.milestones[id] ?? [],
   make_milestone: ({ id, name }, vault) => {

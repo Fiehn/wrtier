@@ -1,7 +1,7 @@
 // What's done to a Work as a whole, from the Vault browser, the History tab or the Page
-// preview: its Preamble, its Exports (PDF and .docx), naming a Milestone, and the Story elements
-// its editor offers. Also making something new in the Style library (its plus boxes) and putting
-// the defaults back.
+// preview: its Preamble, its Exports (PDF and .docx), naming a Milestone, and adding a Story
+// element its editor offers. Also making something new in the Style library (its plus boxes)
+// and putting the defaults back.
 
 import { backend } from "./backend";
 import type { Exported } from "./bindings/Exported";
@@ -9,10 +9,9 @@ import type { Tabs } from "./tabs";
 import type { PagePreview } from "./preview";
 import type { LibraryPanel } from "./library";
 import type { Kind } from "./bindings/Kind";
-import type { LibraryItem } from "./bindings/LibraryItem";
 import type { PreambleDialog } from "./preambledialog";
 import type { ReadingPanel } from "./reading";
-import type { ElementInfo } from "./elements";
+import type { WorkSetup } from "./worksetup";
 import { $, act, ask, askText, confirmAsk, deviceChoice, keepDeviceChoice, showInfo } from "./ui";
 
 /** What these need from the rest of the window. */
@@ -21,6 +20,7 @@ export type PreambleDeps = {
   library: LibraryPanel;
   preview: PagePreview;
   readingPanel: ReadingPanel;
+  workSetup: WorkSetup;
   dialog: PreambleDialog;
   /** A Work's Mods follow its Preamble (its language). */
   refreshMods(id?: string): Promise<void>;
@@ -32,16 +32,6 @@ type MilestoneRef = { id: string; name: string };
 
 /** The Look picker's "No Look (prose only)": the .docx keeps only the prose and its structure. */
 const PROSE_ONLY = "";
-
-/** The Story elements the library has, and whether a Work with `own` (the Author's own it has) has each. */
-export function elementInfos(items: LibraryItem[], builtIn: string[], own: string[]): ElementInfo[] {
-  return items.filter((i) => i.kind === "storyElement").map((i) => ({
-    name: i.name,
-    title: i.title,
-    shownAs: i.shownAs ?? "block",
-    inWork: builtIn.includes(i.name) || own.includes(i.name),
-  }));
-}
 
 /** What an Export asks before going ahead without the Inclusions in `missing` (each "label: why"). */
 export function missingQuestion(missing: string[]): string {
@@ -250,32 +240,13 @@ export class PreambleActions {
     await this.deps.preview.milestonesChanged(id);
   }
 
-  /** A Work's Preamble changed: its editor's Story elements, where its Paragraphs end, and its pages follow. */
+  /** A Work's Preamble changed in its dialog: how it's set up (its editor's, the Reading panel's), its Mods and its pages follow. */
   async preambleChanged(id: string) {
-    await this.refreshElements(id);
-    await this.deps.preview.preambleChanged(id);
-    await this.deps.refreshMods(id); // its language may have changed (the Dialogue checker is English only)
-  }
-
-  /** The Story elements the library has, and whether a Work with these of the Author's own has each. */
-  elementInfos(own: string[]): ElementInfo[] {
-    return elementInfos(this.deps.library.items, this.deps.library.builtIn, own);
-  }
-
-  /** Tells each open Work's editor (or just `only`) which Story elements it has, and where its Paragraphs end. */
-  async refreshElements(only?: string) {
-    const { tabs, readingPanel } = this.deps;
-    for (const id of tabs.works) {
-      if (only && id !== only) continue;
-      try {
-        const { preamble } = await backend.get_preamble({ id });
-        tabs.setElements(id, this.elementInfos(preamble.elements));
-        tabs.setParagraphs(id, preamble.paragraphs === "line");
-      } catch {
-        // gone or unreadable right now: it keeps what it had
-      }
-    }
-    if (!only || only === readingPanel.work) await readingPanel.elementsChanged();
+    const { workSetup, readingPanel, preview, refreshMods } = this.deps;
+    await workSetup.refresh(id);
+    if (id === readingPanel.work) await readingPanel.elementsChanged();
+    await preview.preambleChanged(id);
+    await refreshMods(id); // its language may have changed (the Dialogue checker is English only)
   }
 
   /** "Add it?": a Story element from the library goes into the Work's Preamble. */

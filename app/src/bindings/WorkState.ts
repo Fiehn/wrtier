@@ -63,6 +63,12 @@ changes: number,
  */
 notices: number, 
 /**
+ * Goes up each time the Work's Preamble record changes, by whatever route: the Preamble
+ * dialog, a Revert, a Restore, a return to a Milestone, a `Sync` taking Changes in. The
+ * interface then reads the Preamble again (its Paragraph setting, Story elements, language).
+ */
+preambleChanges: number, 
+/**
  * The Comments' highlights, in the answer to a batch with `Op::Highlights`.
  */
 highlights: Array<CommentHighlight> | null, 
