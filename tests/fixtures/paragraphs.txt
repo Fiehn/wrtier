@@ -474,6 +474,22 @@ text
 ```
 Two.
 
+=== a [ in a raw block doesn't hide a Gap
+--- line
+```
+[
+```¶
+One.§
+
+Two.
+--- blank
+```
+[
+```
+One.¶
+
+Two.
+
 === line endings inside code end nothing
 --- line
 #set text(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Compartment, EditorState, type Text } from "@codemirror/state";
-import { gapLinesOf, marksOf, paragraphs, proseOf } from "./paragraphview";
+import { linesReadIn, marksOf, paragraphs, proseOf } from "./paragraphview";
+import { blocksOf } from "./paragraphs";
 import { annotate, cases, END, GAP } from "./paragraphcases";
 import { readProse } from "./prose";
 
@@ -49,14 +50,31 @@ function freshGapLines(doc: Text): number[] {
   return out;
 }
 
+/** The lines whose line ending the core (paragraphs.ts) finds ends a Paragraph, reading all of the text afresh. */
+const freshEndLines = (doc: Text) => blocksOf(doc.toString(), "line").ends.map((e) => doc.lineAt(e.at).number);
+
+/** `state`'s marks are what reading all of its text afresh gives, in the editor and in the core. */
+function expectFresh(state: EditorState) {
+  const name = JSON.stringify(state.doc.toString());
+  const marks = marksOf(state);
+  expect(marks, name).toEqual(marksOf(EditorState.create({ doc: state.doc, extensions: paragraphs(true) })));
+  expect(marks.gaps, `${name}: the Gaps`).toEqual(freshGapLines(state.doc));
+  expect(marks.ends, `${name}: the Paragraph ends`).toEqual(freshEndLines(state.doc));
+}
+
 describe("the editor's Gap marks", () => {
   it("are the blank lines that are Gaps", () => {
     const state = EditorState.create({ doc: "= Rain\n\nOne.\n\nTwo.\n\n\nThree.\n#scene-break()\n\nFour.", extensions: paragraphs(true) });
-    expect(gapLinesOf(state)).toEqual([4, 6, 7]);
+    expect(marksOf(state).gaps).toEqual([4, 6, 7]);
   });
 
-  // The texts are ones where the editor's bracket counter and the parser agree; a `[` in a comment
-  // or raw text is where they don't (a Gap there is the core's, not the editor's marks').
+  it("aren't hidden by a [ in a comment, raw text, a string or a raw block", () => {
+    for (const before of ["// see [", "One /* [ */ two.", "One `[` two.", 'One #"[" two.', "```\n[\n```", '#let s = "[\n"', "$ [ $"]) {
+      const state = EditorState.create({ doc: `${before}\nOne.\n\nTwo.`, extensions: paragraphs(true) });
+      expect(marksOf(state).gaps, before).toEqual([state.doc.lines - 1]);
+    }
+  });
+
   it("stay right edit after edit, though only the lines an edit touches are read again", () => {
     let state = EditorState.create({ doc: "One.\n\nTwo.\n\nThree.\n\nFour.", extensions: paragraphs(true) });
     const edits: { from: number; to?: number; insert: string }[] = [
@@ -65,11 +83,76 @@ describe("the editor's Gap marks", () => {
       { from: 5, insert: "#footnote[A note,\n\nwith a blank line] " }, // a Gap-less blank line in a Footnote
       { from: 0, insert: "\\[escaped\n" },             // an escaped bracket counts for nothing
       { from: 3, to: 4, insert: "]" },                  // a stray closing bracket
+      { from: 0, insert: "// see [\n" },               // a bracket in a comment counts for nothing
+      { from: 0, insert: "`[` " },                      // nor one in raw text
+      { from: 0, insert: "```\n" },                    // a raw block to the end of the text
+      { from: 0, to: 4, insert: "" },                   // and not any more
+      { from: 0, insert: "/* [\n\n" },                 // a block comment to the end of the text
+      { from: 0, to: 2, insert: "" },                   // and not any more
+      { from: 0, insert: '#let s = "[\n\n' },          // a string to the end of the text
+      { from: 9, to: 10, insert: "" },                  // and not any more
+      { from: 0, insert: "#set text(\n" },             // code to the end of the text
+      { from: 0, insert: "#f(a, [\n" },                // a content block inside code
+      { from: 0, insert: "- an item\n  " },            // in a list item
     ];
     for (const edit of edits) {
       state = state.update({ changes: edit }).state;
-      expect(gapLinesOf(state), state.doc.toString()).toEqual(freshGapLines(state.doc));
+      expectFresh(state);
     }
+  });
+});
+
+describe("reading the text again after an edit", () => {
+  /** A long text: Paragraphs, with a blank line after every second one. */
+  const long = Array.from({ length: 1000 }, (_, i) => (i % 3 === 2 ? "" : `Line ${i + 1} of prose.`));
+  const at = (state: EditorState, line: number) => state.doc.line(line).from;
+
+  it("reads only the line an edit inside one Paragraph touched", () => {
+    const state = EditorState.create({ doc: long.join("\n"), extensions: paragraphs(true) });
+    expect(linesReadIn(state)).toHaveLength(1000);
+    const typed = state.update({ changes: { from: at(state, 500) + 4, insert: "x" } }).state;
+    expect(linesReadIn(typed)).toEqual([500]);
+    const split = typed.update({ changes: { from: at(typed, 500) + 4, insert: "\n" } }).state;
+    expect(linesReadIn(split)).toEqual([500, 501]);
+    expectFresh(split);
+  });
+
+  it("reads a raw block opened as far as it reaches, and no further", () => {
+    const lines = long.slice();
+    lines[519] = "// ``` closes a raw block opened above";
+    const state = EditorState.create({ doc: lines.join("\n"), extensions: paragraphs(true) });
+    const opened = state.update({ changes: { from: at(state, 500), insert: "```" } }).state;
+    expect(linesReadIn(opened)).toEqual(Array.from({ length: 21 }, (_, i) => 500 + i));
+    expect(marksOf(opened).gaps.filter((n) => n > 500 && n < 520)).toEqual([]);
+    expectFresh(opened);
+  });
+
+  it("gives the marks reading all of the text afresh gives, edit after random edit", () => {
+    const snippets = ["[", "]", "#f[", "#footnote[", "#f(", ")", "`", "```", "/*", "*/", "//", '"', '#"', "#let s = ", "#{", "}", ";", "$",
+      "@ref[", "\\", "\\\n", "\n", "\n\n", "\n  ", "\n// c\n", "\n- a\n", "\n]\n", "One.", "two ", "- ", "+ ", "1. ", "= ", "  ", "\t"];
+    let seed = 1;
+    const random = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    for (let run = 0; run < 100; run++) {
+      let state = EditorState.create({ doc: "One.\n\nTwo.\n\nThree.", extensions: paragraphs(true) });
+      for (let step = 0; step < 30; step++) {
+        const from = random(state.doc.length + 1);
+        const to = random(4) === 0 ? Math.min(from + random(6), state.doc.length) : from;
+        state = state.update({ changes: { from, to, insert: to > from && random(2) ? "" : snippets[random(snippets.length)] } }).state;
+        expectFresh(state);
+      }
+    }
+  });
+
+  it("reads only the line where a Story element's text opens, though no blank line after it is a Gap any more", () => {
+    const state = EditorState.create({ doc: long.join("\n"), extensions: paragraphs(true) });
+    const opened = state.update({ changes: { from: at(state, 500), insert: "#epigraph[" } }).state;
+    expect(linesReadIn(opened)).toEqual([500]);
+    expect(marksOf(opened).gaps.filter((n) => n > 500)).toEqual([]);
+    const closed = opened.update({ changes: { from: at(opened, 800), insert: "]" } }).state;
+    expect(linesReadIn(closed)).toEqual([800]);
+    expect(marksOf(closed).gaps.filter((n) => n > 500 && n < 800)).toEqual([]);
+    expect(marksOf(closed).gaps.filter((n) => n > 800)).not.toEqual([]);
+    expectFresh(closed);
   });
 });
 

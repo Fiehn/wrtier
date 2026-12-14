@@ -100,6 +100,28 @@ function identEnd(s: string, i: number): number {
   return j;
 }
 
+/** Past `ticks` backticks in a row in `s` from `from`, if there are; else -1. */
+function rawEnd(s: string, from: number, ticks: number): number {
+  let found = 0;
+  for (let j = from; j < s.length; j++) {
+    if (s[j] !== "`") found = 0;
+    else if (++found === ticks) return j + 1;
+  }
+  return -1;
+}
+
+/** Past the block comment at `i` in `s` (its `/*`), if it ends there; else -1. */
+function blockCommentEnd(s: string, i: number): number {
+  let depth = 1;
+  let j = i + 2;
+  while (j < s.length) {
+    if (s[j] === "*" && s[j + 1] === "/") { j += 2; if (--depth === 0) return j; }
+    else if (s[j] === "/" && s[j + 1] === "*") { j += 2; depth++; }
+    else j++;
+  }
+  return -1;
+}
+
 /** Past the automatic link at `i` in `s`, whose brackets pair up inside it. */
 function linkEnd(s: string, i: number): number {
   const open: string[] = [];
@@ -145,14 +167,8 @@ class Scanner {
       return end === -1 ? this.n : end;
     }
     if (s[i + 1] !== "*") return i;
-    let depth = 1;
-    let j = i + 2;
-    while (j < this.n) {
-      if (s[j] === "*" && s[j + 1] === "/") { j += 2; if (--depth === 0) return j; }
-      else if (s[j] === "/" && s[j + 1] === "*") { j += 2; depth++; }
-      else j++;
-    }
-    return this.n;
+    const end = blockCommentEnd(s, i);
+    return end === -1 ? this.n : end;
   }
 
   /** Past the raw text at `i` (its first backtick). */
@@ -161,12 +177,8 @@ class Scanner {
     let k = 0;
     while (s[i + k] === "`") k++;
     if (k === 2) return i + 2;
-    let found = 0;
-    for (let j = i + k; j < this.n; j++) {
-      if (s[j] !== "`") found = 0;
-      else if (++found === k) return j + 1;
-    }
-    return this.n;
+    const end = rawEnd(s, i + k, k);
+    return end === -1 ? this.n : end;
   }
 
   /** Past the string at `i` (its `"`). */
@@ -371,6 +383,397 @@ class Scanner {
     endHeading(i);
     return i;
   }
+}
+
+// ---- Line by line, for the editor ----
+//
+// The editor (paragraphview.ts) can't read the whole text on every keystroke, so it reads Typst's
+// syntax as `Scanner` does, but one line at a time, carrying from each line to the next what the
+// next one starts inside: code, a string, a block comment, raw text or maths, down to the markup
+// they're in. Which content blocks (a Story element's or a Footnote's text) that markup is inside
+// isn't carried: it comes from the brackets that count, kept apart, so opening one doesn't change
+// what any later line starts inside. The two readings agree on every case in
+// tests/fixtures/paragraphs.txt.
+
+/** One thing a line can start inside, as the editor carries it from the line before. */
+export type Frame =
+  /** Markup, always the first: its open list, numbered-list and term items' columns, and whether a heading line is open in it. */
+  | { readonly k: "markup"; readonly items: readonly number[]; readonly heading: boolean }
+  /** Code, to its closing bracket; a statement's (`null`) to the line's end or a `;`. */
+  | { readonly k: "code"; readonly closer: ")" | "}" | null }
+  | { readonly k: "string" }
+  | { readonly k: "raw"; readonly ticks: number }
+  /** A block comment, nested `depth` deep; `atStart`: begun where a heading or an item could start. */
+  | { readonly k: "comment"; readonly depth: number; readonly atStart: boolean }
+  | { readonly k: "math" }
+  /** Just after code embedded with `#`: its arguments, content blocks, fields or methods may follow. */
+  | { readonly k: "after" };
+
+/** What a line starts inside, innermost last. */
+export type LineState = readonly Frame[];
+
+/** What the text's first line starts inside. */
+export const TEXT_START: LineState = [{ k: "markup", items: [], heading: false }];
+
+/** A bracket that counts, in a line (`at` from its start): a `[` in markup (text), a content block's `[`, or a `]` in markup, which closes the last one open. */
+export type LineBracket = OpenBracket | { readonly at: number; readonly k: "close" };
+
+/** A `[` that counts: text, or a content block's, with what it's inside, to go back to at its `]`. */
+export type OpenBracket = { readonly at: number; readonly k: "text" } | { readonly at: number; readonly k: "block"; readonly inside: LineState };
+
+/** One line as `readLine` read it. */
+export type LineRead = {
+  /** What it starts inside, and what the next line does. */
+  start: LineState;
+  end: LineState;
+  /** Its brackets that count, in order. */
+  brackets: LineBracket[];
+  /** How many brackets open before it its `]`s close (or try to, if none is open), and those they close, last opened first. */
+  reach: number;
+  closed: OpenBracket[];
+  /** Is its line ending in markup (not in code, a string, a block comment, raw text or maths)? */
+  markup: boolean;
+  /** There: does it come right after Typst's line break (`\`), or after a comment? */
+  afterBreak: boolean;
+  afterComment: boolean;
+  /** Does a heading line end there? And the columns of the list items open at it. */
+  heading: boolean;
+  items: readonly number[];
+};
+
+const MARKUP_START: Frame = TEXT_START[0];
+const AFTER: Frame = { k: "after" };
+const STRING: Frame = { k: "string" };
+const MATH: Frame = { k: "math" };
+const PAREN: Frame = { k: "code", closer: ")" };
+const BRACE: Frame = { k: "code", closer: "}" };
+const STATEMENT: Frame = { k: "code", closer: null };
+
+/**
+ * Where `line`'s content starts, past spaces, tabs and comments that end on it (`line.length` if
+ * nothing else is on it): its column, which ends the list items no further in.
+ */
+export function contentStart(line: string): number {
+  let i = 0;
+  for (;;) {
+    while (i < line.length && (line[i] === " " || line[i] === "\t" || line[i] === "\r")) i++;
+    if (line.startsWith("//", i)) return line.length;
+    if (!line.startsWith("/*", i)) return i;
+    const end = blockCommentEnd(line, i);
+    if (end === -1) return i;
+    i = end;
+  }
+}
+
+/** Does a heading, or a list, numbered-list or term item, start on `line`? */
+export function startsBlock(line: string): boolean {
+  let i = 0;
+  while (i < line.length && (line[i] === " " || line[i] === "\t" || line[i] === "\r")) i++;
+  return i < line.length && markerAt(line, i) !== null;
+}
+
+/** Is `line` blank, as Typst's syntax has it: only spaces and tabs? */
+export const isBlankLine = (line: string) => /^[ \t\r]*$/.test(line);
+
+const sameFrame = (a: Frame, b: Frame): boolean => {
+  if (a === b) return true;
+  switch (a.k) {
+    case "markup":
+      return b.k === "markup" && a.heading === b.heading && a.items.length === b.items.length && a.items.every((c, i) => c === b.items[i]);
+    case "code": return b.k === "code" && a.closer === b.closer;
+    case "raw": return b.k === "raw" && a.ticks === b.ticks;
+    case "comment": return b.k === "comment" && a.depth === b.depth && a.atStart === b.atStart;
+    default: return a.k === b.k;
+  }
+};
+
+/** Do two lines start inside the same things? */
+export const sameLineState = (a: LineState, b: LineState): boolean =>
+  a === b || (a.length === b.length && a.every((f, i) => sameFrame(f, b[i])));
+
+/** Are two brackets the same, as far as what they close and open goes (not where they are)? */
+export const sameBracket = (a: LineBracket, b: LineBracket): boolean =>
+  a.k === b.k && (a.k !== "block" || (b.k === "block" && sameLineState(a.inside, b.inside)));
+
+/**
+ * Reads one line of the text, `s`, as `Scanner` reads the text, starting inside `start`. `open`
+ * holds the brackets open before it, the last opened last; it is left holding those open after it.
+ */
+export function readLine(s: string, start: LineState, open: OpenBracket[]): LineRead {
+  const n = s.length;
+  let stack: Frame[] = start.slice();
+  const brackets: LineBracket[] = [];
+  const closed: OpenBracket[] = [];
+  let reach = 0;
+  /** How many of the brackets open before the line are still open. */
+  let before = open.length;
+  // (Set by the readers below, so not narrowed to its first value.)
+  let last = "other" as "break" | "comment" | "other";
+  /** A heading or an item could start here. */
+  let atStart = false;
+  const markupFrame = () => stack[0] as Extract<Frame, { k: "markup" }>;
+
+  const openBlock = (i: number) => {
+    const b: OpenBracket = { at: i, k: "block", inside: stack.slice() };
+    brackets.push(b);
+    open.push(b);
+    stack = [MARKUP_START];
+    atStart = true;
+    last = "other";
+  };
+
+  const close = (i: number) => {
+    brackets.push({ at: i, k: "close" });
+    const reachesBack = open.length === before;
+    if (reachesBack) reach++;
+    const b = open.pop();
+    if (!b) return;
+    if (reachesBack) {
+      before--;
+      closed.push(b);
+    }
+    if (b.k === "block") {
+      stack = b.inside.slice();
+      atStart = false;
+      last = "other";
+    }
+  };
+
+  const openRaw = (i: number): number => {
+    let k = 0;
+    while (s[i + k] === "`") k++;
+    if (k === 2) return i + 2;
+    const end = rawEnd(s, i + k, k);
+    if (end !== -1) return end;
+    stack.push({ k: "raw", ticks: k });
+    return n;
+  };
+
+  /** Just after a `#`, in markup or maths. */
+  const embedded = (i: number): number => {
+    const c = s[i];
+    const name = identEnd(s, i);
+    if (name > i) {
+      stack.push(STATEMENTS.has(s.slice(i, name)) ? STATEMENT : AFTER);
+      return name;
+    }
+    switch (c) {
+      case "(": stack.push(AFTER, PAREN); return i + 1;
+      case "{": stack.push(AFTER, BRACE); return i + 1;
+      case "[": stack.push(AFTER); openBlock(i); return i + 1;
+      case '"': stack.push(AFTER, STRING); return i + 1;
+      case "$": stack.push(AFTER, MATH); return i + 1;
+      case "`": return openRaw(i);
+    }
+    if (c !== undefined && /\d/.test(c)) {
+      let j = i + 1;
+      while (j < n && /[\p{L}\p{N}.%]/u.test(s[j])) j++;
+      stack.push(AFTER);
+      return j;
+    }
+    return i; // `#` on its own: markup again
+  };
+
+  const markup = (i: number): number => {
+    const c = s[i];
+    if (c === " " || c === "\t" || c === "\r") return i + 1;
+    if (c === "/" && s[i + 1] === "/") {
+      last = "comment";
+      return n;
+    }
+    if (c === "/" && s[i + 1] === "*") {
+      stack.push({ k: "comment", depth: 1, atStart });
+      return i + 2;
+    }
+    last = "other";
+    const m = markupFrame();
+    if (atStart && !m.heading) {
+      const marker = markerAt(s, i);
+      if (marker === "heading") {
+        stack[0] = { ...m, heading: true };
+        while (s[i] === "=") i++;
+        atStart = false;
+        return i;
+      }
+      if (marker === "item") {
+        stack[0] = { ...m, items: [...m.items, i] };
+        return /\d/.test(c) ? s.indexOf(".", i) + 1 : i + 1; // an item's text may start with an item of its own
+      }
+    }
+    atStart = false;
+    switch (c) {
+      case "\\": {
+        const next = s[i + 1];
+        if (next !== undefined && !/\s/.test(next)) return i + (s.codePointAt(i + 1)! > 0xffff ? 3 : 2);
+        last = "break";
+        return i + 1;
+      }
+      case "`": return openRaw(i);
+      case "#": return embedded(i + 1);
+      case "$": stack.push(MATH); return i + 1;
+      case "[": {
+        const b: OpenBracket = { at: i, k: "text" };
+        brackets.push(b);
+        open.push(b);
+        return i + 1;
+      }
+      case "]": close(i); return i + 1;
+      case "@": {
+        if (!ID_CONTINUE.test(s[i + 1] ?? "")) return i + 1;
+        let j = i + 1;
+        while (j < n && /[\p{L}\p{N}_\-:.]/u.test(s[j])) j++;
+        if (s[j] !== "[") return j;
+        openBlock(j); // a reference's supplement
+        return j + 1;
+      }
+    }
+    if (c === "h" && (s.startsWith("ttp://", i + 1) || s.startsWith("ttps://", i + 1))) return linkEnd(s, i);
+    MARKUP.lastIndex = i + 1;
+    return MARKUP.exec(s)?.index ?? n;
+  };
+
+  const code = (i: number, closer: ")" | "}" | null): number => {
+    const c = s[i];
+    if (c === closer) {
+      stack.pop();
+      return i + 1;
+    }
+    if (c === ")" || c === "}" || c === "]") {
+      stack.pop(); // not its own: whatever it's inside reads it
+      return i;
+    }
+    if (closer === null && c === ";") {
+      stack.pop();
+      return i + 1;
+    }
+    switch (c) {
+      case '"': stack.push(STRING); return i + 1;
+      case "`": return openRaw(i);
+      case "(": stack.push(PAREN); return i + 1;
+      case "{": stack.push(BRACE); return i + 1;
+      case "[": openBlock(i); return i + 1;
+      case "$": stack.push(MATH); return i + 1;
+      case "/":
+        if (s[i + 1] === "/") return n;
+        if (s[i + 1] === "*") {
+          stack.push({ k: "comment", depth: 1, atStart: false });
+          return i + 2;
+        }
+    }
+    return i + 1;
+  };
+
+  const math = (i: number): number => {
+    const c = s[i];
+    switch (c) {
+      case "$": stack.pop(); return i + 1;
+      case "\\": return i + 2;
+      case '"': stack.push(STRING); return i + 1;
+      case "#": return embedded(i + 1);
+      case "/":
+        if (s[i + 1] === "/") return n;
+        if (s[i + 1] === "*") {
+          stack.push({ k: "comment", depth: 1, atStart: false });
+          return i + 2;
+        }
+    }
+    return i + 1;
+  };
+
+  const after = (i: number): number => {
+    const c = s[i];
+    if (c === "(") {
+      stack.push(PAREN);
+      return i + 1;
+    }
+    if (c === "[") {
+      openBlock(i);
+      return i + 1;
+    }
+    if (c === "." && identEnd(s, i + 1) > i + 1) return identEnd(s, i + 1);
+    stack.pop();
+    return c === ";" ? i + 1 : i;
+  };
+
+  const comment = (i: number, f: Extract<Frame, { k: "comment" }>): number => {
+    let depth = f.depth;
+    let j = i;
+    while (j < n) {
+      if (s[j] === "*" && s[j + 1] === "/") {
+        j += 2;
+        if (--depth > 0) continue;
+        stack.pop();
+        if (stack.length === 1) {
+          atStart = f.atStart;
+          last = "comment";
+        }
+        return j;
+      }
+      if (s[j] === "/" && s[j + 1] === "*") {
+        j += 2;
+        depth++;
+      } else j++;
+    }
+    stack[stack.length - 1] = { ...f, depth };
+    return n;
+  };
+
+  const string = (i: number): number => {
+    for (let j = i; j < n; j++) {
+      if (s[j] === "\\") j++;
+      else if (s[j] === '"') {
+        stack.pop();
+        return j + 1;
+      }
+    }
+    return n;
+  };
+
+  if (stack.length === 1) {
+    // In markup: Typst ends the list items this line's content is no further in than.
+    atStart = true;
+    const column = contentStart(s);
+    const m = markupFrame();
+    let k = m.items.length;
+    if (column < n) while (k > 0 && column <= m.items[k - 1]) k--;
+    if (k < m.items.length) stack[0] = { ...m, items: m.items.slice(0, k) };
+  }
+
+  let i = 0;
+  while (i < n) {
+    const f = stack[stack.length - 1];
+    switch (f.k) {
+      case "markup": i = markup(i); break;
+      case "code": i = code(i, f.closer); break;
+      case "string": i = string(i); break;
+      case "raw": {
+        const end = rawEnd(s, i, f.ticks);
+        if (end !== -1) stack.pop();
+        i = end === -1 ? n : end;
+        break;
+      }
+      case "comment": i = comment(i, f); break;
+      case "math": i = math(i); break;
+      case "after": i = after(i); break;
+    }
+  }
+
+  // The line ending ends a statement, and whatever might have followed embedded code.
+  for (let f = stack[stack.length - 1]; f.k === "after" || (f.k === "code" && f.closer === null); f = stack[stack.length - 1]) stack.pop();
+  const inMarkup = stack.length === 1;
+  const m = markupFrame();
+  return {
+    start,
+    end: inMarkup && m.heading ? [{ ...m, heading: false }] : stack,
+    brackets,
+    reach,
+    closed,
+    markup: inMarkup,
+    afterBreak: inMarkup && last === "break",
+    afterComment: inMarkup && last === "comment",
+    heading: inMarkup && m.heading,
+    items: m.items,
+  };
 }
 
 // ---- Where Paragraphs end ----
