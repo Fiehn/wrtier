@@ -1,7 +1,39 @@
 import { describe, expect, it } from "vitest";
 import { Compartment, EditorState, type Text } from "@codemirror/state";
-import { gapLinesOf, paragraphs, proseOf } from "./paragraphview";
+import { gapLinesOf, marksOf, paragraphs, proseOf } from "./paragraphview";
+import { annotate, cases, END, GAP } from "./paragraphcases";
 import { readProse } from "./prose";
+
+/** The editor's marks over all of `text`, written as the case file writes them: a Paragraph end's on its line ending, a Gap's if the blank lines after it are marked as one. */
+function marksAsCases(text: string): string {
+  const state = EditorState.create({ doc: text, extensions: paragraphs(true) });
+  const { ends, gaps } = marksOf(state);
+  return annotate(text, ends.map((n) => [state.doc.line(n).to, gaps.includes(n + 1) ? GAP : END] as const));
+}
+
+/** The blank lines the case file marks as Gaps: those after each `§` line ending. */
+function gapLinesIn(annotated: string): number[] {
+  const lines = annotated.split("\n");
+  const out: number[] = [];
+  lines.forEach((line, i) => {
+    if (!line.endsWith(GAP)) return;
+    for (let n = i + 1; n < lines.length && lines[n].trim() === ""; n++) out.push(n + 1);
+  });
+  return out;
+}
+
+describe("the editor's marks run the case file", () => {
+  for (const { title, sections } of cases()) {
+    const section = sections.find((s) => s.paragraphs === "line");
+    if (!section) continue;
+    it(title, () => {
+      const name = `=== ${title}\n--- line`;
+      expect(marksAsCases(section.text), `${name}: the Paragraph-end marks`).toBe(section.annotated);
+      const state = EditorState.create({ doc: section.text, extensions: paragraphs(true) });
+      expect(marksOf(state).gaps, `${name}: the Gap marks`).toEqual(gapLinesIn(section.annotated));
+    });
+  }
+});
 
 /** The blank lines the core (prose.ts) finds Gaps in, reading all of the text afresh. */
 function freshGapLines(doc: Text): number[] {

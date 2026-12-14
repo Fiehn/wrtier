@@ -240,6 +240,26 @@ One.#footnote[A.]¶
 
 Two.
 
+=== brackets in the text are no Story element's, so a blank line inside them is a Gap
+--- line
+[One.§
+
+Two.]
+--- blank
+[One.¶
+
+Two.]
+
+=== a line starting with a bracket in the text is prose
+--- line
+*Bold*, she said.§
+
+[sic] it was.
+--- blank
+*Bold*, she said.¶
+
+[sic] it was.
+
 === a list next to prose
 --- line
 Prose.¶
@@ -279,6 +299,18 @@ Then prose.
 - One.¶
 
   Two.
+
+=== a blank line between lines of prose inside a list item is no Gap
+--- line
+- One.¶
+  Two.¶
+
+  Three.
+--- blank
+- One.
+  Two.¶
+
+  Three.
 
 === an indented line goes on in its list item
 --- line

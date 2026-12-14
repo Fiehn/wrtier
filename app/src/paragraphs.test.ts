@@ -1,5 +1,5 @@
-// The rules for writing a Paragraph setting. Where Paragraphs and Gaps are as the text reads is
-// prose.test.ts's.
+// The rules for writing a Paragraph setting. Where Paragraphs end and where Gaps are is the shared
+// case file's (paragraphcases.test.ts), which also reads every case converted between settings.
 
 import { describe, expect, it } from "vitest";
 import { asParagraphs, continues, endsParagraph, paragraphBreak } from "./paragraphs";
@@ -36,5 +36,16 @@ describe("an Inclusion's text read in a Work whose setting differs", () => {
   it("is the same text when the settings agree", () => {
     expect(asParagraphs("A\nB", true, true)).toBe("A\nB");
     expect(paragraphs(asParagraphs("A\nB\n\nC", true, false), false)).toEqual(paragraphs("A\nB\n\nC", true));
+  });
+  it("leaves the line endings in code, strings, comments, raw text and maths as they are", () => {
+    const blank = "#set text(\n  size: 12pt,\n)\n\n```\nraw\n\ntext\n```\n\n/* a\n\nb */ $x +\n\ny$ #\"a\n\nb\"";
+    const line = "#set text(\n  size: 12pt,\n)\n```\nraw\n\ntext\n```\n/* a\n\nb */ $x +\n\ny$ #\"a\n\nb\"";
+    expect(asParagraphs(line, true, false)).toBe(blank);
+    expect(asParagraphs(blank, false, true)).toBe(line);
+  });
+  it("leaves alone a line ending that ends a Paragraph either way, so a list stays tight", () => {
+    const text = "Prose.\n- one\n- two\n= Rain\nMore.";
+    expect(asParagraphs(text, true, false)).toBe(text);
+    expect(asParagraphs(text, false, true)).toBe(text);
   });
 });

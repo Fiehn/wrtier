@@ -13,8 +13,8 @@
 
 import { type EditorState, type Extension, Facet, MapMode, RangeSetBuilder, StateField, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
-import { continues, type Paragraphs } from "./paragraphs";
-import { isProse, readProse, type Prose } from "./prose";
+import { continues, isProse, type Paragraphs } from "./paragraphs";
+import { readProse, type Prose } from "./prose";
 
 /** Do the Paragraphs of the Work in this editor end at every line ending? (The last one given wins.) */
 export const atEveryLineFacet = Facet.define<boolean, boolean>({
@@ -99,7 +99,7 @@ const bracketsField = StateField.define<Bracket[]>({
   },
 });
 
-/** How deep inside brackets a place is, asked about in order along the text (the editor's own count: unlike prose.ts, a `[` in a comment or raw text counts). */
+/** How deep inside brackets a place is, asked about in order along the text (the editor's own count: unlike paragraphs.ts, a `[` in a comment or raw text counts). */
 function depthCounter(brackets: Bracket[]) {
   let k = 0;
   let depth = 0;
@@ -122,7 +122,7 @@ const gapLine = Decoration.line({ class: "cm-gap", attributes: { title: "A Gap: 
 const isBlank = (doc: Text, n: number) => doc.line(n).text.trim() === "";
 
 /**
- * Is the run of blank lines `first`..`last` (line numbers) a Gap (as prose.ts finds them)? It
+ * Is the run of blank lines `first`..`last` (line numbers) a Gap (as paragraphs.ts finds them)? It
  * must have a line of prose on each side that doesn't go on after `\`, outside any brackets.
  */
 function isGap(doc: Text, first: number, last: number, depthAt: (at: number) => number): boolean {

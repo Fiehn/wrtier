@@ -11,18 +11,20 @@
 // (paragraphview.ts), shared by every Mod.
 //
 // Passages come in reading order: each Paragraph or heading, then the text of its Footnotes,
-// nested ones included. A heading is always a passage of its own. A Footnote is read apart: the
-// sentence it sits in reads as if it weren't there (so `"Wait,"#footnote[…] she said.` is still a
-// Dialogue tag), and a Word never runs across the seam it leaves. Each passage is read on first
-// request and kept by its source text, so after an edit only the passage edited is read again.
+// nested ones included. Paragraphs end, and Gaps are, where paragraphs.ts says (the shared case
+// file's rule, at every depth: a line ending that ends a Paragraph inside a Story element's or a
+// Footnote's text cuts the passage there too). A heading is always a passage of its own. A
+// Footnote is read apart: the sentence it sits in reads as if it weren't there (so
+// `"Wait,"#footnote[…] she said.` is still a Dialogue tag), and a Word never runs across the seam
+// it leaves. Each passage is read on first request and kept by its source text, so after an edit
+// only the passage edited is read again.
 //
-// It owns the rules for where Paragraphs end and where Gaps are as the text reads (the rules for
-// writing a Paragraph setting are paragraphs.ts's), what a Word is, where a sentence ends and
-// where a capital is expected. Every Mod, the count line, the Chapter list and the Prose stats
-// read through `Prose`; nothing else splits a Work's text.
+// It owns what a Word is, where a sentence ends and where a capital is expected. Every Mod, the
+// count line, the Chapter list and the Prose stats read through `Prose`; nothing else splits a
+// Work's text into passages.
 
 import { parseMarkup } from "./markup";
-import { continues, endsParagraph, paragraphBreak, type Paragraphs } from "./paragraphs";
+import { blocksOf, paragraphBreak, type Paragraphs } from "./paragraphs";
 
 export type { Paragraphs };
 
@@ -31,17 +33,6 @@ export const BREAK = "\u0000";
 const INCLUSION = "￼"; // inclusions.ts
 /** Content blocks that are only formatting, read through like emphasis: `#emph[…]`. */
 const TRANSPARENT = new Set(["emph", "strong", "smallcaps", "underline", "strike", "overline", "highlight", "sub", "super", "text"]);
-
-/**
- * Is `line` a line of prose, which a Gap can stand next to (paragraphs.rs `is_prose`)? Not a
- * heading, code or a Story element (`#…`), a comment, a list item, maths, raw text, an
- * Inclusion, or the end of a bracket. (Exported for the editor's own Gap marks, paragraphview.ts.)
- */
-export function isProse(line: string): boolean {
-  const t = line.trimStart();
-  return t !== "" && !/^[#=$`)\]}￼]/.test(t) && !t.startsWith("//") && !t.startsWith("/*")
-    && !/^[-+/] /.test(t) && !/^[-+]\s*$/.test(t);
-}
 
 /** A passage's source text as it reads, each character mapped back to the stretch of source it stands for. */
 type SourceRead = {
@@ -563,76 +554,43 @@ class SourcePassage implements Passage {
   }
 }
 
-/** A heading line in some text (at its start or after a line ending). */
-const HEADING_LINE = /(^|\n)[ \t]*=+( |\n|$)/;
-
-type Piece = { kind: "paragraph" | "heading"; from: number; to: number };
+type Piece = { kind: "paragraph" | "heading"; from: number; to: number; gapBefore: boolean };
 
 /**
- * The pieces of a Paragraph's stretch of source: the Paragraph, less any heading lines in it,
- * which are passages of their own whatever the Paragraph setting.
+ * The stretches of source that are passages of their own and not Footnotes', without the spaces
+ * around them, and whether a Gap comes right before each: the Paragraphs, which end where
+ * paragraphs.ts says (at every depth: a Story element's or a Footnote's text is cut there too),
+ * less each heading line, which is a passage of its own whatever the Paragraph setting.
  */
-function splitHeadings(text: string, from: number, to: number): Piece[] {
-  const src = text.slice(from, to);
-  if (!HEADING_LINE.test(src)) return [{ kind: "paragraph", from, to }];
+function piecesOf(text: string, paragraphs: Paragraphs): Piece[] {
+  const { ends, headings } = blocksOf(text, paragraphs);
   const out: Piece[] = [];
-  const rest = (a: number, b: number) => {
-    while (a < b && isSpace(text[a])) a++;
-    while (b > a && isSpace(text[b - 1])) b--;
-    if (b > a) out.push({ kind: "paragraph", from: a, to: b });
+  let gap = false;
+  const push = (kind: Piece["kind"], from: number, to: number) => {
+    while (from < to && isSpace(text[from])) from++;
+    while (to > from && isSpace(text[to - 1])) to--;
+    if (to <= from) return;
+    out.push({ kind, from, to, gapBefore: gap });
+    gap = false;
   };
-  let at = from;
-  for (const span of parseMarkup(src, from)) {
-    if (span.kind !== "heading") continue;
-    rest(at, span.from);
-    let end = span.to;
-    while (end > span.from && isSpace(text[end - 1])) end--;
-    out.push({ kind: "heading", from: span.from, to: end });
-    at = span.to;
+  let h = 0;
+  const paragraph = (from: number, to: number) => {
+    while (h < headings.length && headings[h].from < from) h++;
+    for (; h < headings.length && headings[h].to <= to; h++) {
+      push("paragraph", from, headings[h].from);
+      push("heading", headings[h].from, headings[h].to);
+      from = headings[h].to;
+    }
+    push("paragraph", from, to);
+  };
+  let at = 0;
+  for (const end of ends) {
+    paragraph(at, end.at);
+    at = end.at + 1;
+    gap = end.gap;
   }
-  rest(at, to);
+  paragraph(at, text.length);
   return out;
-}
-
-/**
- * How a stretch of text with no blank line in it moves the depth of brackets (a Story element's or
- * Footnote's text) as the parser reads it: a `[` or `]` in a comment, a string, raw text, maths, a
- * label, a link or an escape doesn't count. As `[close, open]`, what's left once the pairs inside
- * it match: depth `d` before it is `max(d - close, 0) + open` after.
- */
-function bracketsOf(block: string): [number, number] {
-  if (!/[[\]]/.test(block)) return [0, 0];
-  const counts = new Uint8Array(block.length).fill(1);
-  for (const span of parseMarkup(block)) {
-    switch (span.kind) {
-      case "heading":
-      case "strong":
-      case "emph":
-      case "footnote":
-      case "glyph":
-      case "list":
-      case "linebreak":
-        break;
-      case "code":
-        counts.fill(0, span.from, span.to);
-        // Only a Story element's own brackets count: the `[` ending `#name(…)[`, and its `]`.
-        if (block[span.to - 1] === "[" || block.slice(span.from, span.to) === "]") counts[span.to - 1] = 1;
-        break;
-      default:
-        counts.fill(0, span.from, span.to);
-    }
-  }
-  let close = 0;
-  let open = 0;
-  for (let i = 0; i < block.length; i++) {
-    if (!counts[i]) continue;
-    if (block[i] === "[") open++;
-    else if (block[i] === "]") {
-      if (open > 0) open--;
-      else close++;
-    }
-  }
-  return [close, open];
 }
 
 /** The texts of the Footnotes in a passage's source text (relative to it), nested ones too, in order. */
@@ -648,19 +606,18 @@ function notesIn(key: string): [number, number][] {
 type Kept = {
   reads: Map<string, PassageRead>;
   notes: Map<string, [number, number][]>;
-  brackets: Map<string, [number, number]>;
 };
 
 class ProseOfText implements Prose {
   private readonly list: SourcePassage[] = [];
   /** Only what this Prose's passages use, so what's kept never outgrows the Work. */
-  readonly kept: Kept = { reads: new Map(), notes: new Map(), brackets: new Map() };
+  readonly kept: Kept = { reads: new Map(), notes: new Map() };
   private all: { words: Word[]; sentences: Sentence[] } | null = null;
   private readonly byPassage = new Map<Passage, { words: Word[]; sentences: Sentence[] }>();
   private total: Counts | null = null;
   readonly paragraphBreak: string;
 
-  constructor(private readonly text: string, private readonly paragraphs: Paragraphs, before: Kept | null) {
+  constructor(text: string, paragraphs: Paragraphs, before: Kept | null) {
     this.paragraphBreak = paragraphBreak(paragraphs === "line");
     const take = <T>(map: Map<string, T>, old: Map<string, T> | undefined, key: string, make: () => T): T => {
       let v = map.get(key) ?? old?.get(key);
@@ -668,19 +625,15 @@ class ProseOfText implements Prose {
       map.set(key, v);
       return v;
     };
-    const brackets = (block: string) => take(this.kept.brackets, before?.brackets, block, () => bracketsOf(block));
     let last: SourcePassage | null = null;
-    for (const para of this.paragraphRanges(brackets)) {
-      for (const piece of splitHeadings(text, para.from, para.to)) {
-        const key = text.slice(piece.from, piece.to);
-        const gap = para.gapBefore && piece.from === para.from;
-        const p = new SourcePassage(piece.kind, piece.from, piece.to, key, gap, this);
-        if (last) last.next = gap ? null : p;
-        last = p;
-        this.list.push(p);
-        for (const [a, b] of take(this.kept.notes, before?.notes, key, () => notesIn(key))) {
-          this.list.push(new SourcePassage("note", piece.from + a, piece.from + b, key.slice(a, b), false, this));
-        }
+    for (const piece of piecesOf(text, paragraphs)) {
+      const key = text.slice(piece.from, piece.to);
+      const p = new SourcePassage(piece.kind, piece.from, piece.to, key, piece.gapBefore, this);
+      if (last) last.next = piece.gapBefore ? null : p;
+      last = p;
+      this.list.push(p);
+      for (const [a, b] of take(this.kept.notes, before?.notes, key, () => notesIn(key))) {
+        this.list.push(new SourcePassage("note", piece.from + a, piece.from + b, key.slice(a, b), false, this));
       }
     }
     // The reads of the passages still here are taken over; nothing else is kept from before.
@@ -690,48 +643,6 @@ class ProseOfText implements Prose {
         if (r) this.kept.reads.set(p.key, r);
       }
     }
-  }
-
-  /**
-   * The Paragraphs' stretches of source, without the spaces around them, and whether a Gap comes
-   * before each. A blank line always ends one; at every line ending, so does every line ending
-   * except one after `\`, and a blank line between two lines of prose, outside any brackets, is a
-   * Gap (as paragraphs.rs reads it, but with the brackets as the parser finds them).
-   */
-  private paragraphRanges(brackets: (block: string) => [number, number]): { from: number; to: number; gapBefore: boolean }[] {
-    const text = this.text;
-    const atLine = this.paragraphs === "line";
-    const out: { from: number; to: number; gapBefore: boolean }[] = [];
-    let depth = 0;
-    /** Where the run of text with no blank line in it, read next for its brackets, starts. */
-    let blockFrom = 0;
-    let at = 0;
-    let gapNext = false;
-    const push = (from: number, to: number) => {
-      while (from < to && isSpace(text[from])) from++;
-      while (to > from && isSpace(text[to - 1])) to--;
-      if (to > from) {
-        out.push({ from, to, gapBefore: gapNext });
-        gapNext = false;
-      }
-    };
-    const breaks = /\n[ \t]*(?:\n[ \t]*)*/g;
-    for (let m = breaks.exec(text); m; m = breaks.exec(text)) {
-      const blank = m[0].slice(1).includes("\n");
-      if (!blank && (!atLine || !endsParagraph(text, m.index))) continue;
-      push(at, m.index);
-      at = m.index + m[0].length;
-      if (!blank || !atLine) continue;
-      const [close, open] = brackets(text.slice(blockFrom, m.index));
-      depth = Math.max(depth - close, 0) + open;
-      blockFrom = at;
-      const before = text.slice(text.lastIndexOf("\n", m.index - 1) + 1, m.index);
-      const lineEnd = text.indexOf("\n", at);
-      const after = text.slice(at, lineEnd === -1 ? text.length : lineEnd);
-      gapNext = out.length > 0 && depth === 0 && isProse(before) && !continues(before) && isProse(after);
-    }
-    push(at, text.length);
-    return out;
   }
 
   readOf(key: string): PassageRead {

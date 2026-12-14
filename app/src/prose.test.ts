@@ -1,6 +1,6 @@
 // The rules for a Work's text as it reads, tested once, at the module's interface: Typst text and
-// a Paragraph setting in; passages, Gaps, Words, where a capital is expected, sentences and
-// counts out.
+// a Paragraph setting in; passages, Words, where a capital is expected, sentences and counts out.
+// Where Paragraphs end and where Gaps are is the shared case file's (paragraphcases.test.ts).
 
 import { describe, expect, it } from "vitest";
 import { BREAK, readProse, type Counts, type Prose } from "./prose";
@@ -48,7 +48,7 @@ type Expected = { passages: string[]; words: string; sentences: string[]; counts
 type Row = { text: string; blank?: Expected; line?: Expected; both?: Expected };
 
 const TABLE: Record<string, Row> = {
-  "Paragraphs end at a blank line, or at every line ending; so does a sentence, finished or not": {
+  "A sentence ends where its Paragraph does, finished or not": {
     text: "One line\nand more.\n\n\n  Two",
     blank: {
       passages: ['paragraph "One line\\nand more." → 1', 'paragraph "Two"'],
@@ -61,20 +61,7 @@ const TABLE: Record<string, Row> = {
       sentences: ["One line", "and more.", "Two"],
     },
   },
-  "A line ended with `\\` goes on in the same Paragraph": {
-    text: "Roses are red,\\\nviolets blue.\nProse.",
-    blank: {
-      passages: ['paragraph "Roses are red,\\\\\\nviolets blue.\\nProse."'],
-      words: "[a] ^Roses are red violets blue ^Prose",
-      sentences: ["Roses are red,\\\nviolets blue.", "Prose."],
-    },
-    line: {
-      passages: ['paragraph "Roses are red,\\\\\\nviolets blue." → 1', 'paragraph "Prose."'],
-      words: "[a] ^Roses are red violets blue ^Prose",
-      sentences: ["Roses are red,\\\nviolets blue.", "Prose."],
-    },
-  },
-  "A heading is a passage of its own, whichever way Paragraphs end; it has Words but no sentences": {
+  "A heading has Words but no sentences": {
     text: "= Chapter Won\nIt fell.\n\nMore.\n\n= Two",
     blank: {
       passages: ['heading "= Chapter Won" → 1', 'paragraph "It fell." → 2', 'paragraph "More." → 3', 'heading "= Two"'],
@@ -143,48 +130,6 @@ const TABLE: Record<string, Row> = {
       sentences: ['"Wait,"#footnote[A Danish idiom.] she said.', "A wrod#footnote[note]s here.", "A Danish idiom.", "note"],
       read: ['"Wait," she said. A wrods here.', "A Danish idiom.", "note"],
       running: ['"Wait," she said. A wrods here.', "A Danish idiom.", "note"],
-    },
-  },
-  "A `[` in a comment or raw text doesn't hide a Gap": {
-    text: "One. // a [ comment\nMore `[`.\n\nTwo.",
-    blank: {
-      passages: ['paragraph "One. // a [ comment\\nMore `[`." → 1', 'paragraph "Two."'],
-      words: "[a] ^One ^More ^Two",
-      sentences: ["One.", "More `[`.", "Two."],
-    },
-    line: {
-      passages: ['paragraph "One. // a [ comment" → 1', 'paragraph "More `[`."', 'paragraph gap "Two."'],
-      words: "[a] ^One ^More [b] ^Two",
-      sentences: ["One.", "More `[`.", "Two."],
-    },
-  },
-  "A blank line inside a Story element's or Footnote's text is no Gap": {
-    text: "#epigraph[\nOne.\n\nTwo.\n]\n\nThree.",
-    line: {
-      passages: ['paragraph "#epigraph[" → 1', 'paragraph "One." → 2', 'paragraph "Two." → 3', 'paragraph "]" → 4', 'paragraph "Three."'],
-      words: "[a] ^One ^Two [b] ^Three",
-      sentences: ["One.", "Two.", "Three."],
-    },
-  },
-  "A blank line inside a Footnote's text is no Gap either": {
-    text: "One.#footnote[A.\n\nB.] Two.\n\nThree.",
-    line: {
-      // Cut by its Paragraph ends, the Footnote's brackets are read as code, as a Story element's are.
-      passages: ['paragraph "One.#footnote[A." → 1', 'paragraph "B.] Two."', 'paragraph gap "Three."'],
-      words: "[a] ^One [b] ^A ^B [c] ^Two [d] ^Three",
-      sentences: ["One.", "A.", "B.] Two.", "Three."],
-    },
-  },
-  "A blank line is a Gap only between two lines of prose": {
-    text: "\n\n= Rain\n\nIt fell.\n\n#scene-break()\n\nIt rose.\n\n- a list\n\nVerse,\\\n\nProse.\n\n// a comment\n\n*Bold*, she said.\n\n[sic] it was.\n\n= Snow\n\n",
-    line: {
-      passages: [
-        'heading "= Rain" → 1', 'paragraph "It fell." → 2', 'paragraph "#scene-break()" → 3', 'paragraph "It rose." → 4',
-        'paragraph "- a list" → 5', 'paragraph "Verse,\\\\" → 6', 'paragraph "Prose." → 7', 'paragraph "// a comment" → 8',
-        'paragraph "*Bold*, she said."', 'paragraph gap "[sic] it was." → 10', 'heading "= Snow"',
-      ],
-      words: "[a] ^Rain [b] ^It fell [c] ^It rose ^a list ^Verse ^Prose ^Bold she said [d] ^sic it was [e] ^Snow",
-      sentences: ["It fell.", "It rose.", "a list", "Verse,", "Prose.", "Bold*, she said.", "[sic] it was."],
     },
   },
   "A capital is expected where a sentence or quoted speech starts, but not after a title or an initial": {
