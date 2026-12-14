@@ -27,8 +27,10 @@ export type Mod = {
   beta?: boolean;
   /** What it adds to a Work's editor while the Work has it. */
   editor?: (ctx: ModContext) => Extension;
-  /** It makes Marks (marks.ts): the editor asks the Vault where its Dismissed ones are. */
+  /** It makes Marks (marks.ts): the editor asks the Vault where its Dismissed ones are, and the Marks panel is offered. */
   marks?: boolean;
+  /** The view it makes available beside the editor while the Work in front has it. */
+  view?: ModView;
   /** Its own part of the Mods dialog (`scope` "work", with the Work's `language`) and of the Mods for new Works ("newWorks"). */
   settings?: (settings: ModSettings, scope: "work" | "newWorks", save: (scope: "vault" | "work" | "newWorks", key: string, value: string) => void, language?: string) => HTMLElement;
 };
@@ -42,17 +44,25 @@ export type ModContext = {
   setSetting(scope: "vault" | "work" | "newWorks", key: string, value: string): void;
 };
 
+/** A view a Mod makes available beside the editor: the Chapter list, the count line under it, or the Prose stats' tab in the side panel. */
+export type ModView = "chapterList" | "countLine" | "prosePanel";
+
+/** A view shown for the Work in front because of its Mods: one a Mod declares, or the Marks panel (offered while one makes Marks). */
+export type View = ModView | "marksPanel";
+
 export const noSettings = (): ModSettings => ({ vault: {}, work: {}, newWorks: {}, dismissed: {} });
 
 export const MODS: Mod[] = [
   {
     id: "chapters",
     name: "Chapter list",
+    view: "chapterList",
     about: "Lists the Work's Chapters on the left, with their word counts. Click one to go to it; drag one to reorder (a Move, so its History and Comments go with it).",
   },
   {
     id: "counts",
     name: "Word count",
+    view: "countLine",
     about: "Shows the Work's words, sentences and characters under the editor, and the selection's while text is selected. Markup, comments and line breaks aren't counted, and headings aren't sentences.",
   },
   {
@@ -94,6 +104,7 @@ export const MODS: Mod[] = [
   {
     id: "prose",
     name: "Prose stats",
+    view: "prosePanel",
     beta: true,
     about: "Shows, in a tab of its own beside the editor, how the Work uses its words: the words it uses most, its Echoes (the same word again within a few words), its Repeated phrases, and how long its sentences run, for the whole Work, the Chapter you're in or the selection. Pick one to see each place in the text. In English a word's forms count together (look, looked, looking), and common words such as “the” and “she” are left out unless you ask for them; hide any other word in a Work from its tab. Echoes can be marked in the editor too.",
     caveat: "It isn't perfect: a word's forms come from Harper's English dictionary, which can lump two words together or keep forms apart, and other languages count each spelling on its own, leaving out the common words on the list that comes with their Dictionary. In an English Work it loads Harper's dictionary the first time (most of the Grammar checker's 80 MB, shared with it and Syntax highlighting), and reading a long Work the first time takes a few seconds. Not on the phone.",
@@ -146,3 +157,10 @@ export function modExtensions(mods: Mod[], ctx: ModContext): Extension {
 
 /** Do any of these Mods make Marks? */
 export const makesMarks = (mods: Mod[]) => mods.some((m) => m.marks);
+
+/** The views these Mods make available: those they declare, and the Marks panel if any makes Marks. */
+export function viewsOf(mods: Mod[]): Set<View> {
+  const views = new Set<View>(mods.flatMap((m) => (m.view ? [m.view] : [])));
+  if (makesMarks(mods)) views.add("marksPanel");
+  return views;
+}

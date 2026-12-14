@@ -88,7 +88,7 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
     footnotesPanel.workChanged();
     imagesPanel.workChanged();
     historyPanel.workChanged();
-    showModViews(true);
+    workSetup.front(tabs.activeIsWork ? tabs.active : null); // the views its Mods make available
     marksPanel.workChanged();
     prosePanel.workChanged();
     rememberSoon();
@@ -923,11 +923,20 @@ const workSetup = new WorkSetup({
   reader: readingPanel,
   library,
   error: showError,
-  // The Mod views and the Prose stats of the Work in front follow its Mods, its language and the settings.
+  // The Prose stats of the Work in front follow its language and the settings.
   modsChanged: (id) => {
-    if (id !== tabs.active) return;
-    showModViews();
-    prosePanel.settingsChanged();
+    if (id === tabs.active) prosePanel.settingsChanged();
+  },
+  // The views the Mods of the Work in front make available. `now`: another Work came to the front.
+  views: {
+    show: (id, views, now) => {
+      chapterList.show(views.has("chapterList") ? id : null);
+      countLine.show(views.has("countLine") ? id : null);
+      panel.setAvailable("marks", views.has("marksPanel"), now);
+      panel.setAvailable("prose", views.has("prosePanel"), now);
+      if (!now) marksPanel.workChanged(); // a Mod that makes Marks added or taken away
+      showMarkCounts();
+    },
   },
 });
 
@@ -1041,18 +1050,6 @@ const countLine = new CountLine($("counts"), {
   readerOf: (id) => tabs.readerOf(id),
   selectionOf: (id) => tabs.selectionOf(id),
 });
-
-/** The Mods that show the Work in front (the Chapter list, the counts) follow it. */
-/** What the Mods in use show for the Work in front. `now`: another Work came to the front. */
-function showModViews(now = false) {
-  const id = tabs.activeIsWork ? tabs.active : null;
-  chapterList.show(id && modInUse(id, "chapters") ? id : null);
-  countLine.show(id && modInUse(id, "counts") ? id : null);
-  panel.setAvailable("marks", id !== null && marking(id), now);
-  panel.setAvailable("prose", id !== null && modInUse(id, "prose"), now);
-  if (!now) marksPanel.workChanged(); // a Mod that makes Marks added or taken away
-  showMarkCounts();
-}
 
 // ---- Inclusions (ADR 0015) ----
 

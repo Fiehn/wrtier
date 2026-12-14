@@ -5,7 +5,7 @@ import { backend } from "./backend";
 import { memory } from "./backend/memory";
 import type { LibraryItem } from "./bindings/LibraryItem";
 import type { Preamble } from "./bindings/Preamble";
-import type { Mod, ModContext } from "./mods";
+import { MODS, type Mod, type ModContext } from "./mods";
 import { changingParagraphs, paragraphSettingEffects, proseOf } from "./paragraphview";
 import { WorkSync } from "./sync";
 import { WorkSetup } from "./worksetup";
@@ -31,14 +31,18 @@ function rain(preamble: Partial<Preamble> = {}, text = "The rain had stopped.\nG
 /** A Reading panel that shows none of the Works here. */
 const noReader = () => ({ setParagraphs: vi.fn(), setElements: vi.fn() });
 
+/** Mod views that note which they're told to show. */
+const noViews = () => ({ show: vi.fn() });
+
 /** A WorkSetup whose editors and Reading panel note what they're told, and whose errors are noted too. */
 function setup() {
   const editors = { setParagraphs: vi.fn(), setElements: vi.fn(), setMods: vi.fn() };
   const reader = { setParagraphs: vi.fn(), setElements: vi.fn() };
   const error = vi.fn();
   const modsChanged = vi.fn();
-  const workSetup = new WorkSetup({ editors, reader, library, error, modsChanged });
-  return { workSetup, editors, reader, error, modsChanged };
+  const views = noViews();
+  const workSetup = new WorkSetup({ editors, reader, library, error, modsChanged, views });
+  return { workSetup, editors, reader, error, modsChanged, views };
 }
 
 /** The Mods a Work's editor was last told it has in use, by ID. */
@@ -143,7 +147,7 @@ describe("WorkSetup", () => {
     rain();
     const items = [element("part", "heading")];
     const editors = { setParagraphs: vi.fn(), setElements: vi.fn(), setMods: vi.fn() };
-    const workSetup = new WorkSetup({ editors, reader: noReader(), library: { items, builtIn: ["part"] }, error: vi.fn(), modsChanged: vi.fn() });
+    const workSetup = new WorkSetup({ editors, reader: noReader(), library: { items, builtIn: ["part"] }, error: vi.fn(), modsChanged: vi.fn(), views: noViews() });
     await workSetup.open("Rain");
     items.push(element("letter"));
     await workSetup.refresh();
@@ -301,7 +305,7 @@ describe("a Preamble changed by any route reaches the open Work's editor", () =>
     rain();
     let workSetup!: WorkSetup;
     const editor = editorOf("Rain", () => workSetup);
-    workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn() });
+    workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn(), views: noViews() });
     await workSetup.open("Rain");
     expect(editor.paragraphs()).toEqual(["The rain had stopped.\nGulls circled."]);
 
@@ -326,7 +330,7 @@ describe("a Preamble changed by any route reaches the open Work's editor", () =>
     memory.vault.mods.Rain = ["dialogue"];
     let workSetup!: WorkSetup;
     const editor = editorOf("Rain", () => workSetup);
-    workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn() });
+    workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn(), views: noViews() });
     await workSetup.open("Rain");
     expect(lastContext(editor.editors, "Rain")?.language).toBe("en");
 
@@ -344,7 +348,7 @@ describe("a Preamble changed by any route reaches the open Work's editor", () =>
     rain();
     let workSetup!: WorkSetup;
     const editor = editorOf("Rain", () => workSetup);
-    workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn() });
+    workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn(), views: noViews() });
     await workSetup.open("Rain");
     const { preamble } = memory.vault.preambles.Rain;
     await backend.set_preamble({ id: "Rain", preamble: { ...preamble, paragraphs: "line" } }); // the Preamble dialog, in another window
@@ -464,5 +468,86 @@ describe("the Reading panel", () => {
     await workSetup.refresh();
     expect(error).not.toHaveBeenCalled();
     expect(reader.setParagraphs.mock.calls).toEqual([["Rain", true]]);
+  });
+});
+
+/** The views last shown, for which Work, sorted; and whether another Work had come to the front. */
+const lastViews = (views: { show: Mock }) => {
+  const [work, shown, now] = views.show.mock.lastCall!;
+  return { work, views: [...shown].sort(), now };
+};
+
+describe("the Mod views of the Work in front", () => {
+  it("bringing a Work to the front shows the views its Mods make available, and another Work's shows that Work's", async () => {
+    rain();
+    memory.vault.texts.Snow = "It snowed.";
+    memory.vault.mods = { Rain: ["chapters", "counts", "spellcheck"], Snow: ["prose"] };
+    const { workSetup, views } = setup();
+    await workSetup.open("Rain");
+    await workSetup.open("Snow");
+    workSetup.front("Rain");
+    expect(lastViews(views)).toEqual({ work: "Rain", views: ["chapterList", "countLine", "marksPanel"], now: true });
+    workSetup.front("Snow");
+    expect(lastViews(views)).toEqual({ work: "Snow", views: ["marksPanel", "prosePanel"], now: true });
+    workSetup.front(null); // no Work in front
+    expect(lastViews(views)).toEqual({ work: null, views: [], now: true });
+    expect(views.show).toHaveBeenCalledTimes(3);
+  });
+
+  it("each view shows and hides with its Mod, switched in the Mods dialog or on another Device", async () => {
+    rain();
+    memory.vault.texts.Snow = "It snowed.";
+    memory.vault.mods = { Rain: [], Snow: [] };
+    const { workSetup, views } = setup();
+    await workSetup.open("Rain");
+    await workSetup.open("Snow");
+    workSetup.front("Rain");
+    expect(lastViews(views).views).toEqual([]);
+
+    // The Prose stats make Marks too (its Echoes), so the Marks panel comes with it.
+    for (const [mod, shown] of [["chapters", ["chapterList"]], ["counts", ["countLine"]], ["prose", ["marksPanel", "prosePanel"]], ["spellcheck", ["marksPanel"]]] as const) {
+      // Switched on in the Mods dialog, which refreshes the open Works.
+      await backend.set_mod({ id: "Rain", name: mod, on: true });
+      await workSetup.refresh();
+      expect(lastViews(views), mod).toEqual({ work: "Rain", views: shown, now: false });
+      // Switched off on another Device: the poll's refresh.
+      memory.vault.mods.Rain = [];
+      await workSetup.refresh();
+      expect(lastViews(views), mod).toEqual({ work: "Rain", views: [], now: false });
+    }
+
+    // A Work's Mods changing while another is in front shows nothing of it.
+    const shown = views.show.mock.calls.length;
+    memory.vault.mods.Snow = ["chapters"];
+    await workSetup.refresh();
+    expect(views.show).toHaveBeenCalledTimes(shown);
+  });
+
+  it("a Work brought to the front as its tab opens shows its views once its Mods arrive", async () => {
+    rain();
+    memory.vault.mods.Rain = ["counts"];
+    const { workSetup, views } = setup();
+    workSetup.front("Rain"); // the tab row puts it in front before its Mods are fetched
+    expect(lastViews(views)).toEqual({ work: "Rain", views: [], now: true });
+    await workSetup.open("Rain");
+    expect(lastViews(views)).toEqual({ work: "Rain", views: ["countLine"], now: false });
+    workSetup.front("Rain"); // still in front: nothing to show again
+    await workSetup.refresh(); // nothing changed
+    expect(views.show).toHaveBeenCalledTimes(2);
+  });
+
+  it("a Mod that declares a view shows it, with nothing more than its entry in the Mods list", async () => {
+    const mod: Mod = { id: "storyboard", name: "Storyboard", about: "Lists the Work's scenes on the left.", view: "chapterList" };
+    MODS.push(mod);
+    try {
+      rain();
+      memory.vault.mods.Rain = ["storyboard"];
+      const { workSetup, views } = setup();
+      await workSetup.open("Rain");
+      workSetup.front("Rain");
+      expect(lastViews(views)).toEqual({ work: "Rain", views: ["chapterList"], now: true });
+    } finally {
+      MODS.splice(MODS.indexOf(mod), 1);
+    }
   });
 });

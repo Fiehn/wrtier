@@ -4,6 +4,9 @@
 // its Preamble count going up in a Work State, the Preamble and Mods dialogs, the Style library
 // changing, the 10-second poll and window focus) calls `refresh`, which fetches, compares with
 // what it held, and pushes only what changed to the Work's editor and the Reading panel.
+// The Mod views (the Chapter list, the count line, the Prose and Marks panels) show what the
+// Mods of the Work in front make available: told when another Work comes to the front, and
+// when its Mods are set up again.
 //
 // A Work is held while its tab is open, or while the Reading panel shows it. One the Reading
 // panel shows without a tab has no editor and no Mods at work: only its Preamble's facts are
@@ -14,7 +17,7 @@ import type { LibraryItem } from "./bindings/LibraryItem";
 import type { ModSettings } from "./bindings/ModSettings";
 import type { Mods } from "./bindings/Mods";
 import type { ElementInfo } from "./elements";
-import { inUse, noSettings, type Mod, type ModContext } from "./mods";
+import { inUse, noSettings, viewsOf, type Mod, type ModContext, type View } from "./mods";
 import type { Tabs } from "./tabs";
 
 /** How a Work is set up from its Preamble: all the Reading panel needs of it. */
@@ -53,6 +56,8 @@ export type WorkSetupDeps = {
   modsChanged(id: string): void;
   /** A fetch failed: the Work keeps what it had. Said once, until a fetch for that Work works again. */
   error(message: string): void;
+  /** The Mod views: told which show for the Work in front (null: none in front) when it changes (`now`) or its Mods do. */
+  views: { show(work: string | null, views: ReadonlySet<View>, now: boolean): void };
 };
 
 /** The Story elements the library has, and whether a Work with these of the Author's own (`own`) has each. */
@@ -83,6 +88,8 @@ export class WorkSetup {
   private held = new Map<string, Held>();
   /** The Work the Reading panel shows, if it shows one. */
   private reading: string | null = null;
+  /** The Work in front, if a Work is in front. */
+  private inFront: string | null = null;
   /** Counts the fetches started: only a Work's latest one is taken in. */
   private asked = 0;
 
@@ -132,6 +139,13 @@ export class WorkSetup {
       if (!held) this.held.set(id, holding(false));
       await this.refresh(id);
     }
+  }
+
+  /** The Work `id` came to the front (null: no Work is in front): the views its Mods make available show. */
+  front(id: string | null): void {
+    if (id === this.inFront) return;
+    this.inFront = id;
+    this.showViews(true);
   }
 
   /**
@@ -186,8 +200,15 @@ export class WorkSetup {
     shown.setElements(id, preamble.elements);
   }
 
+  /** Shows the views the Mods of the Work in front make available. `now`: it has just come to the front. */
+  private showViews(now: boolean) {
+    const id = this.inFront;
+    this.deps.views.show(id, viewsOf(id === null ? [] : this.modsInUse(id)), now);
+  }
+
   private pushMods(id: string, setup: Setup) {
     this.deps.editors.setMods(id, inUse(setup.mods), this.modContext(id));
+    if (id === this.inFront) this.showViews(false);
     this.deps.modsChanged(id);
   }
 
