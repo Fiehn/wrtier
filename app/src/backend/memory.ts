@@ -188,7 +188,7 @@ export type Handlers = { [K in Command]?: Handler<K> };
 
 export type Memory = Adapter & {
   vault: Vault;
-  /** Every call made, in order, as sent (in e2e mode, the shim's too, under whatever name they were sent). */
+  /** Every call made, in order, as sent. */
   log: { cmd: Command; args: unknown }[];
   /** What each call of `name` was sent, in order (copies: changing them changes nothing). */
   calls<K extends Command>(name: K): Args<K>[];

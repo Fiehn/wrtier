@@ -1371,8 +1371,7 @@ test("a click outside a dialog closes it as Esc does, unless it started inside o
   // A click on the backdrop: closed, and nothing made.
   await app.mouse.click(5, 5);
   await expect(dialog).toBeHidden();
-  // (Not a table command yet: the shim logs it under its name, as sent.)
-  expect(await onBackend(app, (b) => b.log.map((e): string => e.cmd))).not.toContain("create_library");
+  expect(await onBackend(app, (b) => b.calls("create_library"))).toEqual([]);
   // A dialog that's busy (as an update installing) refuses Esc, and the click outside too.
   await app.evaluate(() => document.getElementById("ask-text")!.addEventListener("cancel", (e) => e.preventDefault()));
   await plus.click();
