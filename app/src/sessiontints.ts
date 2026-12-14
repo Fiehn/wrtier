@@ -8,7 +8,7 @@
 import { StateEffect, StateField, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, hoverTooltip } from "@codemirror/view";
 import { dayOf } from "./historypanel";
-import type { Tint } from "./sync";
+import type { Tint } from "./bindings/Tint";
 
 /** New tints from Rust, fitted to the editor's text; an empty list clears them. */
 export const setTints = StateEffect.define<Tint[]>();

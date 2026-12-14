@@ -28,7 +28,9 @@ function invoked(): Map<string, string> {
 describe("commands", () => {
   it("are found", () => {
     expect(registered().size).toBeGreaterThan(100);
-    expect(invoked().size).toBeGreaterThan(100);
+    // Every module has moved onto the backend: none invokes a command by name any more.
+    expect(invoked().size).toBe(0);
+    expect(Object.keys(commands).length).toBeGreaterThan(100);
   });
 
   it("the interface sends are all registered", () => {

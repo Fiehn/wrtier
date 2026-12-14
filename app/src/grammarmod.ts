@@ -8,12 +8,14 @@
 // (checked, though off by default), or unset (as by default). Rules are Harper's own names ("AnA"),
 // and our own CommaSplice (comma_splice.rs); Harper's SpellCheck is never on, since the Spellchecker spells.
 
-import { invoke } from "@tauri-apps/api/core";
 import type { Extension } from "@codemirror/state";
+import { backend } from "./backend";
+import type { Found } from "./bindings/Found";
+import type { ModSettings } from "./bindings/ModSettings";
 import { isEnglish } from "./dialoguemod";
-import { marksFrom, type Found } from "./grammar";
+import { marksFrom } from "./grammar";
 import { markSources } from "./marks";
-import type { ModContext, ModSettings } from "./mods";
+import type { ModContext } from "./mods";
 import { proseOf } from "./paragraphview";
 
 export const GRAMMAR = "grammar";
@@ -21,11 +23,6 @@ const RULE = `${GRAMMAR}.rule.`;
 
 /** How many passages go to Rust at once: the lock is let go between them, and the answers kept as they come. */
 const BATCH = 40;
-
-/** What the Mod asks of Harper (Rust; the tests give their own): what it finds in each passage, or null if the language isn't English. */
-export type Harper = (language: string, paragraphs: string[], off: string[]) => Promise<Found[][] | null>;
-
-const rust: Harper = (language, paragraphs, off) => invoke<Found[][] | null>("grammar_check", { language, paragraphs, off });
 
 /**
  * Harper's rules that are off unless a Work switches them on, from a run over a whole novel
@@ -47,8 +44,8 @@ export function ruleSetting(rule: string, on: boolean): [string, string] {
   return [`${RULE}${rule}`, on === byDefault ? "" : on ? "on" : "off"];
 }
 
-/** The Mod's part in a Work's editor: nothing unless the Work is in English. `harper`: for the tests. */
-export function grammarChecker(ctx: ModContext, harper: Harper = rust): Extension {
+/** The Mod's part in a Work's editor: nothing unless the Work is in English. */
+export function grammarChecker(ctx: ModContext): Extension {
   if (!isEnglish(ctx.language)) return [];
   const language = ctx.language;
   const off = rulesOff(ctx.settings.work);
@@ -57,7 +54,7 @@ export function grammarChecker(ctx: ModContext, harper: Harper = rust): Extensio
   const asking = new Map<string, Promise<void>>();
 
   const ask = (texts: string[]) => {
-    const answer = harper(language, texts, off).then(
+    const answer = backend.grammar_check({ language, paragraphs: texts, off }).then(
       (found) => texts.forEach((t, i) => {
         known.set(t, found?.[i] ?? []);
         asking.delete(t);

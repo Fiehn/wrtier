@@ -5,6 +5,7 @@
 import { test as base, expect, type Locator, type Page } from "@playwright/test";
 import { onBackend, seed } from "./backend";
 import { world } from "./world";
+import type { WorkState } from "../src/bindings/WorkState";
 
 /** An op the editor sent, any of its fields looked at. */
 type SentOp = { op: string; from?: number; to?: number; at?: number; text?: string; body?: string; [field: string]: unknown };
@@ -484,6 +485,30 @@ test("a Vault theme changed anywhere (another editor, another Device) is applied
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(4, 5, 6)");
 });
 
+test("what Rust's timer says about a Work is shown: a save that failed, and the Work trashed on another Device", async ({ app }) => {
+  /** Rust's `work-status` about Rain: its state as it is, with `change`. */
+  const status = (change: Partial<WorkState>) => onBackend(app, (b, change) => {
+    const state: WorkState = {
+      len: b.vault.texts.Rain.length, patches: [], burst: null, saveError: null, textFileProblem: null, recoveryProblem: null,
+      outside: 0, tookIn: null, syncProblem: null, moved: null, styleNotice: null, changes: b.vault.changes, notices: 0,
+      highlights: null, tints: null, dismissed: null,
+    };
+    b.emit("work-status", { id: "Rain", state: { ...state, ...change } });
+  }, change);
+
+  await status({ saveError: "The disk is full." });
+  await expect(app.locator("#status")).toHaveText("The disk is full.");
+  await status({});
+  await expect(app.locator("#status")).toBeHidden();
+
+  await status({ moved: { kind: "trashed", db: ".trash/Rain.db" } });
+  const moved = app.locator("#moved");
+  await expect(moved).toContainText("Rain was moved to the trash on another Device.");
+  await moved.getByRole("button", { name: "Restore it" }).click();
+  await expect(moved).toBeHidden();
+  expect(await onBackend(app, (b) => b.calls("restore_open"))).toEqual([{ id: "Rain" }]);
+});
+
 for (const [theme, caret] of [["dark", "rgb(232, 228, 220)"], ["vault:ember.css", "rgb(240, 120, 40)"]]) {
   test(`the writing cursor is the text's colour in dark mode, and a theme can colour it (${theme})`, async ({ page }) => {
     await seed(page, (vault, theme) => {
@@ -952,6 +977,21 @@ test("an Image is inserted on a line of its own, shown as its picture, and liste
   // "Go to" puts the cursor in its name: the markup shows again.
   await app.locator(".image-row").getByRole("button", { name: "Go to" }).click();
   await expect(app.locator(".cm-image-block")).toHaveCount(0);
+});
+
+test("a picture file dragged onto the text from the system becomes an Image where it's dropped", async ({ app }) => {
+  const target = line(app, "She walked home.");
+  const box = (await target.boundingBox())!;
+  // Dropped just past the end of the line: a PNG file's first bytes are enough to be one.
+  await target.evaluate((el, at) => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])], "Café map.png", { type: "image/png" }));
+    el.dispatchEvent(new DragEvent("drop", { dataTransfer: data, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
+  }, { x: box.x + box.width - 2, y: box.y + box.height / 2 });
+  await expect.poll(() => textOf(app)).toContain('She walked home.\n#image("Café map.png")');
+  const sent = await onBackend(app, (b) => b.calls("keep_image_bytes").map((call) => ({ work: call.work, name: call.name, size: call.bytes.length })));
+  expect(sent).toEqual([{ work: "Rain", name: "Café map.png", size: 11 }]);
+  expect(await onBackend(app, (b) => b.vault.images.Rain["café map.png"]?.name)).toBe("Café map.png");
 });
 
 test("included text is annotated: the note is kept here and numbered in the text", async ({ app }) => {
@@ -1642,4 +1682,42 @@ test("a Mark's Suggestion is accepted by clicking it on the card", async ({ app 
   await app.locator(".cm-mark-card .cm-mark-suggestion").first().click();
   await expect.poll(() => textOf(app)).toContain('She walked home. "hey dudes," he said.');
   await expect(app.locator(".cm-mark-rule")).toHaveCount(0);
+});
+
+test("a Mod hidden on this device leaves the Work's editor until it's shown again, and new Works' Mods are picked in Settings", async ({ app }) => {
+  const openMods = async () => {
+    await app.locator("#works li.work-entry", { hasText: "Rain" }).locator(".entry-name").click({ button: "right" });
+    await app.locator("#menu button", { hasText: "Mods…" }).click();
+  };
+  const row = app.locator("#mods-list li.mod-row", { hasText: "Spellchecker" });
+  await openMods();
+  await row.locator("label", { hasText: "Spellchecker" }).locator("input").check();
+  await expect.poll(() => onBackend(app, (b) => b.vault.mods.Rain)).toContain("spellcheck");
+  await app.locator("#mods button[value=done]").click();
+  await endOf(app, "She walked home.");
+  await app.keyboard.type(" Teh rain.");
+  await expect(app.locator(".cm-mark-mistake")).toHaveCount(1, { timeout: 5000 });
+
+  // Hidden here: the Work still has it, for other devices, but this one leaves it out.
+  await openMods();
+  await row.locator("label.here input").check();
+  await expect.poll(() => onBackend(app, (b) => b.vault.hiddenMods)).toEqual(["spellcheck"]);
+  await expect(row).toContainText("This Work has it, but this device hides it.");
+  expect(await onBackend(app, (b) => b.vault.mods.Rain)).toContain("spellcheck");
+  await app.locator("#mods button[value=done]").click();
+  await expect(app.locator(".cm-mark")).toHaveCount(0);
+
+  // Shown again.
+  await openMods();
+  await row.locator("label.here input").uncheck();
+  await expect.poll(() => onBackend(app, (b) => b.vault.hiddenMods)).toEqual([]);
+  await app.locator("#mods button[value=done]").click();
+  await expect(app.locator(".cm-mark-mistake")).toHaveCount(1, { timeout: 5000 });
+
+  // New Works start with the Mods picked in Settings.
+  await app.locator("#open-settings").click();
+  await app.locator("#settings-tab-vault").click();
+  await app.locator("#new-work-mods label", { hasText: "Grammar checker" }).locator("input").check();
+  await expect.poll(() => onBackend(app, (b) => b.vault.newWorkMods)).toEqual(["grammar"]);
+  await expect(app.locator("#new-work-mods")).toContainText("Rules for new Works");
 });

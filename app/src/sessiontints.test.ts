@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-import { invoke } from "@tauri-apps/api/core";
+import { memory } from "./backend/memory";
 import { setTints, tintAt, tintLabel, tintsForTests } from "./sessiontints";
-import { WorkSync, type Tint, type WorkState } from "./sync";
+import { WorkSync } from "./sync";
+import type { Tint } from "./bindings/Tint";
+import type { WorkState } from "./bindings/WorkState";
 
 const tint = (rank: number, ranges: [number, number][]): Tint => ({ ranges, rank, device: "Laptop", timeMs: new Date(2026, 10, 9, 14, 2).getTime() });
 
@@ -35,7 +36,7 @@ describe("Colour text by Session in the editor", () => {
 
 describe("asking Rust for the tints", () => {
   /** What each batch sent to Rust asked for. */
-  let batches: string[][];
+  const batches = () => memory.calls("edit").map((call) => call.ops.map((o) => o.op));
   let history: number;
 
   const state = (tints: Tint[] | null = null): WorkState => ({
@@ -44,13 +45,8 @@ describe("asking Rust for the tints", () => {
   });
 
   beforeEach(() => {
-    batches = [];
     history = 5;
-    (invoke as Mock).mockImplementation(async (_command: string, args: { ops: { op: string }[] }) => {
-      const ops = args.ops.map((o) => o.op);
-      batches.push(ops);
-      return state(ops.includes("tints") ? [tint(0, [[0, 6]])] : null);
-    });
+    memory.handle("edit", ({ ops }) => state(ops.some((o) => o.op === "tints") ? [tint(0, [[0, 6]])] : null));
   });
 
   it("never asks while the switch is off, and asks whenever the History grows while it's on", async () => {
@@ -60,25 +56,25 @@ describe("asking Rust for the tints", () => {
 
     sync.status(state()); // the History grew: the highlights are asked for, the tints aren't
     await sync.idle();
-    expect(batches).toEqual([["highlights"]]);
+    expect(batches()).toEqual([["highlights"]]);
 
     sync.setTinting(true);
     await sync.idle();
-    expect(batches[1]).toEqual(["tints"]);
+    expect(batches()[1]).toEqual(["tints"]);
     expect(got).toEqual([[tint(0, [[0, 6]])]]);
 
     history = 6;
     sync.status(state());
     await sync.idle();
-    expect(batches.slice(2).flat()).toEqual(["highlights", "tints"]);
+    expect(batches().slice(2).flat()).toEqual(["highlights", "tints"]);
 
     sync.setTinting(false);
     expect(got[got.length - 1]).toEqual([]); // cleared
-    const before = batches.length;
+    const before = batches().length;
     history = 7;
     sync.status(state());
     await sync.idle();
-    expect(batches.slice(before).flat()).toEqual(["highlights"]);
+    expect(batches().slice(before).flat()).toEqual(["highlights"]);
   });
 
   it("are asked for only while the editor shows Marks, and a dismissal goes in order with the typing", async () => {
@@ -86,12 +82,12 @@ describe("asking Rust for the tints", () => {
     const got: unknown[] = [];
     const sync = new WorkSync("Rain", view, { state: () => {}, burstClosed: () => {}, highlights: () => {}, tints: () => {}, dismissed: (d) => got.push(d), grew: () => {}, error: (m) => { throw new Error(m); } });
     await sync.idle();
-    expect(batches.flat()).not.toContain("dismissed");
+    expect(batches().flat()).not.toContain("dismissed");
     sync.setMarking(true);
     await sync.idle();
-    expect(batches.flat()).toContain("dismissed");
+    expect(batches().flat()).toContain("dismissed");
     sync.dismiss(1, 3, "dialogue/comma-before-tag");
     await sync.idle();
-    expect(batches[batches.length - 1]).toEqual(["dismiss", "dismissed"]);
+    expect(batches()[batches().length - 1]).toEqual(["dismiss", "dismissed"]);
   });
 });

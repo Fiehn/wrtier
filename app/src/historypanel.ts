@@ -21,74 +21,20 @@
 
 import type { HistoryOp } from "./sync";
 
-// The same shapes as the Rust side's (vault/history.rs).
-export type SessionRow = {
-  key: string;
-  changes: string[];
-  device: string;
-  startMs: number;
-  endMs: number;
-  continued: boolean;
-  source: string | null;
-  addedWords: number;
-  removedWords: number;
-  reverted: "no" | "partly" | "all";
-  notIn: string[];
-};
-export type MilestoneRow = { id: string; name: string; timeMs: number; deleted: boolean; device: string };
-export type NoticeView = {
-  key: string;
-  kind: "overlap" | "loop" | "externalEdit" | "preamble" | "annotation" | "image";
-  device: string;
-  timeMs: number;
-  otherDevice: string | null;
-  quote: string;
-  places: { first: string; last: string | null }[];
-};
-export type HistoryView = { sessions: SessionRow[]; milestones: MilestoneRow[]; more: boolean; notices: NoticeView[] };
-export type SegmentView = { kind: "plain" | "added" | "removed" | "moved" | "cut" | "elided"; text: string; faded: boolean; words: number };
-export type MoveView = { back: boolean; chapter: string | null; after: string; earlier: boolean };
-export type SnippetView = {
-  segments: SegmentView[];
-  changes: string[];
-  find: { first: string; last: string | null } | null;
-  moves: MoveView[];
-  inEffect: boolean;
-  revertedBy: { device: string; timeMs: number } | null;
-};
-export type FieldView = {
-  by: string;
-  change: string;
-  record: string;
-  field: string;
-  value: string | null;
-  before: string | null;
-  takenBack: boolean;
-  library: boolean;
-  /** For the version of an included Work it recorded: that Work's name, if found. */
-  included?: string | null;
-  inEffect: boolean;
-};
-/** A Find and replace action that made several Changes (vault/history.rs `ReplacementView`). */
-export type ReplacementView = {
-  find: string;
-  with: string;
-  count: number;
-  changes: string[];
-  inEffect: boolean;
-  revertedBy: { device: string; timeMs: number } | null;
-};
-export type SnippetsView = { snippets: SnippetView[]; fields: FieldView[]; replacements?: ReplacementView[] };
-export type GroupView = { device: string; startMs: number; endMs: number; addedWords: number; removedWords: number; changes: string[]; snippets: SnippetsView };
-export type RevertPreview = {
-  goes: SnippetsView;
-  dependents: GroupView[];
-  leftOut: { library: string[]; alreadyReverted: number; comments: number; milestones: string[] };
-  nothing: boolean;
-};
-export type RestorePreview = { back: SnippetsView; places: number; nothing: boolean };
-export type ComparisonView = { snippets: SnippetView[]; addedWords: number; removedWords: number; moves: number };
-export type ReturnPreview = { since: ComparisonView; earlier: GroupView[]; detached: number; preamble: boolean; nothing: boolean };
+import type { ComparisonView } from "./bindings/ComparisonView";
+import type { FieldView } from "./bindings/FieldView";
+import type { GroupView } from "./bindings/GroupView";
+import type { HistoryView } from "./bindings/HistoryView";
+import type { MilestoneRow } from "./bindings/MilestoneRow";
+import type { MoveView } from "./bindings/MoveView";
+import type { NoticeView } from "./bindings/NoticeView";
+import type { ReplacementView } from "./bindings/ReplacementView";
+import type { RestorePreview } from "./bindings/RestorePreview";
+import type { ReturnPreview } from "./bindings/ReturnPreview";
+import type { RevertPreview } from "./bindings/RevertPreview";
+import type { SessionRow } from "./bindings/SessionRow";
+import type { SnippetsView } from "./bindings/SnippetsView";
+import type { SnippetView } from "./bindings/SnippetView";
 
 export type HistoryHooks = {
   /** The Work in front, if it's a Work. */
@@ -569,7 +515,7 @@ export class HistoryPanel {
       return box;
     }
     // Find and replace: one line for each action, taken back whole; its places follow as snippets.
-    (shown.replacements ?? []).forEach((r, i) => {
+    shown.replacements.forEach((r, i) => {
       const anchor = `replacement:${key}:${i}`;
       const line = el("div", "history-field history-replacement");
       line.classList.toggle("reverted", !r.inEffect);
@@ -587,7 +533,7 @@ export class HistoryPanel {
       box.append(line, ...this.previewFor(anchor));
     });
     for (const line of libraryLines(shown.fields)) box.append(el("p", "history-field quiet", line));
-    if (shown.snippets.length === 0 && shown.fields.length === 0 && !shown.replacements?.length) box.append(el("p", "muted", "Nothing to show here any more."));
+    if (shown.snippets.length === 0 && shown.fields.length === 0 && shown.replacements.length === 0) box.append(el("p", "muted", "Nothing to show here any more."));
     return box;
   }
 

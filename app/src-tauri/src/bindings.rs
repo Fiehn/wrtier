@@ -18,17 +18,18 @@ fn export(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     }
     use crate::{folders, grammar, library, spelling, syncthing, themes, typeset, update, vault, work};
     export!(
-        crate::AppInfo, crate::DownloadProgress, crate::Exported, crate::Installed, crate::KnownVaultRow, crate::Startup,
+        crate::AppInfo, crate::DownloadProgress, crate::Exported, crate::ExportedDocx, crate::Installed, crate::KnownVaultRow, crate::Startup,
         crate::SyncthingAt, crate::UninstallCheck, crate::VaultFolder, crate::VaultOpened,
         crate::WorkStatus, crate::WorkText,
-        crate::colouring::Colour, crate::device::Layout, folders::FolderListing, grammar::Word,
-        library::Library, library::Offer, spelling::Dictionaries, spelling::DictionaryFor,
-        syncthing::SyncStatus, themes::Imported, themes::Themes,
-        typeset::Compiled, typeset::Completions, typeset::PagePicture, typeset::Spot,
+        crate::colouring::Colour, crate::device::Layout, folders::FolderListing, grammar::Found, grammar::Word,
+        library::Keep, library::Library, library::Line, library::NewElement, library::Offer, spelling::Dictionaries, spelling::DictionaryFor,
+        syncthing::Connection, syncthing::SyncStatus, themes::Imported, themes::Themes,
+        typeset::Compiled, typeset::Completions, typeset::JumpTo, typeset::PagePicture, typeset::Spot,
         update::Checked,
-        vault::ChapterChoice, vault::DetachedView, vault::HistoryView, vault::ImagesView,
+        vault::ChapterChoice, vault::ComparisonView, vault::DetachedView, vault::HistoryView, vault::ImagesView,
         vault::InclusionView, vault::KeptPicture, vault::Listing, vault::MilestoneInfo,
         vault::ModSettings, vault::Mods, vault::OpenedWork, vault::PreambleView, vault::Reading,
+        vault::RestorePreview, vault::ReturnPreview, vault::RevertPreview, vault::SnippetsView,
         vault::Reviewer, vault::Settings, vault::TextForFinding, vault::TrashedWork,
         work::Op, work::WorkState,
     );

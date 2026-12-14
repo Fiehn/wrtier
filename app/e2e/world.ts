@@ -1,5 +1,6 @@
 // The Vault every WebKit test starts with (e2e/app.e2e.ts seeds it first): two Works, "Rain",
-// open in its tab, with the Chapter list and the Word count, and "Zampanò" to include in it.
+// open in its tab, with the Chapter list and the Word count, and "Zampanò" to include in it;
+// and a Style, "Courier voice".
 // Sent to the page as its source (e2e/backend.ts): it uses nothing from around it.
 
 import type { Vault } from "../src/backend/memory";
@@ -10,6 +11,7 @@ export function world(vault: Vault) {
   vault.texts["Zampanò"] = "= Exploration A\n\nThe hallway was not there before.\n\n= The Navidson Record\n\nIt measured a quarter inch more inside than out.\n";
   vault.layout = { tabs: ["Rain"], active: "Rain", cursors: {}, reading: null };
   vault.mods.Rain = ["chapters", "counts"];
+  vault.library["styles/Courier voice.typ"] = "// Style: Courier voice\n";
   // A British English Dictionary that knows every word but a few.
   vault.misspelt = ["Teh", "teh", "Kvothe", "recieve"];
   vault.suggestions = {

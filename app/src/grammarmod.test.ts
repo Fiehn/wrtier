@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { levelOf, marksFrom, type Found } from "./grammar";
-import { dialectOf, grammarChecker, OFF_BY_DEFAULT, ruleSetting, rulesOff, type Harper } from "./grammarmod";
+import { memory } from "./backend/memory";
+import type { Found } from "./bindings/Found";
+import type { ModSettings } from "./bindings/ModSettings";
+import { levelOf, marksFrom } from "./grammar";
+import { dialectOf, grammarChecker, OFF_BY_DEFAULT, ruleSetting, rulesOff } from "./grammarmod";
 import { markSources, type Mark } from "./marks";
-import { noSettings, type ModContext, type ModSettings } from "./mods";
+import { noSettings, type ModContext } from "./mods";
 import { paragraphs } from "./paragraphview";
 import { readProse } from "./prose";
 
-/** A Harper that finds "a apple" (AnA) and "the the" (RepeatedWords), and counts what it's asked. */
-function fakeHarper() {
-  const asked: { paragraphs: string[]; off: string[] }[] = [];
-  const harper: Harper = async (language, paragraphs, off) => {
-    asked.push({ paragraphs, off });
+/** A Harper that finds "a apple" (AnA) and "the the" (RepeatedWords). */
+function harper() {
+  memory.handle("grammar_check", ({ language, paragraphs, off }) => {
     if (!["", "en"].includes(language.split("-")[0])) return null;
     return paragraphs.map((p) => {
       const found: Found[] = [];
@@ -23,13 +24,15 @@ function fakeHarper() {
       }
       return found;
     });
-  };
-  return { harper, asked };
+  });
 }
 
-async function marksOf(doc: string, harper: Harper, settings: Partial<ModSettings> = {}, language = "en-GB", atLine = false) {
+/** What Harper was asked, each time. */
+const asked = () => memory.calls("grammar_check");
+
+async function marksOf(doc: string, settings: Partial<ModSettings> = {}, language = "en-GB", atLine = false) {
   const ctx: ModContext = { language, settings: { ...noSettings(), ...settings }, setSetting: () => {} };
-  const state = EditorState.create({ doc, extensions: [paragraphs(atLine), grammarChecker(ctx, harper)] });
+  const state = EditorState.create({ doc, extensions: [paragraphs(atLine), grammarChecker(ctx)] });
   const sources = state.facet(markSources);
   const marks = sources.length ? await sources[0].find(state) : [];
   return { state, marks };
@@ -65,18 +68,18 @@ describe("the Grammar checker's reading", () => {
 
 describe("the Grammar checker", () => {
   it("marks what Harper finds, with Suggestions that put it right", async () => {
-    const { harper } = fakeHarper();
-    const { state, marks } = await marksOf("She bought a apple.\n\nI saw the the cat.", harper);
+    harper();
+    const { state, marks } = await marksOf("She bought a apple.\n\nI saw the the cat.");
     expect(brief(marks)).toEqual(["query:AnA:11-12", "mistake:RepeatedWords:27-34"]);
     expect(accepted(state, marks[0])).toBe("She bought an apple.\n\nI saw the the cat.");
     expect(accepted(state, marks[1])).toBe("She bought a apple.\n\nI saw the cat.");
   });
 
   it("sends each passage on one line, each Footnote apart, and never a heading or a Story element's text", async () => {
-    const { harper, asked } = fakeHarper();
+    harper();
     const doc = "= A apple\n\n#epigraph[A apple.]\n\nShe saw *a* apple\nand the the pear.#footnote[I ate a apple.]";
-    const { marks } = await marksOf(doc, harper);
-    expect(asked.map((a) => a.paragraphs)).toEqual([["She saw a apple and the the pear.", "I ate a apple."]]);
+    const { marks } = await marksOf(doc);
+    expect(asked().map((a) => a.paragraphs)).toEqual([["She saw a apple and the the pear.", "I ate a apple."]]);
     expect(marks.map((m) => [m.rule, doc.slice(m.from, m.to), m.from])).toEqual([
       ["AnA", "a", doc.indexOf("*a*") + 1],
       ["RepeatedWords", "the the", doc.indexOf("the the")],
@@ -85,33 +88,33 @@ describe("the Grammar checker", () => {
   });
 
   it("follows the Work's Paragraph setting", async () => {
-    const { harper, asked } = fakeHarper();
-    const { marks } = await marksOf("She bought\na apple.", harper, {}, "en-GB", true);
-    expect(asked[0].paragraphs).toEqual(["She bought", "a apple."]);
+    harper();
+    const { marks } = await marksOf("She bought\na apple.", {}, "en-GB", true);
+    expect(asked()[0].paragraphs).toEqual(["She bought", "a apple."]);
     expect(brief(marks)).toEqual(["query:AnA:11-12"]);
   });
 
   it("asks Harper only about passages it hasn't asked about before", async () => {
-    const { harper, asked } = fakeHarper();
+    harper();
     const ctx: ModContext = { language: "en-GB", settings: noSettings(), setSetting: () => {} };
-    const ext = [paragraphs(false), grammarChecker(ctx, harper)];
+    const ext = [paragraphs(false), grammarChecker(ctx)];
     const look = (doc: string) => {
       const state = EditorState.create({ doc, extensions: ext });
       return state.facet(markSources)[0].find(state);
     };
     await look("One.\n\nTwo.");
     await look("One.\n\nTwo.\n\nThree.");
-    expect(asked.map((a) => a.paragraphs)).toEqual([["One.", "Two."], ["Three."]]);
+    expect(asked().map((a) => a.paragraphs)).toEqual([["One.", "Two."], ["Three."]]);
   });
 
   it("sends the rules the Work switched off, and nothing at all for a Work not in English", async () => {
-    const { harper, asked } = fakeHarper();
-    const { marks } = await marksOf("She bought a apple.", harper, { work: { "grammar.rule.AnA": "off" } });
+    harper();
+    const { marks } = await marksOf("She bought a apple.", { work: { "grammar.rule.AnA": "off" } });
     expect(marks).toEqual([]);
-    expect(asked[0].off).toEqual(["AnA", ...OFF_BY_DEFAULT].sort());
-    const danish = await marksOf("She bought a apple.", harper, {}, "da");
+    expect(asked()[0].off).toEqual(["AnA", ...OFF_BY_DEFAULT].sort());
+    const danish = await marksOf("She bought a apple.", {}, "da");
     expect(danish.marks).toEqual([]);
-    expect(asked).toHaveLength(1);
+    expect(asked()).toHaveLength(1);
   });
 
   it("knows the rules switched off, and which kind of English a Work is checked as", () => {

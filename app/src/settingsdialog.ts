@@ -10,7 +10,7 @@ import { shortcutsTab } from "./shortcutsdialog";
 import { fillNewWorkMods, fillVaultMods } from "./modsdialog";
 import { fillDictionaries } from "./spellmod";
 import { ThemeApplier, themeChoices, VAULT_PREFIX } from "./themes";
-import type { ModsState } from "./mods";
+import type { Mods } from "./bindings/Mods";
 import type { Tabs } from "./tabs";
 import type { ReadingPanel } from "./reading";
 import type { PagePreview } from "./preview";
@@ -244,7 +244,7 @@ export class SettingsDialog {
       this.apply(settings);
       await browser.refresh(); // and the Hidden folders with them
       this.fillHiddenFolders();
-      await fillVaultMods($("vault-mods"), (state: ModsState) => {
+      await fillVaultMods($("vault-mods"), (state: Mods) => {
         browser.vaultMods = state;
         act(async () => {
           await browser.refresh(); // the colours come or go

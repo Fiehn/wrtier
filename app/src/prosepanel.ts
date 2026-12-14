@@ -17,7 +17,7 @@ import { EditorView as View } from "@codemirror/view";
 import { entriesIn, itemAt, type IncludedEntry } from "./chapters";
 import { isEnglish } from "./dialoguemod";
 import { dismissedRanges } from "./marks";
-import type { ModSettings } from "./mods";
+import type { ModSettings } from "./bindings/ModSettings";
 import { hasHighlight, setHighlight, statsFor } from "./prosemod";
 import { hideSetting, hiddenWords, isWordLike, placeAt, placeSpan, PROSE, windowOf, type Echo, type Place, type Stats } from "./prosestats";
 

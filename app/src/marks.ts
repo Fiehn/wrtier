@@ -15,7 +15,7 @@
 import { EditorState, Facet, Prec, StateEffect, StateField, type Extension, type Transaction } from "@codemirror/state";
 import { closeHoverTooltips, Decoration, type DecorationSet, EditorView, hoverTooltip, keymap, showTooltip, ViewPlugin, type Tooltip, type ViewUpdate } from "@codemirror/view";
 import { atEveryLine } from "./paragraphview";
-import type { DismissedMark } from "./sync";
+import type { DismissedMark } from "./bindings/DismissedMark";
 
 export type MarkLevel = "mistake" | "rule" | "query";
 
@@ -141,7 +141,7 @@ const dismissedField = StateField.define<DismissedMark[]>({
     if (!tr.docChanged) return list;
     return list.map((d) => {
       // Something deleted from it, or typed inside it: no longer whole (for exact dismissals).
-      let whole = d.whole !== false;
+      let whole = d.whole;
       if (whole) {
         tr.changes.iterChangedRanges((fromA, toA) => {
           for (const [f, t] of d.ranges) if (fromA < t && toA > f && (toA > fromA || fromA > f)) whole = false;
@@ -164,7 +164,7 @@ const dismissedField = StateField.define<DismissedMark[]>({
  */
 const isDismissed = (m: Mark, dismissed: DismissedMark[]) =>
   dismissed.some((d) => d.key === dismissKey(m) && (m.dismissExact
-    ? d.whole !== false && d.ranges.length === 1 && d.ranges[0][0] === m.from && d.ranges[0][1] === m.to
+    ? d.whole && d.ranges.length === 1 && d.ranges[0][0] === m.from && d.ranges[0][1] === m.to
     : d.ranges.some(([f, t]) => f < m.to && t > m.from)));
 
 /** The Marks shown: those found, less those dismissed. In reading order. */

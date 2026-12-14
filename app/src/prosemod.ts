@@ -19,17 +19,19 @@
 // - "prose.echo-window" for one Work (and for new Works): how many words apart is an Echo.
 // - "prose.echo-marks" for one Work (and for new Works): "on", Echoes are marked in the editor.
 
-import { invoke } from "@tauri-apps/api/core";
 import { StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
+import { backend } from "./backend";
+import type { ModSettings } from "./bindings/ModSettings";
 import { isEnglish } from "./dialoguemod";
-import { inclusionsOf, readerOf, type InclusionView, type Reader } from "./inclusions";
+import { inclusionsOf, readerOf, type Reader } from "./inclusions";
+import type { InclusionView } from "./bindings/InclusionView";
 import { markSources, type Mark } from "./marks";
-import type { ModContext, ModSettings } from "./mods";
+import type { ModContext } from "./mods";
 import { ProseEngine, type Answer, type Need, type Request } from "./proseengine";
 import {
   DEFAULT_WINDOW, ECHO_MARKS, hiddenWords, hideSetting, marksEchoes, placeAt, PROSE, WINDOW, windowOf,
-  type Stats, type TagWord,
+  type Stats,
 } from "./prosestats";
 
 // ---- What's asked of Rust ----
@@ -41,15 +43,15 @@ const WORD_BATCH = 2000;
 /** Asks Rust what the engine needs, one batch after another. */
 export async function askRust(language: string, need: Need): Promise<Answer> {
   const answer: Answer = { families: [], tags: [] };
-  if (need.common !== null) answer.common = await invoke<string[] | null>("common_words", { language: need.common }).catch(() => null);
+  if (need.common !== null) answer.common = await backend.common_words({ language: need.common }).catch(() => null);
   for (let i = 0; i < need.words.length; i += WORD_BATCH) {
     const batch = need.words.slice(i, i + WORD_BATCH);
-    const families = await invoke<string[] | null>("word_families", { language, words: batch });
+    const families = await backend.word_families({ language, words: batch });
     answer.families.push(...batch.map((w, n) => families?.[n] ?? w));
   }
   for (let i = 0; i < need.passages.length; i += BATCH) {
     const batch = need.passages.slice(i, i + BATCH);
-    const tags = await invoke<TagWord[][] | null>("word_types", { language, paragraphs: batch });
+    const tags = await backend.word_types({ language, paragraphs: batch });
     answer.tags.push(...batch.map((_, n) => tags?.[n] ?? []));
   }
   return answer;
@@ -250,7 +252,7 @@ function commonLine(language: string): HTMLElement {
     return p;
   }
   p.textContent = "Looking for its common words…";
-  invoke<string[] | null>("common_words", { language })
+  backend.common_words({ language })
     .then((list) => {
       p.textContent = list
         ? `The Work's language is ${language}: each spelling counts on its own (Word families are English only), and its common words are the list that came with its Dictionary.`

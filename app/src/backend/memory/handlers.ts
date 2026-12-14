@@ -127,7 +127,12 @@ function modSettings(vault: Vault, id: string | null): ModSettings {
   return { vault: vault.modSettings.vault, work: (id && vault.modSettings.work[id]) || {}, newWorks: vault.modSettings.newWorks, dismissed };
 }
 
-const modsOf = (vault: Vault, id: string | null): Mods => ({ work: (id && vault.mods[id]) || [], newWorks: [], vault: vault.vaultMods, hidden: [] });
+const modsOf = (vault: Vault, id: string | null): Mods => ({
+  work: (id && vault.mods[id]) || [], newWorks: vault.newWorkMods, vault: vault.vaultMods, hidden: vault.hiddenMods,
+});
+
+/** `list` with `name` in it or not. */
+const switched = (list: string[], name: string, on: boolean) => (on ? [...new Set([...list, name])] : list.filter((m) => m !== name));
 
 /** What each of a Work's Inclusions shows (vault/inclusions.rs). */
 function inclusions(vault: Vault, id: string): InclusionView[] {
@@ -286,11 +291,26 @@ export const handlers: Handlers = {
     else delete vault.colours.works[id];
     return null;
   },
-  get_library: () => ({
-    items: [{ kind: "style", name: "Courier voice", title: "Courier voice", path: "styles/Courier voice.typ", description: "", problems: [], writtenAs: null, shownAs: null, docx: null, styles: [] }],
+  // Each file as library.rs reads it, with no header: named by its file.
+  get_library: (_, vault) => ({
+    items: Object.keys(vault.library).sort().flatMap((path) => {
+      const kind = /^styles\/[^/]+\.typ$/.test(path) ? "style" : /^styles\/[^/]+\.look$/.test(path) ? "look" : /^styles\/elements\/[^/]+\.typ$/.test(path) ? "storyElement" : null;
+      if (!kind) return [];
+      const name = nameOf(path).replace(/\.(typ|look)$/, "");
+      return [{ kind, name, title: name, path, description: "", problems: [], writtenAs: null, shownAs: null, docx: null, styles: [] }];
+    }),
     conflicts: [],
     builtIn: [],
   }),
+  read_library: ({ path }, vault) => {
+    const text = vault.library[path];
+    if (text === undefined) throw `${path} isn't in the Vault.`;
+    return text;
+  },
+  write_library: ({ path, text }, vault) => {
+    vault.library[path] = text;
+    return null;
+  },
   default_offers: () => [],
   get_reviewers: () => [],
   /** Find in Vault: a Work's text, stamped with how many edits the Vault has had. */
@@ -321,6 +341,11 @@ export const handlers: Handlers = {
   close_work: ({ id }, vault) => {
     vault.open = vault.open.filter((open) => open !== id);
     return null;
+  },
+  // A Work trashed on another Device while open here (the in-memory Vault has no trash): back where it was.
+  restore_open: ({ id }, vault) => {
+    textOf(vault, id);
+    return id;
   },
   edit: ({ id, ops }, vault) => {
     let changed = false;
@@ -440,6 +465,14 @@ export const handlers: Handlers = {
     const hash = String(++vault.picked).padStart(64, "0");
     return { hash, name: "map.png", kind: "PNG", size: 77, clash: had ? had.name : null, otherName: "map 2.png", same: had?.hash === hash };
   },
+  // A picture file dropped on the text: kept by the name it came with (a PNG's, by its first bytes).
+  keep_image_bytes: ({ work, name, bytes }, vault) => {
+    if (![0x89, 0x50, 0x4e, 0x47].every((b, i) => bytes[i] === b)) throw "That file isn't a picture the app can show: it takes PNG, JPEG, GIF, WebP, SVG and PDF.";
+    const had = vault.images[work]?.[name.toLowerCase()];
+    const hash = String(++vault.picked).padStart(64, "0");
+    const dot = name.lastIndexOf(".");
+    return { hash, name, kind: "PNG", size: bytes.length, clash: had ? had.name : null, otherName: `${name.slice(0, dot)} 2${name.slice(dot)}`, same: false };
+  },
   image_picture: () => picture(),
   past_picture: () => picture(),
   delete_past_pictures: ({ id, hashes }, vault) => {
@@ -465,12 +498,19 @@ export const handlers: Handlers = {
   // ---- Mods ----
   get_mods: ({ id }, vault) => modsOf(vault, id),
   set_mod: ({ id, name, on }, vault) => {
-    const list = vault.mods[id] ?? [];
-    vault.mods[id] = on ? [...new Set([...list, name])] : list.filter((m) => m !== name);
+    vault.mods[id] = switched(vault.mods[id] ?? [], name, on);
     return modsOf(vault, id);
   },
   set_vault_mod: ({ name, on }, vault) => {
-    vault.vaultMods = on ? [...new Set([...vault.vaultMods, name])] : vault.vaultMods.filter((m) => m !== name);
+    vault.vaultMods = switched(vault.vaultMods, name, on);
+    return modsOf(vault, null);
+  },
+  set_new_work_mod: ({ name, on }, vault) => {
+    vault.newWorkMods = switched(vault.newWorkMods, name, on);
+    return modsOf(vault, null);
+  },
+  set_mod_hidden: ({ name, hidden }, vault) => {
+    vault.hiddenMods = switched(vault.hiddenMods, name, hidden);
     return modsOf(vault, null);
   },
   get_mod_settings: ({ id }, vault) => modSettings(vault, id),

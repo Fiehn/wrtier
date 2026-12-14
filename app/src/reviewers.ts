@@ -1,19 +1,11 @@
 // Settings' Reviewers tab: the Vault's Reviewers, each with a name, a role label and a colour slot.
 // Every change is saved at once (to vault.db); removing one only hides them as a sender.
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 import { SYMBOLS, symbolButton } from "./ui";
+import type { Reviewer } from "./bindings/Reviewer";
 
-export type Reviewer = {
-  id: string;
-  name: string;
-  role: string;
-  /** A colour slot: the theme defines --reviewer-<colour> and --reviewer-<colour>-soft. */
-  colour: string;
-  removed: boolean;
-};
-
-/** The colour slots, in the order new Reviewers get them (vault/reviewers.rs). */
+/** The colour slots (the theme defines --reviewer-<colour> and --reviewer-<colour>-soft), in the order new Reviewers get them (vault/reviewers.rs). */
 export const COLOURS = ["teal", "amber", "red", "violet", "green", "orange", "pink", "brown"];
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -52,7 +44,7 @@ export function reviewersTab(confirm: (text: string, yes: string) => Promise<boo
 
   async function update(r: Reviewer, change: Partial<Reviewer>) {
     const next = { ...r, ...change };
-    await invoke<Reviewer>("update_reviewer", { id: r.id, name: next.name, role: next.role, colour: next.colour });
+    await backend.update_reviewer({ id: r.id, name: next.name, role: next.role, colour: next.colour });
   }
 
   function row(r: Reviewer): HTMLLIElement {
@@ -85,7 +77,7 @@ export function reviewersTab(confirm: (text: string, yes: string) => Promise<boo
       });
     }
     const remove = symbolButton(`Remove ${r.name}`, SYMBOLS.removePerson, () => run(async () => {
-      await invoke("set_reviewer_removed", { id: r.id, removed: true });
+      await backend.set_reviewer_removed({ id: r.id, removed: true });
       await render();
     }), "Remove: no longer offer them when adding a Comment. Their Comments stay as they are.");
     fields.append(swatch(r.colour), name, role, remove);
@@ -119,7 +111,7 @@ export function reviewersTab(confirm: (text: string, yes: string) => Promise<boo
     label.className = "reviewer-label";
     label.textContent = r.role ? `${r.name} (${r.role})` : r.name;
     const back = symbolButton(`Bring back ${r.name}`, SYMBOLS.restore, () => run(async () => {
-      await invoke("set_reviewer_removed", { id: r.id, removed: false });
+      await backend.set_reviewer_removed({ id: r.id, removed: false });
       await render();
     }), "Bring back: offer them again when adding a Comment");
     li.append(swatch(r.colour), label, back);
@@ -128,7 +120,7 @@ export function reviewersTab(confirm: (text: string, yes: string) => Promise<boo
 
   let reviewers: Reviewer[] = [];
   async function render() {
-    reviewers = await invoke<Reviewer[]>("get_reviewers");
+    reviewers = await backend.get_reviewers();
     const current = reviewers.filter((r) => !r.removed);
     const removed = reviewers.filter((r) => r.removed);
     $("reviewers-list").replaceChildren(...current.map(row));
@@ -148,9 +140,9 @@ export function reviewersTab(confirm: (text: string, yes: string) => Promise<boo
     // Someone removed earlier with this name: offer them back (with their colour and Comments).
     const before = reviewers.find((r) => r.removed && r.name.toLowerCase() === name.toLowerCase());
     if (before && await confirm(`${before.name} was removed earlier. Bring them back, with their colour, instead of adding a new Reviewer?`, "Bring back")) {
-      await invoke("set_reviewer_removed", { id: before.id, removed: false });
+      await backend.set_reviewer_removed({ id: before.id, removed: false });
     } else {
-      await invoke("add_reviewer", { name, role: roleInput.value });
+      await backend.add_reviewer({ name, role: roleInput.value });
     }
     nameInput.value = "";
     roleInput.value = "";

@@ -1,7 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-import { explanation, peerCompletion, peerState, type Peer } from "./syncpanel";
+import { describe, expect, it } from "vitest";
+import { explanation, peerCompletion, peerState } from "./syncpanel";
+import type { Peer } from "./bindings/Peer";
 
 const peer = (over: Partial<Peer>): Peer => ({ id: "PHONE-1", name: "Phone", connected: false, completion: 100, needItems: 0, lastSeen: null, ...over });
 

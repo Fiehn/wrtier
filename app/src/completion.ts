@@ -2,12 +2,9 @@
 // Typst's own autocompleter on the Rust side, so it knows everything in scope at the cursor.
 // The Work's Story elements come first; Typst's own functions follow in their own group.
 
-import { invoke } from "@tauri-apps/api/core";
 import { autocompletion, snippet, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
-
-// The same shapes as the Rust side's (typeset.rs).
-type Item = { label: string; apply: string; detail: string | null; kind: string; storyElement: boolean };
-type Completions = { from: number; items: Item[] };
+import { backend } from "./backend";
+import type { CompletionItem } from "./bindings/CompletionItem";
 
 /** What the completions need from the Work they're in. */
 export type CompletionHooks = {
@@ -24,7 +21,7 @@ const TYPST = { name: "Typst", rank: 1 };
 const AFTER_HASH = /#[\p{L}\p{N}_.-]*$/u;
 
 /** One item as CodeMirror shows it. Typst's templates use the same `${}` fields as CodeMirror's snippets. */
-export function toCompletion(item: Item): Completion {
+export function toCompletion(item: CompletionItem): Completion {
   const hasFields = item.apply.includes("${") && !item.apply.includes("#{");
   return {
     label: item.label,
@@ -43,7 +40,8 @@ function source(hooks: CompletionHooks) {
     if (!context.explicit && !context.matchBefore(AFTER_HASH)) return null;
     await hooks.settled();
     if (context.aborted) return null;
-    const found = await invoke<Completions | null>("complete_at", { id: hooks.work(), at: context.pos, explicit: context.explicit });
+    // With the Work's first Look (no `look`), as Rust picks when none is given.
+    const found = await backend.complete_at({ id: hooks.work(), at: context.pos, explicit: context.explicit, look: null });
     if (!found || found.items.length === 0 || context.aborted) return null;
     // Typing more letters narrows the list here, without asking Rust again.
     return { from: found.from, options: found.items.map(toCompletion), validFor: /^[\p{L}\p{N}_-]*$/u };

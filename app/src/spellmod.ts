@@ -14,10 +14,13 @@
 // - "spellcheck.allow.<word>" for one Work: "on", an Allowed word.
 // - "spellcheck.rule.<rule>" for one Work (and for new Works): "off" (not checked) or unset.
 
-import { invoke } from "@tauri-apps/api/core";
 import type { Extension } from "@codemirror/state";
+import { backend } from "./backend";
+import type { Dictionaries } from "./bindings/Dictionaries";
+import type { ModSettings } from "./bindings/ModSettings";
+import type { Offered } from "./bindings/Offered";
 import { markSources, type Mark, type MarkLevel } from "./marks";
-import type { ModContext, ModSettings } from "./mods";
+import type { ModContext } from "./mods";
 import { proseOf } from "./paragraphview";
 import { editsFor, looksLikeName, namesOf, OwnWords, plain, suggestionsFor, wordsToCheck, wordToKeep } from "./spelling";
 
@@ -57,18 +60,6 @@ const allowKey = (word: string) => `${ALLOW}${plain(word)}`;
 
 // ---- Asking the Dictionary ----
 
-/** What the Mod asks of the Dictionary (Rust; the tests give their own). */
-export type Dictionary = {
-  /** Which of `words` it doesn't know; null if there's no Dictionary for the language. */
-  unknown(language: string, words: string[]): Promise<string[] | null>;
-  suggest(language: string, word: string): Promise<string[]>;
-};
-
-const rust: Dictionary = {
-  unknown: (language, words) => invoke<string[] | null>("spell_check", { language, words }),
-  suggest: (language, word) => invoke<string[]>("spell_suggest", { language, word }),
-};
-
 /** What the Dictionaries said, by language: whether each word asked about is known, and what was suggested. */
 const known = new Map<string, Map<string, boolean>>();
 const suggested = new Map<string, Map<string, string[]>>();
@@ -87,8 +78,8 @@ const of = <T>(map: Map<string, Map<string, T>>, language: string) => {
 
 // ---- In the editor ----
 
-/** The Mod's part in a Work's editor. `dictionary`: for the tests. */
-export function spellchecker(ctx: ModContext, dictionary: Dictionary = rust): Extension {
+/** The Mod's part in a Work's editor. */
+export function spellchecker(ctx: ModContext): Extension {
   const language = ctx.language;
   const rules = rulesOn(ctx.settings.work);
   const own = new OwnWords([...addedWords(ctx.settings, language), ...allowedWords(ctx.settings.work)]);
@@ -97,7 +88,7 @@ export function spellchecker(ctx: ModContext, dictionary: Dictionary = rust): Ex
   const suggest = async (word: string) => {
     const cache = of(suggested, language);
     let words = cache.get(word);
-    if (!words) cache.set(word, (words = await dictionary.suggest(language, word)));
+    if (!words) cache.set(word, (words = await backend.spell_suggest({ language, word })));
     return suggestionsFor(word, words, own.all);
   };
 
@@ -107,7 +98,7 @@ export function spellchecker(ctx: ModContext, dictionary: Dictionary = rust): Ex
       const words = wordsToCheck(proseOf(state));
       const ask = [...new Set(words.map((w) => w.text).filter((w) => !own.knows(w) && !knownHere.has(w)))];
       if (ask.length > 0) {
-        const unknown = await dictionary.unknown(language, ask);
+        const unknown = await backend.spell_check({ language, words: ask });
         if (unknown === null) return []; // no Dictionary for it: nothing is marked (the Mods dialog says so)
         const out = new Set(unknown);
         for (const w of ask) knownHere.set(w, !out.has(w));
@@ -154,18 +145,6 @@ export function spellchecker(ctx: ModContext, dictionary: Dictionary = rust): Ex
 
 type Save = (scope: "vault" | "work" | "newWorks", key: string, value: string) => void;
 
-/** What spelling.rs says about a Work's Dictionary. */
-type DictionaryFor = {
-  code: string | null;
-  name: string | null;
-  builtIn: boolean;
-  insteadOf: string | null;
-  offer: Offered | null;
-};
-type Offered = { code: string; name: string; license: string; size: number };
-type Kept = { code: string; name: string; license: string | null; update: boolean };
-type Dictionaries = { inVault: Kept[]; builtIn: Kept[]; offered: Offered[] };
-
 /** Tells every editor the Dictionaries changed, so the Spellchecker looks again (main.ts listens). */
 function dictionariesChanged() {
   forgetSpelling();
@@ -193,7 +172,7 @@ function downloadButton(offer: Offered, label: string, status: HTMLElement, done
   const b = button(label, () => {
     b.disabled = true;
     status.textContent = `Downloading ${offer.name}…`;
-    invoke("download_dictionary", { code: offer.code })
+    backend.download_dictionary({ code: offer.code })
       .then(() => {
         status.textContent = `${offer.name} is in the Vault now.`;
         dictionariesChanged();
@@ -213,7 +192,7 @@ function dictionaryLine(language: string): HTMLElement {
   const box = el("div", "spell-dictionary");
   const status = el("p", "muted");
   const fill = () => {
-    invoke<DictionaryFor>("dictionary_for", { language })
+    backend.dictionary_for({ language })
       .then((d) => {
         const lines: (string | HTMLElement)[] = [];
         if (d.code) {
@@ -310,7 +289,7 @@ export async function fillDictionaries(box: HTMLElement): Promise<void> {
   const render = async () => {
     let d: Dictionaries;
     try {
-      d = await invoke<Dictionaries>("list_dictionaries");
+      d = await backend.list_dictionaries();
     } catch (e) {
       box.replaceChildren(el("p", "dialog-error", String(e)));
       return;
@@ -327,7 +306,7 @@ export async function fillDictionaries(box: HTMLElement): Promise<void> {
       if (offer) li.append(downloadButton(offer, "Update", status, () => void render()), " ");
       li.append(button("Remove", () => {
         if (!window.confirm(`Remove the ${k.name} Dictionary from the Vault? Every device stops using it, and Works in it are checked with ${d.builtIn.some((b) => b.code === k.code) ? "the built-in one" : "nothing, until it's downloaded again"}.`)) return;
-        invoke("remove_dictionary", { code: k.code })
+        backend.remove_dictionary({ code: k.code })
           .then(() => {
             dictionariesChanged();
             void render();

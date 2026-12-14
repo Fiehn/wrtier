@@ -3,12 +3,13 @@
 // its editor offers. Also making something new in the Style library (its plus boxes) and putting
 // the defaults back.
 
-import { invoke } from "@tauri-apps/api/core";
 import { backend } from "./backend";
-import type { WorkState } from "./sync";
+import type { Exported } from "./bindings/Exported";
 import type { Tabs } from "./tabs";
 import type { PagePreview } from "./preview";
-import type { Kind, LibraryItem, LibraryPanel } from "./library";
+import type { LibraryPanel } from "./library";
+import type { Kind } from "./bindings/Kind";
+import type { LibraryItem } from "./bindings/LibraryItem";
 import type { PreambleDialog } from "./preambledialog";
 import type { ReadingPanel } from "./reading";
 import type { ElementInfo } from "./elements";
@@ -51,7 +52,7 @@ export function missingQuestion(missing: string[]): string {
 }
 
 /** The line a PDF Export ends with. */
-export function pdfExported(done: { path: string; pages: number; deviceFonts: string[] }, milestone: MilestoneRef | null): string {
+export function pdfExported(done: Exported, milestone: MilestoneRef | null): string {
   const pages = done.pages === 1 ? "1 page" : `${done.pages} pages`;
   const fonts = done.deviceFonts.length
     ? ` ${done.deviceFonts.join(", ")} came from this Device, not the Vault, so a PDF from another Device would differ.`
@@ -86,7 +87,7 @@ export class PreambleActions {
         "Restore");
       if (!yes) return;
       await deps.tabs.idle(); // anything typed in a library file's tab is saved first, then trashed with it
-      showInfo(restoredLine(await invoke<string[]>("restore_library_defaults")));
+      showInfo(restoredLine(await backend.restore_library_defaults()));
     }));
   }
 
@@ -130,7 +131,7 @@ export class PreambleActions {
    * saying so in the Export).
    */
   private async inclusionsReady(id: string): Promise<boolean> {
-    const missing = await invoke<string[]>("missing_inclusions", { id });
+    const missing = await backend.missing_inclusions({ id });
     return missing.length === 0 || confirmAsk(missingQuestion(missing), "Export anyway");
   }
 
@@ -157,8 +158,7 @@ export class PreambleActions {
       if ((await ask($<HTMLDialogElement>("ask-export"))) !== "export") return;
       look = select.value;
     }
-    type Exported = { path: string; pages: number; deviceFonts: string[] };
-    const done = await invoke<Exported | null>("export_pdf", { id, look, milestone: milestone?.id ?? null });
+    const done = await backend.export_pdf({ id, look, milestone: milestone?.id ?? null });
     if (!done) return; // cancelled
     showInfo(pdfExported(done, milestone));
   }
@@ -201,8 +201,7 @@ export class PreambleActions {
     keepDeviceChoice("docx-prose-only", plain ? "yes" : "no");
     if (!milestone) keepDeviceChoice("docx-comments", comments.checked ? "yes" : "no");
     if (!plain) keepDeviceChoice("docx-embed-fonts", fonts.checked ? "yes" : "no");
-    type Exported = { path: string; report: { text: string; open: string | null }[] };
-    const done = await invoke<Exported | null>("export_docx", {
+    const done = await backend.export_docx({
       id,
       look: plain ? null : select.value,
       plain,
@@ -246,7 +245,7 @@ export class PreambleActions {
     const name = await askText(`Name this point in ${id}'s History:`, "", "Name it",
       "E.g. Draft 2, sent to editor. The Page preview can show the Work as it was then, at any time.");
     if (name === null) return;
-    const state = await invoke<WorkState | null>("make_milestone", { id, name });
+    const state = await backend.make_milestone({ id, name });
     if (state) this.deps.tabs.status(id, state);
     await this.deps.preview.milestonesChanged(id);
   }

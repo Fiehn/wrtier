@@ -4,31 +4,12 @@
 // own Work). Offered only while there's an Image to list. It also hands the editor the pictures
 // its Formatted view shows.
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 import type { Picture, Pictures } from "./images";
 import { SYMBOLS, symbolButton } from "./ui";
-
-/** A Past picture of an Image (vault/images.rs `PastPicture`). */
-export type PastPicture = { hash: string; givenMs: number; size: number };
-
-/** One Image (vault/images.rs `ImageRow`). */
-export type ImageRow = {
-  name: string;
-  kind: string;
-  size: number;
-  hash: string;
-  /** Where the text names it (UTF-16). */
-  uses: number[];
-  past: number;
-  pastSize: number;
-  /** Its Past pictures, newest first. */
-  pastPictures: PastPicture[];
-  standIn: boolean;
-};
-
-export type IncludedImages = { work: string; label: string; images: ImageRow[] };
-
-export type ImagesView = { own: ImageRow[]; included: IncludedImages[]; pastFolder: string };
+import type { ImageRow } from "./bindings/ImageRow";
+import type { ImagesView } from "./bindings/ImagesView";
+import type { PastPicture } from "./bindings/PastPicture";
 
 export type ImagesHooks = {
   /** The Work in front, if it's a Work. */
@@ -111,7 +92,7 @@ export class ImagesPanel {
     if (!mime) return Promise.resolve(null);
     let url = this.urls.get(row.hash);
     if (!url) {
-      url = invoke<ArrayBuffer>("image_picture", { id: work, name: row.name, work: included })
+      url = backend.image_picture({ id: work, name: row.name, work: included })
         .then((bytes) => URL.createObjectURL(new Blob([bytes], { type: mime })))
         .catch(() => {
           this.urls.delete(row.hash);
@@ -128,7 +109,7 @@ export class ImagesPanel {
     if (!mime) return Promise.resolve(null);
     let url = this.urls.get(hash);
     if (!url) {
-      url = invoke<ArrayBuffer>("past_picture", { id: work, hash })
+      url = backend.past_picture({ id: work, hash })
         .then((bytes) => URL.createObjectURL(new Blob([bytes], { type: mime })))
         .catch(() => {
           this.urls.delete(hash);
@@ -149,13 +130,13 @@ export class ImagesPanel {
       this.draw(null, null, new Map());
       return;
     }
-    let view: ImagesView | null;
+    let view: ImagesView;
     try {
-      view = await invoke<ImagesView | null>("get_images", { id: work });
+      view = await backend.get_images({ id: work });
     } catch {
       return; // not this time (the Work is closing, say): asked again on the next change
     }
-    if (asked !== this.asking || !view) return;
+    if (asked !== this.asking) return;
     const has = view.own.length > 0 || view.included.some((g) => g.images.length > 0);
     this.hooks.available(has, now);
     const urls = new Map<string, string | null>();

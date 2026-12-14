@@ -4,15 +4,19 @@
 //
 // What a command takes is written here by hand, as Tauri names a command's arguments: each
 // Rust parameter in camelCase. A Rust `Option` is `| null`. A command answering `()` answers
-// null; one answering raw bytes (`tauri::ipc::Response`) answers an ArrayBuffer.
+// null; one answering raw bytes (`tauri::ipc::Response`) answers an ArrayBuffer. A command
+// taking raw bytes (`tauri::ipc::Request`) takes them here as a field like any other: how
+// they go to Rust is the Tauri adapter's business (./tauri.ts, `raw`).
 //
 // The events Rust sends are here too, each with what it carries (an event carrying `()` carries
 // nothing a handler needs: void).
 
 import type { AppInfo } from "../bindings/AppInfo";
 import type { ChapterChoice } from "../bindings/ChapterChoice";
+import type { ComparisonView } from "../bindings/ComparisonView";
 import type { Checked } from "../bindings/Checked";
 import type { Colour } from "../bindings/Colour";
+import type { CompareLine } from "../bindings/CompareLine";
 import type { Compiled } from "../bindings/Compiled";
 import type { Completions } from "../bindings/Completions";
 import type { DetachedView } from "../bindings/DetachedView";
@@ -20,18 +24,24 @@ import type { Dictionaries } from "../bindings/Dictionaries";
 import type { DictionaryFor } from "../bindings/DictionaryFor";
 import type { DownloadProgress } from "../bindings/DownloadProgress";
 import type { Exported } from "../bindings/Exported";
+import type { ExportedDocx } from "../bindings/ExportedDocx";
 import type { FolderListing } from "../bindings/FolderListing";
+import type { Found } from "../bindings/Found";
 import type { HistoryView } from "../bindings/HistoryView";
 import type { ImagesView } from "../bindings/ImagesView";
 import type { Imported } from "../bindings/Imported";
 import type { InclusionView } from "../bindings/InclusionView";
 import type { Installed } from "../bindings/Installed";
+import type { Keep } from "../bindings/Keep";
+import type { JumpTo } from "../bindings/JumpTo";
 import type { KeptPicture } from "../bindings/KeptPicture";
+import type { Kind } from "../bindings/Kind";
 import type { KnownVaultRow } from "../bindings/KnownVaultRow";
 import type { Layout } from "../bindings/Layout";
 import type { Library } from "../bindings/Library";
 import type { Listing } from "../bindings/Listing";
 import type { MilestoneInfo } from "../bindings/MilestoneInfo";
+import type { NewElement } from "../bindings/NewElement";
 import type { Mods } from "../bindings/Mods";
 import type { ModSettings } from "../bindings/ModSettings";
 import type { Offer } from "../bindings/Offer";
@@ -41,12 +51,17 @@ import type { PagePicture } from "../bindings/PagePicture";
 import type { Preamble } from "../bindings/Preamble";
 import type { PreambleView } from "../bindings/PreambleView";
 import type { Reading } from "../bindings/Reading";
+import type { RestorePreview } from "../bindings/RestorePreview";
+import type { ReturnPreview } from "../bindings/ReturnPreview";
+import type { RevertPreview } from "../bindings/RevertPreview";
 import type { Reviewer } from "../bindings/Reviewer";
 import type { Settings } from "../bindings/Settings";
+import type { SnippetsView } from "../bindings/SnippetsView";
 import type { Spot } from "../bindings/Spot";
 import type { Startup } from "../bindings/Startup";
 import type { SyncStatus } from "../bindings/SyncStatus";
 import type { SyncthingAt } from "../bindings/SyncthingAt";
+import type { SyncthingConnection } from "../bindings/SyncthingConnection";
 import type { TextForFinding } from "../bindings/TextForFinding";
 import type { Themes } from "../bindings/Themes";
 import type { TrashedWork } from "../bindings/TrashedWork";
@@ -75,6 +90,24 @@ export const commands = {
   open_vault: cmd<{ path: string; create: boolean }, VaultOpened>(),
   /** This Device's Known Vaults, the most recently opened first. */
   known_vaults: cmd<void, KnownVaultRow[]>(),
+  /** A new Vault, in a new folder called `name` in `location`; answers its folder. */
+  create_vault: cmd<{ name: string; location: string }, string>(),
+  /** Renames a Known Vault (on every Device; its folder keeps its name); answers the name kept. */
+  rename_vault: cmd<{ path: string; name: string }, string>(),
+  /** Moves a Vault's folder into `toParent`; answers where it is now. */
+  move_vault: cmd<{ path: string; toParent: string }, string>(),
+  /** A Known Vault whose folder went missing is at `foundAt` now; answers its name there. */
+  locate_vault: cmd<{ path: string; foundAt: string }, string>(),
+  /** Takes a Known Vault off this Device's list. */
+  forget_vault: cmd<{ path: string }, null>(),
+  /** Opens a Known Vault's folder in the system's file manager. */
+  show_vault_folder: cmd<{ path: string }, null>(),
+  /** A folder, from the system's picker (null: cancelled). */
+  pick_folder: cmd<{ title: string | null }, string | null>(),
+  /** The open Vault becomes a Syncthing folder of its own. */
+  share_vault_with_syncthing: cmd<void, null>(),
+  /** This Device's name, given before it writes anything. */
+  set_device_name: cmd<{ name: string }, null>(),
   syncthing_at: cmd<{ path: string }, SyncthingAt>(),
   /** This Device's Syncthing label follows the Vault's name. */
   follow_vault_name: cmd<void, null>(),
@@ -83,6 +116,12 @@ export const commands = {
   get_layout: cmd<void, Layout>(),
   save_layout: cmd<{ layout: Layout }, null>(),
   sync_status: cmd<void, SyncStatus>(),
+  /** Syncthing's address and API key as given by hand on this Device (null: found by itself). */
+  get_syncthing: cmd<void, SyncthingConnection | null>(),
+  /** Gives Syncthing's address and API key by hand; both empty: find it again by itself. */
+  set_syncthing: cmd<{ address: string; apiKey: string }, null>(),
+  /** Shares the Vault's Syncthing folder with a Sync peer (new, or waiting to be accepted). */
+  share_with_peer: cmd<{ id: string; name: string }, null>(),
 
   // ---- Settings, Themes, updates ----
   get_settings: cmd<void, Settings>(),
@@ -111,16 +150,53 @@ export const commands = {
   // ---- The Vault's Works ----
   list_works: cmd<void, Listing>(),
   list_trash: cmd<void, TrashedWork[]>(),
+  /** A new Work (left blank: Untitled (1) and so on), opened. */
+  create_work: cmd<{ id: string }, OpenedWork>(),
+  /** A new folder, and the folders it's in; answers its path as kept. */
+  create_folder: cmd<{ path: string }, string>(),
+  /** Hides a folder in the Vault browser, or shows it again; answers the Hidden folders now. */
+  set_folder_hidden: cmd<{ path: string; hidden: boolean }, string[]>(),
   /** Renames (or moves) a Work; answers its new ID. */
   rename_work: cmd<{ id: string; name: string }, string>(),
   /** Renames (or moves) a folder; answers the old and new ID of each Work open in it. */
   rename_folder: cmd<{ path: string; name: string }, [string, string][]>(),
   /** Gives a Work a colour, or none (""). */
   set_work_colour: cmd<{ id: string; colour: string }, null>(),
+  set_folder_colour: cmd<{ path: string; colour: string }, null>(),
+  trash_work: cmd<{ id: string }, null>(),
+  /** Moves a folder, and every Work in it, to the trash. */
+  trash_folder: cmd<{ path: string }, null>(),
+  /** Puts a Work in the trash back; answers its ID. */
+  restore_work: cmd<{ id: string }, string>(),
+  /** Deletes everything in the trash, for good. */
+  empty_trash: cmd<void, null>(),
+  /** Deletes a Text file left over from a Work. */
+  delete_leftover: cmd<{ id: string }, null>(),
   get_library: cmd<void, Library>(),
+  /** A library file's text (`path`: in the Vault, `styles/…`). */
+  read_library: cmd<{ path: string }, string>(),
+  write_library: cmd<{ path: string; text: string }, null>(),
+  /** Makes a new Style, Look or Story element (`element`: a Story element's details); answers its path. */
+  create_library: cmd<{ kind: Kind; name: string; element: NewElement | null }, string>(),
+  /** A library file edited on two Devices: keeps one version, by its Conflict copy. */
+  resolve_library: cmd<{ copy: string; keep: Keep }, null>(),
   /** Newer versions of the app's default Styles, to offer. */
   default_offers: cmd<void, Offer[]>(),
+  /** The Vault's copy of a default against the newer one, line by line. */
+  compare_default: cmd<{ path: string }, CompareLine[]>(),
+  use_newer_default: cmd<{ path: string }, null>(),
+  keep_default: cmd<{ path: string }, null>(),
+  /** A library file's new title (its file keeps its name). */
+  retitle_library: cmd<{ path: string; title: string }, null>(),
+  /** Moves a library file to the Vault's trash folder. */
+  trash_library: cmd<{ path: string }, null>(),
+  /** Puts the app's default Styles back; answers the paths (in `styles/`) written. */
+  restore_library_defaults: cmd<void, string[]>(),
   get_reviewers: cmd<void, Reviewer[]>(),
+  add_reviewer: cmd<{ name: string; role: string }, Reviewer>(),
+  update_reviewer: cmd<{ id: string; name: string; role: string; colour: string }, Reviewer>(),
+  /** Removes a Reviewer (no longer offered as a sender), or brings one back. */
+  set_reviewer_removed: cmd<{ id: string; removed: boolean }, Reviewer>(),
   /** Find in Vault: a Work's text, unless it's the one `known` stamps. */
   text_for_finding: cmd<{ id: string; known: string | null }, TextForFinding>(),
   /** The Reading panel: a Work's text, read without opening it. */
@@ -131,6 +207,12 @@ export const commands = {
   /** Saves what's open of a Work and lets it go out of sight; answers its state. */
   leave_work: cmd<{ id: string }, WorkState>(),
   close_work: cmd<{ id: string }, null>(),
+  /** Closes a Work without saving what's open of it (its History moved away underneath it). */
+  discard_work: cmd<{ id: string }, null>(),
+  /** A Work trashed on another Device while open here, back from the trash; answers its ID. */
+  restore_open: cmd<{ id: string }, string>(),
+  /** The text of a tab whose Work is gone, as a new Work called `name`: opened. */
+  save_as_new: cmd<{ id: string; name: string }, OpenedWork>(),
   /** The editor's ops, in order; answers the Work's state after them. */
   edit: cmd<{ id: string; ops: Op[] }, WorkState>(),
   work_text: cmd<{ id: string }, WorkText>(),
@@ -141,6 +223,18 @@ export const commands = {
   get_milestones: cmd<{ id: string }, MilestoneInfo[]>(),
   make_milestone: cmd<{ id: string; name: string }, WorkState | null>(),
   get_history: cmd<{ id: string; limit: number; filtered: boolean }, HistoryView>(),
+  /** What some Changes did (`filtered`: only where they touched the text "History of this text" is about). */
+  get_snippets: cmd<{ id: string; changes: string[]; filtered: boolean }, SnippetsView>(),
+  /** What changed from one version to another: a Milestone's ID, or null for now. */
+  compare_versions: cmd<{ id: string; from: string | null; to: string | null }, ComparisonView>(),
+  preview_revert: cmd<{ id: string; changes: string[] }, RevertPreview>(),
+  preview_restore: cmd<{ id: string; changes: string[] }, RestorePreview>(),
+  preview_return: cmd<{ id: string; milestone: string }, ReturnPreview>(),
+  rename_milestone: cmd<{ id: string; milestone: string; name: string }, WorkState>(),
+  /** Deletes a Milestone, or brings a deleted one back. */
+  set_milestone_deleted: cmd<{ id: string; milestone: string; deleted: boolean }, WorkState>(),
+  /** Dismisses a Merge notice (on every Device). */
+  dismiss_notice: cmd<{ id: string; key: string }, WorkState>(),
   /** Typst completions at `at` (UTF-16). */
   complete_at: cmd<{ id: string; at: number; explicit: boolean; look: string | null }, Completions | null>(),
   /** Typst's own colours for the Raw view. */
@@ -165,6 +259,8 @@ export const commands = {
   comment_in: cmd<{ work: string; ops: Op[] }, null>(),
   /** A new Annotation on `from..to` of the Inclusion at `at`; answers its ID. */
   annotate: cmd<{ id: string; at: number; from: number; to: number; body: string }, string>(),
+  /** A new Annotation on another Work's Annotation `on` (kept in `id`, the Work in front); answers its ID. */
+  annotate_annotation: cmd<{ id: string; owner: string; on: string; body: string }, string>(),
   set_annotation: cmd<{ id: string; annotation: string; body: string }, null>(),
   delete_annotation: cmd<{ id: string; annotation: string }, null>(),
   detached_annotations: cmd<{ id: string }, DetachedView[]>(),
@@ -173,25 +269,43 @@ export const commands = {
   get_images: cmd<{ id: string }, ImagesView>(),
   /** Insert Image…: picks a picture and keeps it in the Work, ready for a `setImage` op. */
   pick_image: cmd<{ id: string }, KeptPicture | null>(),
+  /** Replace…: picks a new picture for an Image, kept as Insert Image's is. */
+  pick_replacement: cmd<{ id: string }, KeptPicture | null>(),
+  /** A picture file dragged onto the text, kept in the Work as a picked one is (`work`: its ID; `name`: the file's). */
+  keep_image_bytes: cmd<{ work: string; name: string; bytes: Uint8Array }, KeptPicture>(),
   /** An Image's picture, as bytes (of `work`'s, an included Work, if given). */
   image_picture: cmd<{ id: string; name: string; work: string | null }, ArrayBuffer>(),
   past_picture: cmd<{ id: string; hash: string }, ArrayBuffer>(),
   /** Deletes Past pictures for good; answers how many. */
   delete_past_pictures: cmd<{ id: string; hashes: string[] }, number>(),
+  /** Opens the Work's Past pictures folder in the system's file manager. */
+  open_past_pictures: cmd<{ id: string }, null>(),
 
   // ---- The Page preview and Exports ----
   compile_preview: cmd<{ id: string; look: string | null; milestone: string | null }, Compiled>(),
   preview_page: cmd<{ id: string; page: number; known: string | null }, PagePicture>(),
+  /** Where a click on a page (`x`, `y` in points from its top left) leads; null: nowhere. */
+  preview_jump: cmd<{ id: string; page: number; x: number; y: number }, JumpTo | null>(),
+  /** Where a place in the text (UTF-16) is on the pages; null: not on them. */
   preview_locate: cmd<{ id: string; at: number }, Spot | null>(),
   forget_preview: cmd<{ id: string }, null>(),
   /** Null if the save dialog was cancelled. */
   export_pdf: cmd<{ id: string; look: string | null; milestone: string | null }, Exported | null>(),
+  /** `plain`: in no Look, prose only. Null if the save dialog was cancelled. */
+  export_docx: cmd<
+    { id: string; look: string | null; plain: boolean; comments: boolean; embedFonts: boolean; milestone: string | null },
+    ExportedDocx | null
+  >(),
 
   // ---- Mods ----
   /** The Mods of a Work (null: only the Vault's and new Works'). */
   get_mods: cmd<{ id: string | null }, Mods>(),
   set_mod: cmd<{ id: string; name: string; on: boolean }, Mods>(),
   set_vault_mod: cmd<{ name: string; on: boolean }, Mods>(),
+  /** Whether new Works start with a Mod. */
+  set_new_work_mod: cmd<{ name: string; on: boolean }, Mods>(),
+  /** Hides a Mod (or a Vault Mod) on this Device, or shows it again; answers without a Work's Mods. */
+  set_mod_hidden: cmd<{ name: string; hidden: boolean }, Mods>(),
   get_mod_settings: cmd<{ id: string | null }, ModSettings>(),
   /** `scope`: "vault", "work" or "newWorks"; an empty `value` removes the setting. */
   set_mod_setting: cmd<{ scope: string; id: string | null; key: string; value: string }, ModSettings>(),
@@ -209,6 +323,8 @@ export const commands = {
   /** Harper's word types for each paragraph (null: not for the language). */
   word_types: cmd<{ language: string; paragraphs: string[] }, Word[][] | null>(),
   common_words: cmd<{ language: string }, string[] | null>(),
+  /** What Harper's rules find in each paragraph, less the rules `off` (null: not English). */
+  grammar_check: cmd<{ language: string; paragraphs: string[]; off: string[] }, Found[][] | null>(),
 } as const;
 
 export type Commands = typeof commands;

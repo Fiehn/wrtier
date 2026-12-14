@@ -25,13 +25,14 @@
 // is only a name if the Work never has it in lowercase.
 
 import type { Reader } from "./inclusions";
+import type { Word as HarperWord } from "./bindings/Word";
 import { readProse, type Passage, type Prose, type Sentence, type Word } from "./prose";
 
 /** Harper's word types that make a use of a word a common one: "the", "she", "of", "and", "was", "to". */
 export const COMMON_TAGS = new Set(["DET", "PRON", "ADP", "CCONJ", "SCONJ", "AUX", "PART"]);
 
 /** A word and its type where it stands, as Harper reads a passage (grammar.rs `Word`). */
-export type TagWord = { from: number; to: number; tag: string };
+export type TagWord = HarperWord;
 
 /** A Word of the text, as the stats count it. */
 export type Token = {

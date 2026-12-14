@@ -1,27 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import type { DecorationSet } from "@codemirror/view";
+import { memory } from "./backend/memory";
 import { noSettings, type ModContext } from "./mods";
 import { paragraphs } from "./paragraphview";
-import { colour, styleOf, styleSetting, syntaxHighlighting, typeOf, typeSetting, typesShown, WordTypes, type Tagger, type WordTypeId } from "./syntaxmod";
+import { colour, styleOf, styleSetting, syntaxHighlighting, typeOf, typeSetting, typesShown, WordTypes, type WordTypeId } from "./syntaxmod";
 
 const TAGS: Record<string, string> = {
   she: "PRON", he: "PRON", walked: "VERB", was: "AUX", ran: "VERB", left: "VERB", slowly: "ADV", quietly: "ADV",
   truly: "ADV", fast: "ADV", old: "ADJ", house: "NOUN", and: "CCONJ", because: "SCONJ", the: "DET", then: "ADV",
 };
 
-/** A Harper that types the words it knows, and counts what it's asked. */
-function fakeTagger() {
-  const asked: string[][] = [];
-  const tagger: Tagger = async (language, paragraphs) => {
-    asked.push(paragraphs);
+/** A Harper that types the words it knows. */
+function tagger() {
+  memory.handle("word_types", ({ language, paragraphs }) => {
     if (!["", "en"].includes(language.split("-")[0])) return null;
     return paragraphs.map((p) => [...p.matchAll(/\p{L}+/gu)]
       .filter((m) => TAGS[m[0].toLowerCase()])
       .map((m) => ({ from: m.index, to: m.index + m[0].length, tag: TAGS[m[0].toLowerCase()] })));
-  };
-  return { tagger, asked };
+  });
 }
+
+/** The passages Harper was asked about, each time. */
+const asked = () => memory.calls("word_types").map((c) => c.paragraphs);
 
 const ALL = new Set<WordTypeId>(["noun", "verb", "adjective", "adverb", "conjunction"]);
 
@@ -39,12 +40,12 @@ const stateOf = (doc: string, atLine = false) => EditorState.create({ doc, exten
 
 /** The colours of all of `doc`, once Harper has answered. */
 async function colours(doc: string, shown = ALL, atLine = false) {
-  const { tagger, asked } = fakeTagger();
-  const words = new WordTypes(tagger);
+  tagger();
+  const words = new WordTypes();
   const state = stateOf(doc, atLine);
   const first = colour(state, 0, doc.length, words, shown);
   await words.ask("en-GB", first.missing);
-  return { first, asked, words, state, after: coloured(doc, colour(state, 0, doc.length, words, shown).decorations) };
+  return { first, words, state, after: coloured(doc, colour(state, 0, doc.length, words, shown).decorations) };
 }
 
 describe("Syntax highlighting", () => {
@@ -94,12 +95,12 @@ describe("Syntax highlighting", () => {
     const doc = "She walked.\n\nHe ran.#footnote[Truly fast.] Then left.\nThe old house.\n\nShe left.";
     const state = stateOf(doc);
     const [from, to] = [doc.indexOf("ran."), doc.indexOf("Then")];
-    const { tagger, asked } = fakeTagger();
-    const words = new WordTypes(tagger);
+    tagger();
+    const words = new WordTypes();
     const { missing } = colour(state, from, to, words, ALL);
     expect(missing).toEqual(["He ran. Then left. The old house.", "Truly fast."]);
     await words.ask("en-GB", missing);
-    expect(asked).toEqual([missing]);
+    expect(asked()).toEqual([missing]);
     expect(coloured(doc, colour(state, from, to, words, ALL).decorations)).toEqual(["ran/verb", "Truly/adverb", "fast/adverb", "Then/adverb", "left/verb", "old/adjective", "house/noun"]);
   });
 
@@ -116,27 +117,26 @@ describe("Syntax highlighting", () => {
   });
 
   it("asks about a passage once, however often it's looked at or in how many Works", async () => {
-    const { tagger, asked } = fakeTagger();
-    const words = new WordTypes(tagger);
+    tagger();
+    const words = new WordTypes();
     await Promise.all([words.ask("en", ["She left.", "She left."]), words.ask("en", ["She left."])]);
     await words.ask("en", ["She left.", "He ran."]);
-    expect(asked).toEqual([["She left."], ["He ran."]]);
+    expect(asked()).toEqual([["She left."], ["He ran."]]);
   });
 
   it("asks again after a failed answer", async () => {
     let fail = true;
-    const asked: string[][] = [];
-    const words = new WordTypes(async (_, paragraphs) => {
-      asked.push(paragraphs);
-      if (fail) throw new Error("Harper fell over");
+    memory.handle("word_types", ({ paragraphs }) => {
+      if (fail) throw "Harper fell over";
       return paragraphs.map(() => []);
     });
+    const words = new WordTypes();
     await words.ask("en", ["She left."]);
     expect(words.get("She left.")).toBeUndefined();
     fail = false;
     await words.ask("en", ["She left."]);
     expect(words.get("She left.")).toEqual([]);
-    expect(asked).toHaveLength(2);
+    expect(asked()).toHaveLength(2);
   });
 
   it("keeps a changed paragraph's old colours until Harper answers about it", async () => {
@@ -153,9 +153,9 @@ describe("Syntax highlighting", () => {
 
   it("does nothing in a Work that isn't in English, or with every word type switched off", () => {
     const ctx = (language: string, vault: Record<string, string> = {}): ModContext => ({ language, settings: { ...noSettings(), vault }, setSetting: () => {} });
-    expect(syntaxHighlighting(ctx("da"), new WordTypes(fakeTagger().tagger))).toEqual([]);
+    expect(syntaxHighlighting(ctx("da"), new WordTypes())).toEqual([]);
     const off = Object.fromEntries((["noun", "verb", "adjective", "adverb", "conjunction"] as const).map((t) => typeSetting(t, false)));
-    expect(syntaxHighlighting(ctx("en-GB", off), new WordTypes(fakeTagger().tagger))).toEqual([]);
-    expect(syntaxHighlighting(ctx("en-GB"), new WordTypes(fakeTagger().tagger))).not.toEqual([]);
+    expect(syntaxHighlighting(ctx("en-GB", off), new WordTypes())).toEqual([]);
+    expect(syntaxHighlighting(ctx("en-GB"), new WordTypes())).not.toEqual([]);
   });
 });

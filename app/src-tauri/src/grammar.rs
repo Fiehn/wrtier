@@ -30,7 +30,7 @@ const SPELLING: &str = "SpellCheck";
 
 /// Something Harper found in a paragraph. `from`..`to` are in UTF-16 units of the paragraph as
 /// sent, as JavaScript counts.
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Found {
     pub from: usize,
@@ -46,11 +46,20 @@ pub struct Found {
 
 /// One of Harper's Suggestions for what a finding covers: "replace" it with `text`, "insert"
 /// `text` after it, or "remove" it.
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Fix {
-    pub kind: &'static str,
+    pub kind: FixKind,
     pub text: String,
+}
+
+/// What a Suggestion does with what a finding covers.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FixKind {
+    Replace,
+    Insert,
+    Remove,
 }
 
 /// The kind of English a Work in `language` is checked as: its region's, where Harper has it
@@ -231,9 +240,9 @@ fn words_of(dictionary: &FstDictionary, text: &str) -> Vec<Word> {
 
 fn fix(s: &Suggestion) -> Fix {
     match s {
-        Suggestion::ReplaceWith(c) => Fix { kind: "replace", text: c.iter().collect() },
-        Suggestion::InsertAfter(c) => Fix { kind: "insert", text: c.iter().collect() },
-        Suggestion::Remove => Fix { kind: "remove", text: String::new() },
+        Suggestion::ReplaceWith(c) => Fix { kind: FixKind::Replace, text: c.iter().collect() },
+        Suggestion::InsertAfter(c) => Fix { kind: FixKind::Insert, text: c.iter().collect() },
+        Suggestion::Remove => Fix { kind: FixKind::Remove, text: String::new() },
     }
 }
 
@@ -280,7 +289,7 @@ mod tests {
         let an = found.iter().find(|f| f.rule == "AnA").unwrap_or_else(|| panic!("{found:?}"));
         let utf16: Vec<u16> = text.encode_utf16().collect();
         assert_eq!(String::from_utf16_lossy(&utf16[an.from..an.to]), "a");
-        assert!(an.suggestions.iter().any(|s| s.kind == "replace" && s.text == "an"), "{an:?}");
+        assert!(an.suggestions.iter().any(|s| s.kind == FixKind::Replace && s.text == "an"), "{an:?}");
         assert!(!an.message.contains("**") && !an.message.contains('`'));
     }
 
@@ -312,7 +321,7 @@ mod tests {
         let splice = found.iter().find(|f| f.rule == comma_splice::NAME).unwrap_or_else(|| panic!("{found:?}"));
         assert_eq!(&text[splice.from..splice.to], ", it");
         assert_eq!(splice.kind, "Punctuation");
-        assert_eq!(splice.suggestions, [Fix { kind: "replace", text: ". It".into() }, Fix { kind: "replace", text: "; it".into() }]);
+        assert_eq!(splice.suggestions, [Fix { kind: FixKind::Replace, text: ". It".into() }, Fix { kind: FixKind::Replace, text: "; it".into() }]);
         assert!(!rules(&check(&mut grammar, "en-GB", text, &[comma_splice::NAME])).contains(&comma_splice::NAME));
         assert!(rules(&check(&mut grammar, "en-GB", text, &[])).contains(&comma_splice::NAME));
         // Harper has no rule of its own by that name: ours was added, not dropped as a clash.

@@ -1,30 +1,14 @@
 // The Style library in the sidebar: the Vault's Looks, Styles and Story elements (files in
 // `styles/`), the Conflict copies waiting for the Author to pick a version, and making new ones.
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 import { SYMBOLS, symbol } from "./ui";
-
-// The same shapes as the Rust side's (library.rs).
-export type Kind = "style" | "look" | "storyElement";
-export type LibraryItem = {
-  kind: Kind;
-  name: string;
-  title: string;
-  path: string;
-  description: string;
-  problems: string[];
-  writtenAs: string | null;
-  shownAs: string | null;
-  docx: string | null;
-  styles: string[];
-};
-type Conflict = { path: string; copy: string };
-/** A newer version of a default than the Vault was given (ADR 0012). */
-export type Offer = { path: string; kind: Kind; title: string };
-/** A line of a default's two versions: in both, only in the Vault's copy, or only in the newer one. */
-export type CompareLine = { kind: "same" | "mine" | "newer"; text: string };
-type Library = { items: LibraryItem[]; conflicts: Conflict[]; builtIn: string[] };
-export type NewElement = { title: string; shownAs: string; docx: string; description: string };
+import type { CompareLine } from "./bindings/CompareLine";
+import type { Conflict } from "./bindings/Conflict";
+import type { Kind } from "./bindings/Kind";
+import type { LibraryItem } from "./bindings/LibraryItem";
+import type { NewElement } from "./bindings/NewElement";
+import type { Offer } from "./bindings/Offer";
 
 /** What the panel does with the rest of the page. */
 export type LibraryHooks = {
@@ -80,11 +64,11 @@ export class LibraryPanel {
   }
 
   async refresh() {
-    const library = await invoke<Library>("get_library");
+    const library = await backend.get_library();
     this.items = library.items;
     this.builtIn = library.builtIn;
     this.showConflicts(library.conflicts);
-    this.showOffers(await invoke<Offer[]>("default_offers"));
+    this.showOffers(await backend.default_offers());
     this.list.replaceChildren();
     for (const group of GROUPS) {
       const items = library.items.filter((i) => i.kind === group.kind);
@@ -188,8 +172,8 @@ export class LibraryPanel {
         return b;
       };
       box.append(text,
-        button("This one", () => invoke("resolve_library", { copy: c.copy, keep: "main" })),
-        button("The other", () => invoke("resolve_library", { copy: c.copy, keep: "copy" })),
+        button("This one", () => backend.resolve_library({ copy: c.copy, keep: "main" })),
+        button("The other", () => backend.resolve_library({ copy: c.copy, keep: "copy" })),
         button("Open both", async () => {
           await this.hooks.open(c.path, this.titleOf(c.path));
           await this.hooks.open(c.copy, `${this.titleOf(c.path)} (other version)`);
@@ -217,12 +201,12 @@ export class LibraryPanel {
       };
       const use = async () => {
         await this.hooks.settle(); // what's typed in its tab goes to the trash with it
-        await invoke("use_newer_default", { path: offer.path });
+        await backend.use_newer_default({ path: offer.path });
       };
-      const keep = () => invoke("keep_default", { path: offer.path });
+      const keep = () => backend.keep_default({ path: offer.path });
       box.append(text,
         button("Compare", async () => {
-          const choice = await this.hooks.compare(offer, await invoke<CompareLine[]>("compare_default", { path: offer.path }));
+          const choice = await this.hooks.compare(offer, await backend.compare_default({ path: offer.path }));
           if (choice === "use") await use();
           else if (choice === "keep") await keep();
         }),
@@ -234,7 +218,7 @@ export class LibraryPanel {
 
   /** Makes a new library file and opens it. Returns its path. */
   async create(kind: Kind, name: string, element?: NewElement) {
-    const path = await invoke<string>("create_library", { kind, name, element: element ?? null });
+    const path = await backend.create_library({ kind, name, element: element ?? null });
     await this.refresh();
     await this.hooks.open(path, this.titleOf(path));
     return path;

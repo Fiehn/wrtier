@@ -59,6 +59,7 @@ pub enum Kind {
 /// One file in the library, as read from it.
 #[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "LibraryItem")]
 pub struct Item {
     pub kind: Kind,
     /// What the Work refers to it by: the file's name without its extension (for a Story
@@ -303,7 +304,7 @@ pub fn write(root: &Path, path: &str, text: &str) -> Result<(), String> {
 }
 
 /// A new Story element's details, from the form.
-#[derive(serde::Deserialize, Debug)]
+#[derive(serde::Deserialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct NewElement {
     pub title: String,
@@ -433,7 +434,7 @@ fn to_trash(trash: &Path, file: &Path, path: &str) -> Result<(), String> {
 }
 
 /// Which version to keep when a library file has a Conflict copy.
-#[derive(serde::Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Deserialize, Debug, Clone, Copy, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Keep {
     /// The file as it is: the copy is deleted.
@@ -555,12 +556,24 @@ pub fn newer_defaults(root: &Path, recorded: impl Fn(&str) -> Option<u32>) -> (V
 }
 
 /// A line of a comparison between the Vault's copy of a default and the newer one.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "CompareLine")]
 pub struct Line {
-    /// "same", "mine" (only in the Vault's copy) or "newer" (only in the newer one).
-    pub kind: &'static str,
+    pub kind: LineKind,
     pub text: String,
+}
+
+/// Which of the two versions a compared line is in.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LineKind {
+    /// Both.
+    Same,
+    /// Only the Vault's copy.
+    Mine,
+    /// Only the newer one.
+    Newer,
 }
 
 /// The Vault's copy of the default at `path` (`styles/…`) against the one this app ships, line
@@ -572,9 +585,9 @@ pub fn compare_default(root: &Path, path: &str) -> Result<Vec<Line>, String> {
     let diff = similar::TextDiff::from_lines(&mine, &newer);
     Ok(diff.iter_all_changes().map(|c| Line {
         kind: match c.tag() {
-            similar::ChangeTag::Equal => "same",
-            similar::ChangeTag::Delete => "mine",
-            similar::ChangeTag::Insert => "newer",
+            similar::ChangeTag::Equal => LineKind::Same,
+            similar::ChangeTag::Delete => LineKind::Mine,
+            similar::ChangeTag::Insert => LineKind::Newer,
         },
         text: c.value().trim_end_matches('\n').to_string(),
     }).collect())

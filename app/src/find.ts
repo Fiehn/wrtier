@@ -15,8 +15,9 @@ import { EditorState, StateEffect, StateField, type Extension, type Text } from 
 import { Decoration, EditorView } from "@codemirror/view";
 import { keepOpen, markupSpans, pairsIn, readingFields } from "./formatted";
 import { callAt, elementsFacet, type ElementInfo } from "./elements";
-import { INCLUSION, inclusionsOf, includedFinds, rawLine, type IncludedFind, type InclusionView } from "./inclusions";
-import type { AnnotationShown } from "./footnotes";
+import { INCLUSION, inclusionsOf, includedFinds, rawLine, type IncludedFind } from "./inclusions";
+import type { InclusionView } from "./bindings/InclusionView";
+import type { NoteShown } from "./bindings/NoteShown";
 
 export type Query = { text: string; matchCase: boolean; wholeWords: boolean };
 
@@ -258,9 +259,9 @@ export type FindMatch = {
 };
 
 /** The Work's own Annotations shown in an Inclusion (those on Annotations too). */
-function ownAnnotations(v: InclusionView): AnnotationShown[] {
-  const out: AnnotationShown[] = [];
-  const walk = (list: AnnotationShown[]) => {
+function ownAnnotations(v: InclusionView): NoteShown[] {
+  const out: NoteShown[] = [];
+  const walk = (list: NoteShown[]) => {
     for (const n of list) {
       if (n.mine) out.push(n);
       walk(n.notes);

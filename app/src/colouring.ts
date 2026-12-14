@@ -7,13 +7,11 @@
 // text typed since shows uncoloured until the next answer. The theme's `--syntax-…` variables
 // set the colours (styles.css).
 
-import { invoke } from "@tauri-apps/api/core";
 import { StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { backend } from "./backend";
+import type { Colour } from "./bindings/Colour";
 import { paragraphAround } from "./formatted";
-
-/** One coloured stretch, counted from the start of the piece of text that was sent. */
-export type Colour = { from: number; to: number; class: string };
 
 /** How long after the last keystroke the colours are asked for (as compiling waits). */
 const PAUSE_MS = 300;
@@ -38,7 +36,7 @@ const markFor = (cls: string) => {
   return mark;
 };
 
-/** The colours of a piece that starts at `offset`, as decorations on the whole text. */
+/** The colours of a piece that starts at `offset` (each counted from the piece's start), as decorations on the whole text. */
 export function decorationsFor(colours: Colour[], offset: number, docLength: number): DecorationSet {
   const ranges = colours
     .filter((c) => c.from < c.to && offset + c.to <= docLength)
@@ -52,15 +50,11 @@ export function pieceToColour(doc: Text, shown: { from: number; to: number }, wh
   return paragraphAround(doc, shown.from, shown.to);
 }
 
-/** Asks Rust for the colours of `text`. Replaced in tests. */
-export type Colourer = (text: string) => Promise<Colour[]>;
-const askRust: Colourer = (text) => invoke<Colour[]>("colour_typst", { text });
-
 /**
  * Typst colouring. `whole`: colour the whole text (a library file); otherwise only the
  * paragraphs on screen (a Work's Raw view).
  */
-export function typstColouring(whole: boolean, ask: Colourer = askRust): Extension {
+export function typstColouring(whole: boolean): Extension {
   const plugin = ViewPlugin.fromClass(
     class {
       private timer: number | undefined;
@@ -103,7 +97,7 @@ export function typstColouring(whole: boolean, ask: Colourer = askRust): Extensi
         const request = ++this.asked;
         let colours: Colour[];
         try {
-          colours = await ask(doc.sliceString(from, to));
+          colours = await backend.colour_typst({ text: doc.sliceString(from, to) });
         } catch {
           return; // no colours is never a problem worth reporting
         }

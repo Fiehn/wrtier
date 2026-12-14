@@ -4,14 +4,12 @@
 // Open a folder as a Vault, each with a tick to sync it with Syncthing, shown only while Syncthing
 // runs on this Device and the folder isn't synced already.
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 import { showMenu, type MenuItem } from "./menu";
 import { browseForVault, ensureFilesAccess, onAndroid } from "./android";
 import { $, act, askText, confirmAsk, showError, symbolButton, SYMBOLS } from "./ui";
-import type { KnownVault, VaultBrowser } from "./vaultbrowser";
-
-type Synced = { kind: "notSynced" } | { kind: "own"; id: string; label: string } | { kind: "inside"; id: string; label: string; path: string };
-type SyncthingAt = { found: boolean; running: boolean; synced: Synced | null };
+import type { VaultBrowser } from "./vaultbrowser";
+import type { KnownVaultRow } from "./bindings/KnownVaultRow";
 
 /** The folder that holds `path` (where a new Vault goes beside the open one). */
 export function parentOf(path: string): string {
@@ -37,7 +35,7 @@ class SyncTick {
     this.row.hidden = true;
     this.note.hidden = true;
     if (!path) return;
-    const at = await invoke<SyncthingAt>("syncthing_at", { path }).catch(() => null);
+    const at = await backend.syncthing_at({ path }).catch(() => null);
     if (asked !== this.asked || !at?.running || !at.synced) return;
     if (at.synced.kind === "notSynced") {
       this.box.checked = ticked;
@@ -99,7 +97,7 @@ export class VaultsDialog {
     await this.fill();
     if (!this.dialog.open) this.dialog.showModal();
     if (current) {
-      const at = await invoke<SyncthingAt>("syncthing_at", { path: current }).catch(() => null);
+      const at = await backend.syncthing_at({ path: current }).catch(() => null);
       this.openSynced = at?.synced !== null && at?.synced !== undefined && at.synced.kind !== "notSynced";
       void this.createTick.show(this.location, this.openSynced);
     }
@@ -108,7 +106,7 @@ export class VaultsDialog {
   // ---- The Known Vaults ----
 
   private async fill() {
-    const known = await invoke<KnownVault[]>("known_vaults");
+    const known = await backend.known_vaults();
     if (known.length === 0) {
       const none = document.createElement("li");
       none.className = "muted";
@@ -120,7 +118,7 @@ export class VaultsDialog {
   }
 
   /** A Known Vault: its name and folder; clicked, it's opened; ⋯ for what can be done with it. */
-  private row(k: KnownVault): HTMLElement {
+  private row(k: KnownVaultRow): HTMLElement {
     const li = document.createElement("li");
     li.className = `vault-row${k.open ? " open" : ""}${k.found ? "" : " missing"}`;
     const pick = document.createElement("button");
@@ -151,13 +149,13 @@ export class VaultsDialog {
     return li;
   }
 
-  private actions(k: KnownVault): MenuItem[] {
+  private actions(k: KnownVaultRow): MenuItem[] {
     const items: MenuItem[] = [];
     if (k.found) {
       items.push({ label: "Rename…", run: () => act(() => this.rename(k)) });
       if (!onAndroid) {
         items.push({ label: "Move…", run: () => act(() => this.move(k)) });
-        items.push({ label: SHOW_FOLDER, run: () => act(() => invoke("show_vault_folder", { path: k.path })) });
+        items.push({ label: SHOW_FOLDER, run: () => act(() => backend.show_vault_folder({ path: k.path })) });
       }
     } else if (!onAndroid) {
       items.push({ label: "Locate…", run: () => act(() => this.locate(k)) });
@@ -169,26 +167,26 @@ export class VaultsDialog {
     return items;
   }
 
-  private async rename(k: KnownVault) {
+  private async rename(k: KnownVaultRow) {
     const name = await askText(`Rename the Vault “${k.name}” to:`, k.name, "Rename", "It's renamed on every Device. Its folder keeps its own name.");
     if (name === null || name.trim() === k.name) return;
-    const kept = await invoke<string>("rename_vault", { path: k.path, name });
+    const kept = await backend.rename_vault({ path: k.path, name });
     if (k.open) {
       this.browser.renamed(kept);
-      void invoke("follow_vault_name").catch(() => {});
+      void backend.follow_vault_name().catch(() => {});
     }
     await this.fill();
   }
 
   /** Moves a Vault's folder (Syncthing follows, or it's refused: see `move_vault`). The open Vault is closed first and opened again from its new place. */
-  private async move(k: KnownVault) {
+  private async move(k: KnownVaultRow) {
     const parent = await this.pickFolder(`Move “${k.name}” into…`);
     if (!parent) return;
     if (!(await confirmAsk(`Move “${k.name}” into ${parent}? Its folder goes there, with everything in it.`, "Move"))) return;
     if (k.open) await this.browser.release();
     let moved: string;
     try {
-      moved = await invoke<string>("move_vault", { path: k.path, toParent: parent });
+      moved = await backend.move_vault({ path: k.path, toParent: parent });
     } catch (e) {
       if (k.open) await this.browser.open(k.path); // not moved: open where it was
       throw e;
@@ -197,15 +195,15 @@ export class VaultsDialog {
     await this.fill();
   }
 
-  private async locate(k: KnownVault) {
+  private async locate(k: KnownVaultRow) {
     const found = await this.pickFolder(`Where is “${k.name}” now?`);
     if (!found) return;
-    await invoke("locate_vault", { path: k.path, foundAt: found });
+    await backend.locate_vault({ path: k.path, foundAt: found });
     await this.fill();
   }
 
-  private async forget(k: KnownVault) {
-    await invoke("forget_vault", { path: k.path });
+  private async forget(k: KnownVaultRow) {
+    await backend.forget_vault({ path: k.path });
     await this.fill();
   }
 
@@ -235,7 +233,7 @@ export class VaultsDialog {
     if (!this.location) return this.refuse("Choose where the new Vault goes.");
     let path: string;
     try {
-      path = await invoke<string>("create_vault", { name, location: this.location });
+      path = await backend.create_vault({ name, location: this.location });
     } catch (e) {
       return this.refuse(String(e));
     }
@@ -262,7 +260,7 @@ export class VaultsDialog {
   /** The Vault just opened becomes a Syncthing folder of its own, if ticked. */
   private async syncOpen(wanted: boolean) {
     if (!wanted) return;
-    await invoke("share_vault_with_syncthing").catch((e) => showError(`The Vault opened, but Syncthing couldn't be set up for it: ${e}`));
+    await backend.share_vault_with_syncthing().catch((e) => showError(`The Vault opened, but Syncthing couldn't be set up for it: ${e}`));
   }
 
   /** A folder, from the system's picker (on Android, the app's own folder browser). */
@@ -271,6 +269,6 @@ export class VaultsDialog {
       if (!(await ensureFilesAccess())) return null;
       return browseForVault();
     }
-    return invoke<string | null>("pick_folder", { title });
+    return backend.pick_folder({ title });
   }
 }

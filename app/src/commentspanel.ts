@@ -5,8 +5,11 @@
 // It's drawn from the same answer from Rust as the editor's highlights, so the two always agree,
 // and drawn again whenever the History changed. A form being filled in survives that.
 
-import { colourOf, type Reviewer } from "./reviewers";
-import type { CommentOp, CommentHighlight, CommentReply } from "./sync";
+import { colourOf } from "./reviewers";
+import type { Reviewer } from "./bindings/Reviewer";
+import type { CommentOp } from "./sync";
+import type { CommentHighlight } from "./bindings/CommentHighlight";
+import type { CommentReply } from "./bindings/CommentReply";
 import { keyLabel } from "./keys";
 import { SYMBOLS, symbolButton } from "./ui";
 

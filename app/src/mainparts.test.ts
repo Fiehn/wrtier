@@ -1,18 +1,15 @@
 // The parts split out of main.ts: what each works out by itself, without the window.
 
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-// (android.ts sets up its folder browser in the page as it loads.)
-vi.mock("./android", () => ({ onAndroid: false, browseForVault: vi.fn(), ensureFilesAccess: vi.fn() }));
+import { describe, expect, it } from "vitest";
 
 import { elementInfos, missingQuestion, pdfExported, restoredLine } from "./preambleactions";
-import { entryNote, folderPath, isDisabled, pickedAfterFolderMove, pickedAfterRename, vaultName, type Entry } from "./vaultbrowser";
+import { entryNote, folderPath, isDisabled, pickedAfterFolderMove, pickedAfterRename, vaultName } from "./vaultbrowser";
+import type { Entry } from "./bindings/Entry";
 import { dropFolder, RefusedLine } from "./movingworks";
 import { emptyLine, runAppCommand } from "./appkeys";
 import { settingsTabs, sharedValueText, tabAfter } from "./settingsdialog";
 import { problemsTitle } from "./ui";
-import type { LibraryItem } from "./library";
+import type { LibraryItem } from "./bindings/LibraryItem";
 
 const key = (k: string, mods: Partial<{ ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }> = {}) =>
   ({ key: k, code: `Key${k.toUpperCase()}`, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
@@ -38,8 +35,8 @@ describe("a Work's Preamble and Exports", () => {
   });
 
   it("says what a PDF Export made, and which fonts came from this Device", () => {
-    expect(pdfExported({ path: "C:/Rain.pdf", pages: 1, deviceFonts: [] }, null)).toBe("Exported 1 page to C:/Rain.pdf.");
-    expect(pdfExported({ path: "Rain.pdf", pages: 12, deviceFonts: ["Garamond"] }, { id: "m", name: "Draft 2" }))
+    expect(pdfExported({ path: "C:/Rain.pdf", pages: 1, deviceFonts: [], missing: [] }, null)).toBe("Exported 1 page to C:/Rain.pdf.");
+    expect(pdfExported({ path: "Rain.pdf", pages: 12, deviceFonts: ["Garamond"], missing: [] }, { id: "m", name: "Draft 2" }))
       .toBe("Exported “Draft 2” 12 pages to Rain.pdf. Garamond came from this Device, not the Vault, so a PDF from another Device would differ.");
   });
 

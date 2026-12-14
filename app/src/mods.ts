@@ -7,6 +7,8 @@
 // list comes from a newer version of the app: it's shown greyed and never switched from here.
 
 import type { Extension } from "@codemirror/state";
+import type { ModSettings } from "./bindings/ModSettings";
+import type { Mods } from "./bindings/Mods";
 import { dialogueChecker, dialogueSettings } from "./dialoguemod";
 import { grammarChecker, grammarSettings } from "./grammarmod";
 import { proseSettings, proseStats } from "./prosemod";
@@ -29,15 +31,6 @@ export type Mod = {
   marks?: boolean;
   /** Its own part of the Mods dialog (`scope` "work", with the Work's `language`) and of the Mods for new Works ("newWorks"). */
   settings?: (settings: ModSettings, scope: "work" | "newWorks", save: (scope: "vault" | "work" | "newWorks", key: string, value: string) => void, language?: string) => HTMLElement;
-};
-
-/** Mods' own settings (vault/marks.rs `ModSettings`): each "<mod>.<name>" with its value. */
-export type ModSettings = {
-  vault: Record<string, string>;
-  work: Record<string, string>;
-  newWorks: Record<string, string>;
-  /** How many Marks each Mod has dismissed in the Work. */
-  dismissed: Record<string, number>;
 };
 
 /** What a Mod's editor part knows about the Work: its language, the Mods' settings, and how to change one. */
@@ -122,15 +115,12 @@ export const VAULT_MODS: Mod[] = [
   },
 ];
 
-/** Which Mods a Work has, which new Works get, which Vault Mods the Vault has, and which this Device hides (vault/mods.rs). */
-export type ModsState = { work: string[]; newWorks: string[]; vault: string[]; hidden: string[] };
-
 export function modNamed(id: string): Mod | undefined {
   return MODS.find((m) => m.id === id);
 }
 
 /** The Mods at work in a Work on this Device: the Work has them, this Device doesn't hide them, and this app has them. */
-export function inUse(state: ModsState): Mod[] {
+export function inUse(state: Mods): Mod[] {
   return MODS.filter((m) => state.work.includes(m.id) && !state.hidden.includes(m.id));
 }
 
@@ -145,8 +135,8 @@ export function unknownVaultMods(list: string[]): string[] {
 }
 
 /** Is a Vault Mod at work on this Device: the Vault has it, and this Device doesn't hide it? */
-export function vaultModInUse(state: ModsState, id: string): boolean {
-  return (state.vault ?? []).includes(id) && !state.hidden.includes(id);
+export function vaultModInUse(state: Mods, id: string): boolean {
+  return state.vault.includes(id) && !state.hidden.includes(id);
 }
 
 /** What a Work's Mods add to its editor. */

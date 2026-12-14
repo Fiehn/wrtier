@@ -86,6 +86,10 @@ export type Vault = {
   mods: Record<string, string[]>;
   /** The Vault Mods. */
   vaultMods: string[];
+  /** The Mods new Works start with. */
+  newWorkMods: string[];
+  /** The Mods (and Vault Mods) this Device hides. */
+  hiddenMods: string[];
   /** Mods' own settings (vault/marks.rs): the Vault's, each Work's, new Works'. */
   modSettings: { vault: Record<string, string>; work: Record<string, Record<string, string>>; newWorks: Record<string, string> };
   /** Each Work's Dismissed Marks. */
@@ -94,6 +98,8 @@ export type Vault = {
   misspelt: string[];
   /** Spell_suggest's Suggestions, by the word in lowercase. */
   suggestions: Record<string, string[]>;
+  /** The Style library's files, by their path in the Vault (`styles/Courier voice.typ`, `styles/elements/letter.typ`). */
+  library: Record<string, string>;
   /** The Vault's folders, besides those its Works are in. */
   vaultFolders: string[];
   /** Each Work's Images, by name in lowercase. */
@@ -145,10 +151,13 @@ export function emptyVault(): Vault {
     layout: { tabs: [], active: null, cursors: {}, reading: null },
     mods: {},
     vaultMods: [],
+    newWorkMods: [],
+    hiddenMods: [],
     modSettings: { vault: {}, work: {}, newWorks: {} },
     dismissed: {},
     misspelt: [],
     suggestions: {},
+    library: {},
     vaultFolders: [],
     images: {},
     past: {},

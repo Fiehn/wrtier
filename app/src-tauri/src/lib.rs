@@ -775,7 +775,7 @@ async fn export_pdf(handle: AppHandle, id: String, look: Option<String>, milesto
 }
 
 /// What a `.docx` Export did.
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 struct ExportedDocx {
     path: String,

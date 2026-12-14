@@ -13,6 +13,7 @@ import type { Text } from "@codemirror/state";
 import { endOf, matchesIn, readingOfText, startOf, type Query, type Haystack } from "./find";
 import { entriesIn, itemAt, type Entry } from "./chapters";
 import type { ElementInfo } from "./elements";
+import type { TextForFinding } from "./bindings/TextForFinding";
 
 /** At most this many matches are listed; the counts stay true past it. */
 export const MAX_SHOWN = 2000;
@@ -20,11 +21,6 @@ export const MAX_SHOWN = 2000;
 const PAUSE_MS = 250;
 
 /** What Rust says about a Work's text (vault/find.rs). */
-export type TextForFinding =
-  | { kind: "unchanged" }
-  | { kind: "text"; stamp: string; text: string }
-  | { kind: "unreadable"; reason: string };
-
 /** A match's few words around it, as the text reads. */
 export type Snippet = { before: string; match: string; after: string };
 

@@ -126,20 +126,22 @@ describe("Find and replace", () => {
 
 // ---- Annotations (ADR 0020) ----
 
-import { includedNoteCount, includedNotes, findAnnotation, type AnnotationShown } from "./footnotes";
-import { INCLUSION, readerOf, setInclusions, type InclusionView } from "./inclusions";
+import { includedNoteCount, includedNotes, findAnnotation } from "./footnotes";
+import type { NoteShown } from "./bindings/NoteShown";
+import { INCLUSION, readerOf, setInclusions } from "./inclusions";
+import type { InclusionView } from "./bindings/InclusionView";
 import { CountedWork } from "./countline";
 import { replacedAnnotations } from "./find";
 import { noteRows } from "./footnotespanel";
 
-const note = (id: string, at: number, body: string, mine = true, notes: AnnotationShown[] = []): AnnotationShown => ({
+const note = (id: string, at: number, body: string, mine = true, notes: NoteShown[] = []): NoteShown => ({
   id, owner: mine ? "me" : "truant", ownerLabel: mine ? "Book" : "Truant", mine, at, ranges: [[at - 4, at]], body, quote: "word", notes,
 });
 
 /** A Work with one Inclusion showing `text` with `annotations` on it. */
-function withInclusion(doc: string, text: string, annotations: AnnotationShown[], extra: object[] = []) {
+function withInclusion(doc: string, text: string, annotations: NoteShown[], extra: object[] = []) {
   const at = doc.indexOf(INCLUSION);
-  const view: InclusionView = { at, work: "Rain", label: "Rain", text, missing: null, language: "en", whole: true, starts: 0, comments: [], annotations };
+  const view: InclusionView = { at, work: "Rain", label: "Rain", chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations };
   const state = EditorState.create({ doc, extensions: [bracketsForTests, inclusions(), findExtension(), ...extra as never[]] });
   return state.update({ effects: setInclusions.of([view]) }).state;
 }

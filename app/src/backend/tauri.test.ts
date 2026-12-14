@@ -47,6 +47,14 @@ describe("the Tauri adapter", () => {
     expect(invoke).toHaveBeenCalledWith("get_preamble", { id: "Rain" });
   });
 
+  it("sends an Image's picture as the request's raw bytes, with the Work and the file's name in its headers", async () => {
+    invoke.mockResolvedValue({ hash: "h", name: "Café map.png", kind: "PNG", size: 3, clash: null, otherName: "Café map 2.png", same: false });
+    const bytes = new Uint8Array([137, 80, 78]);
+    await backend.keep_image_bytes({ work: "Short stories/Rain", name: "Café map.png", bytes });
+    // URI-encoded, as a header can only carry ASCII (lib.rs decodes them).
+    expect(invoke).toHaveBeenCalledWith("keep_image_bytes", bytes, { headers: { work: "Short%20stories%2FRain", name: "Caf%C3%A9%20map.png" } });
+  });
+
   it("rejects with Rust's message, unchanged", async () => {
     invoke.mockRejectedValue("The language is a two- or three-letter code");
     await expect(backend.set_preamble({ id: "Rain", preamble: view.preamble })).rejects.toBe("The language is a two- or three-letter code");

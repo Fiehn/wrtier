@@ -2,15 +2,15 @@
 // own Story elements, its settings and its raw Typst. It opens from the Work's "Preamble…"
 // button, its right-click menu, or Ctrl+Shift+L while writing, open or not.
 
-import { invoke } from "@tauri-apps/api/core";
 import { backend } from "./backend";
-import type { LibraryItem } from "./library";
+import type { Kept } from "./bindings/Kept";
+import type { LibraryItem } from "./bindings/LibraryItem";
 import type { Paragraphs } from "./paragraphs";
 import type { Preamble } from "./bindings/Preamble";
-import type { WorkState } from "./sync";
+import type { WorkState } from "./bindings/WorkState";
 
-/** What spelling.rs's list_dictionaries says, as much of it as the Language list needs. */
-type Language = { code: string; name: string };
+/** What list_dictionaries says, as much of it as the Language list needs. */
+type Language = Pick<Kept, "code" | "name">;
 type Dictionaries = { inVault: Language[]; builtIn: Language[] };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -168,7 +168,7 @@ export class PreambleDialog {
     this.builtIn = builtIn;
     const [view, dictionaries] = await Promise.all([
       backend.get_preamble({ id }),
-      invoke<Dictionaries>("list_dictionaries").catch((): Dictionaries => ({ inVault: [], builtIn: [] })),
+      backend.list_dictionaries().catch((): Dictionaries => ({ inVault: [], builtIn: [] })),
     ]);
     const p = view.preamble;
     $("preamble-heading").textContent = `Preamble of ${name}`;

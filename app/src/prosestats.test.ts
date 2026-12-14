@@ -3,7 +3,8 @@ import { EditorState } from "@codemirror/state";
 import { CountedWork } from "./countline";
 import { paragraphs } from "./paragraphview";
 import type { Paragraphs } from "./prose";
-import { inclusions, readerOf, setInclusions, type InclusionView, type Reader } from "./inclusions";
+import { inclusions, readerOf, setInclusions, type Reader } from "./inclusions";
+import type { InclusionView } from "./bindings/InclusionView";
 import { hiddenWords, hideSetting, namesOf, placeAt, placeSpan, read, statsOf, windowOf, type Options, type TagWord } from "./prosestats";
 
 /** A Work's own text, all of it, as the reader text. */
@@ -60,7 +61,7 @@ describe("reading the text as the word count does", () => {
   });
 
   it("reads a Work with its Inclusions written out, as the count does", () => {
-    const view: InclusionView = { at: 6, work: "Storm", label: "Storm", text: "It rained.", missing: null, language: "", whole: true, starts: 0, comments: [] };
+    const view: InclusionView = { at: 6, work: "Storm", label: "Storm", text: "It rained.", missing: null, language: "", paragraphs: "blank", whole: true, starts: 0, comments: [], chapter: null, split: null, styles: [], annotations: [] };
     let state = EditorState.create({ doc: "Intro\n￼\nAfter.", extensions: inclusions() });
     state = state.update({ effects: setInclusions.of([view]) }).state;
     const reader = readerOf(state);
@@ -133,7 +134,7 @@ describe("Echoes", () => {
   });
 
   it("never runs across an Inclusion's edge", () => {
-    const view: InclusionView = { at: 11, work: "Storm", label: "Storm", text: "They looked.", missing: null, language: "", whole: true, starts: 0, comments: [] };
+    const view: InclusionView = { at: 11, work: "Storm", label: "Storm", text: "They looked.", missing: null, language: "", paragraphs: "blank", whole: true, starts: 0, comments: [], chapter: null, split: null, styles: [], annotations: [] };
     let state = EditorState.create({ doc: "He looked.\n￼\nShe looked.", extensions: inclusions() });
     state = state.update({ effects: setInclusions.of([view]) }).state;
     const reader = readerOf(state);

@@ -4,7 +4,7 @@ import type { Kind } from "./Kind";
 /**
  * One file in the library, as read from it.
  */
-export type Item = { kind: Kind, 
+export type LibraryItem = { kind: Kind, 
 /**
  * What the Work refers to it by: the file's name without its extension (for a Story
  * element, also the name of its function).

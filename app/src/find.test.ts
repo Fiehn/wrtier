@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { EditorState, type Extension } from "@codemirror/state";
 import { bracketsForTests } from "./formatted";
 import { elementsFacet, type ElementInfo } from "./elements";
-import { INCLUSION, inclusions, rawInclusions, setInclusions, type InclusionView } from "./inclusions";
+import { INCLUSION, inclusions, rawInclusions, setInclusions } from "./inclusions";
+import type { InclusionView } from "./bindings/InclusionView";
 import { findExtension, findState, fold, matchesIn, readingOf, replacementChanges, setCurrent, setFind, wordEdits, withCase, type Query } from "./find";
 
 const elements: ElementInfo[] = [
@@ -76,7 +77,7 @@ describe("Find", () => {
 
   it("searches included text as its block shows it, and the Raw view's line instead", () => {
     const view: InclusionView = {
-      at: 5, work: "Rain", label: "Rain: Three", chapter: "Three", text: "= Three\nThe rain had stopped.", missing: null, language: "en", whole: false, starts: 0, comments: [],
+      at: 5, work: "Rain", label: "Rain: Three", chapter: "Three", text: "= Three\nThe rain had stopped.", missing: null, language: "en", paragraphs: "blank", whole: false, starts: 0, comments: [], split: null, styles: [], annotations: [],
     };
     const doc = `Rain\n${INCLUSION}\nrain`;
     const withView = (state: EditorState) => state.update({ effects: setInclusions.of([view]) }).state;

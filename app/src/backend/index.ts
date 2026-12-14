@@ -56,7 +56,7 @@ export function useBackend(next: Adapter): void {
 /** Each method stands alone (`const get = backend.get_preamble` works), and so does `on` and each of `window`'s. */
 export const backend = {
   ...(Object.fromEntries(
-    (Object.keys(commands) as Command[]).map((name) => [name, (args?: Args<Command>) => adapter.invoke(name, args as never)]),
+    (Object.keys(commands) as Command[]).map((name) => [name, (args?: unknown) => adapter.invoke(name, args as never)]),
   ) as Methods<Commands>),
   on: <E extends EventName>(event: E, fn: (payload: Payload<E>) => void): (() => void) => adapter.on(event, fn),
   window: Object.fromEntries(

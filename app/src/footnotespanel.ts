@@ -9,6 +9,7 @@ import { footnoteSpans, footnoteText, includedNotes, numberFootnotes } from "./f
 import { markupSpans } from "./formatted";
 import { parseMarkup } from "./markup";
 import { inclusionsOf } from "./inclusions";
+import type { DetachedView } from "./bindings/DetachedView";
 
 /** One row of the tab. */
 export type NoteRow = {
@@ -23,8 +24,6 @@ export type NoteRow = {
 };
 
 /** A Detached annotation of the Work (vault/annotations.rs `DetachedView`). */
-export type DetachedRow = { id: string; label: string; quote: string; body: string };
-
 /** The Footnotes and Annotations that print in the Work in an editor, in order, numbered as the editor numbers them. */
 export function noteRows(state: EditorView["state"]): NoteRow[] {
   const source = state.doc.toString();
@@ -63,7 +62,7 @@ export type FootnotesHooks = {
   /** Opens one of the Annotations shown (to change, if it's the Work's own; to read otherwise). */
   openAnnotation(work: string, id: string, owner: string): void;
   /** The Work's Detached annotations. */
-  detached(work: string): Promise<DetachedRow[]>;
+  detached(work: string): Promise<DetachedView[]>;
   /** Deletes some of the Work's Annotations (the Detached ones from one Work). */
   deleteAnnotations(work: string, ids: string[]): void;
   /** Whether the Work in front has anything to list (`now`: another Work just came to the front). */
@@ -128,7 +127,7 @@ export class FootnotesPanel {
     });
   }
 
-  private draw(work: string | null, rows: NoteRow[], detached: DetachedRow[]) {
+  private draw(work: string | null, rows: NoteRow[], detached: DetachedView[]) {
     if (!this.visible) return;
     this.list.replaceChildren();
     if (!work || (rows.length === 0 && detached.length === 0)) {
@@ -164,11 +163,11 @@ export class FootnotesPanel {
   }
 
   /** The Detached annotations, grouped by the Work they were on, each group with "Delete all". */
-  private detachedOf(work: string, detached: DetachedRow[]): HTMLElement {
+  private detachedOf(work: string, detached: DetachedView[]): HTMLElement {
     const section = el("section", "footnote-detached");
     section.append(el("h3", "", "Detached annotations"));
     section.append(el("p", "muted", "Their text isn't shown in any Inclusion here any more, so they aren't printed. They come back by themselves when it is."));
-    const groups = new Map<string, DetachedRow[]>();
+    const groups = new Map<string, DetachedView[]>();
     for (const d of detached) groups.set(d.label, [...(groups.get(d.label) ?? []), d]);
     for (const [label, list] of groups) {
       const header = el("div", "footnote-detached-group");

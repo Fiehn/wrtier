@@ -36,7 +36,7 @@ pub struct NoticeView {
     /// Text file edited from an unknown version), "preamble" (its raw Typst edited on two Devices),
     /// "annotation" (an Annotation changed on two) or "image" (an Image given two pictures, or
     /// one and deleted, on two: `quote` is its name).
-    pub kind: &'static str,
+    pub kind: NoticeKind,
     /// Who made the Change it's about, and when: the later Move, the skipped Move, the External
     /// edit, or the raw Typst that's used.
     pub device: String,
@@ -66,10 +66,30 @@ pub struct SessionRow {
     pub source: Option<String>,
     pub added_words: usize,
     pub removed_words: usize,
-    /// "no", "partly" or "all".
-    pub reverted: &'static str,
+    pub reverted: RevertedState,
     /// Milestones named after it that don't hold it.
     pub not_in: Vec<String>,
+}
+
+/// How much of a Session a Revert took back.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RevertedState {
+    No,
+    Partly,
+    All,
+}
+
+/// What a Merge notice is about (see `NoticeView::kind`).
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum NoticeKind {
+    Overlap,
+    Loop,
+    ExternalEdit,
+    Preamble,
+    Annotation,
+    Image,
 }
 
 #[derive(Serialize, Debug, ts_rs::TS)]
@@ -84,7 +104,7 @@ pub struct MilestoneRow {
 }
 
 /// What some Changes did, as the History tab shows it (`wrtier::doc::Snippets`).
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SnippetsView {
     pub snippets: Vec<SnippetView>,
@@ -95,7 +115,7 @@ pub struct SnippetsView {
 }
 
 /// "Replaced “rain” with “snow” (14)": one Find and replace action, taken back whole.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplacementView {
     pub find: String,
@@ -108,7 +128,7 @@ pub struct ReplacementView {
     pub reverted_by: Option<RevertedByView>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SnippetView {
     pub segments: Vec<SegmentView>,
@@ -130,18 +150,30 @@ pub struct FindView {
     pub last: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
+/// What a part of a snippet is (`words`: for `Elided`, how many were left out).
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "SegmentKind")]
+pub enum SegmentKindView {
+    Plain,
+    Added,
+    Removed,
+    Moved,
+    Cut,
+    Elided,
+}
+
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentView {
-    /// "plain", "added", "removed", "moved", "cut" or "elided".
-    pub kind: &'static str,
+    pub kind: SegmentKindView,
     pub text: String,
     pub faded: bool,
     /// For "elided": how many words were left out.
     pub words: usize,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveView {
     pub back: bool,
@@ -150,7 +182,7 @@ pub struct MoveView {
     pub earlier: bool,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldView {
     pub by: String,
@@ -168,7 +200,7 @@ pub struct FieldView {
 }
 
 /// "Reverted by Laptop, 9 Nov".
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RevertedByView {
     pub device: String,
@@ -177,7 +209,7 @@ pub struct RevertedByView {
 
 /// Some Changes in one Session: the dependents in a Revert preview, and what a return to a
 /// Milestone could keep.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupView {
     pub device: String,
@@ -190,7 +222,7 @@ pub struct GroupView {
 }
 
 /// What reverting some Changes would do.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RevertPreview {
     /// What they'd take out and bring back, without their dependents.
@@ -203,7 +235,7 @@ pub struct RevertPreview {
 }
 
 /// "Not reverted: 2 Comments, Milestone ‘Draft 2’, recorded copies of Book text".
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LeftOutView {
     /// Names of the library files whose recorded copies stay.
@@ -215,7 +247,7 @@ pub struct LeftOutView {
 }
 
 /// What restoring some Changes would bring back: everything the Reverts it takes back took.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorePreview {
     pub back: SnippetsView,
@@ -225,7 +257,7 @@ pub struct RestorePreview {
 }
 
 /// A comparison, as the History tab shows it.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ComparisonView {
     pub snippets: Vec<SnippetView>,
@@ -235,7 +267,7 @@ pub struct ComparisonView {
 }
 
 /// What returning to a Milestone would do.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReturnPreview {
     /// From now to the Milestone: what comes back is added, what goes is removed.
@@ -306,12 +338,12 @@ fn snippet_view(s: Snippet, doc: &Doc, name: &Namer) -> SnippetView {
     SnippetView {
         segments: s.segments.into_iter().map(|seg| {
             let (kind, words) = match seg.kind {
-                SegmentKind::Plain => ("plain", 0),
-                SegmentKind::Added => ("added", 0),
-                SegmentKind::Removed => ("removed", 0),
-                SegmentKind::Moved => ("moved", 0),
-                SegmentKind::Cut => ("cut", 0),
-                SegmentKind::Elided { words } => ("elided", words),
+                SegmentKind::Plain => (SegmentKindView::Plain, 0),
+                SegmentKind::Added => (SegmentKindView::Added, 0),
+                SegmentKind::Removed => (SegmentKindView::Removed, 0),
+                SegmentKind::Moved => (SegmentKindView::Moved, 0),
+                SegmentKind::Cut => (SegmentKindView::Cut, 0),
+                SegmentKind::Elided { words } => (SegmentKindView::Elided, words),
             };
             SegmentView { kind, text: seg.text, faded: seg.faded, words }
         }).collect(),
@@ -364,12 +396,12 @@ fn notice_view(n: MergeNotice, doc: &Doc, name: &Namer) -> NoticeView {
                 .unwrap_or_else(|| record[wrtier::change::IMAGE_PREFIX.len()..].to_string())
         });
     let (kind, about, other) = match n.key {
-        NoticeKey::Overlap { later, earlier } => ("overlap", later, Some(earlier)),
-        NoticeKey::Loop { skipped } => ("loop", skipped, None),
-        NoticeKey::UnknownTextFile { session } => ("externalEdit", session, None),
-        NoticeKey::ConcurrentField { later, earlier } if image.is_some() => ("image", later, Some(earlier)),
-        NoticeKey::ConcurrentField { later, earlier } if annotation.is_some() => ("annotation", later, Some(earlier)),
-        NoticeKey::ConcurrentField { later, earlier } => ("preamble", later, Some(earlier)),
+        NoticeKey::Overlap { later, earlier } => (NoticeKind::Overlap, later, Some(earlier)),
+        NoticeKey::Loop { skipped } => (NoticeKind::Loop, skipped, None),
+        NoticeKey::UnknownTextFile { session } => (NoticeKind::ExternalEdit, session, None),
+        NoticeKey::ConcurrentField { later, earlier } if image.is_some() => (NoticeKind::Image, later, Some(earlier)),
+        NoticeKey::ConcurrentField { later, earlier } if annotation.is_some() => (NoticeKind::Annotation, later, Some(earlier)),
+        NoticeKey::ConcurrentField { later, earlier } => (NoticeKind::Preamble, later, Some(earlier)),
     };
     NoticeView {
         key: notice_key(n.key),
@@ -439,9 +471,9 @@ impl Vault {
                 added_words: p.added_words,
                 removed_words: p.removed_words,
                 reverted: match p.reverted {
-                    Reverted::No => "no",
-                    Reverted::Partly => "partly",
-                    Reverted::All => "all",
+                    Reverted::No => RevertedState::No,
+                    Reverted::Partly => RevertedState::Partly,
+                    Reverted::All => RevertedState::All,
                 },
                 not_in: ids(&p.not_in),
             }).collect();
@@ -616,7 +648,7 @@ mod tests {
         vault
     }
 
-    fn texts(shown: &SnippetsView, kind: &str) -> Vec<String> {
+    fn texts(shown: &SnippetsView, kind: SegmentKindView) -> Vec<String> {
         shown.snippets.iter().flat_map(|s| &s.segments).filter(|s| s.kind == kind).map(|s| s.text.clone()).collect()
     }
 
@@ -632,9 +664,9 @@ mod tests {
         assert!(made.snippets.is_empty());
         assert!(made.fields.iter().any(|f| f.field == "looks" && f.value.as_deref() == Some("Paperback")));
         let session = &history.sessions[0];
-        assert_eq!((session.device.as_str(), session.added_words, session.reverted), ("Laptop", 4, "no"));
+        assert_eq!((session.device.as_str(), session.added_words, session.reverted), ("Laptop", 4, RevertedState::No));
         let shown = vault.snippets("Rain", &session.changes, false, 4000).unwrap();
-        assert_eq!(texts(&shown, "added"), ["The rain had stopped."]);
+        assert_eq!(texts(&shown, SegmentKindView::Added), ["The rain had stopped."]);
 
         let milestone = history.milestones[0].id.clone();
         assert_eq!((history.milestones[0].name.as_str(), history.milestones[0].deleted), ("Draft 1", false));
@@ -700,17 +732,17 @@ mod tests {
 
         let preview = vault.preview_revert("Rain", &first, later + 2000).unwrap();
         assert!(!preview.nothing);
-        assert_eq!(texts(&preview.goes, "removed"), ["The rain had ", "."], "without its dependents, \"eased\" stays");
+        assert_eq!(texts(&preview.goes, SegmentKindView::Removed), ["The rain had ", "."], "without its dependents, \"eased\" stays");
         assert_eq!(preview.dependents.len(), 1, "\"eased\", from the later sitting");
         assert_eq!(preview.dependents[0].device, "Laptop");
-        assert_eq!(texts(&preview.dependents[0].snippets, "removed"), ["eased"]);
+        assert_eq!(texts(&preview.dependents[0].snippets, SegmentKindView::Removed), ["eased"]);
 
         let state = vault.edit("Rain", vec![Op::Revert { changes: first.clone(), dependents: true }], later + 3000).unwrap();
         assert!(state.patches.iter().any(|p| p.insert.is_empty()), "the editor is told to take it out");
         assert_eq!(vault.with_work("Rain", 0, |w, _| Ok(w.text())).unwrap(), "");
 
         let restore = vault.preview_restore("Rain", &first, later + 4000).unwrap();
-        assert_eq!(texts(&restore.back, "added"), ["The rain had eased."]);
+        assert_eq!(texts(&restore.back, SegmentKindView::Added), ["The rain had eased."]);
         assert_eq!(restore.places, 1);
         vault.edit("Rain", vec![Op::Undo], later + 5000).unwrap();
         assert_eq!(vault.with_work("Rain", 0, |w, _| Ok(w.text())).unwrap(), "The rain had eased.");
@@ -725,7 +757,7 @@ mod tests {
         vault.edit("Rain", vec![Op::Comment { from: 22, to: 27, sender: "author".into(), body: "new?".into(), sender_name: None }], 6000).unwrap();
         let preview = vault.preview_return("Rain", &draft, 7000).unwrap();
         assert!(!preview.nothing);
-        assert_eq!(texts(&SnippetsView { snippets: preview.since.snippets, fields: Vec::new(), replacements: Vec::new() }, "removed"), [" Gulls circled."]);
+        assert_eq!(texts(&SnippetsView { snippets: preview.since.snippets, fields: Vec::new(), replacements: Vec::new() }, SegmentKindView::Removed), [" Gulls circled."]);
         assert_eq!(preview.detached, 1);
         assert!(preview.earlier.is_empty());
         assert!(!preview.preamble);
@@ -748,7 +780,7 @@ Gulls circled.")], later).unwrap();
         assert_eq!(only.sessions.len(), 2, "the later sitting only wrote at the paragraph's end: {:?}", only.sessions);
         let first = &only.sessions[0];
         let clipped = vault.snippets("Rain", &first.changes, true, later + 3000).unwrap();
-        assert_eq!(texts(&clipped, "plain").concat() + &texts(&clipped, "added").concat(), "The rain had stopped.
+        assert_eq!(texts(&clipped, SegmentKindView::Plain).concat() + &texts(&clipped, SegmentKindView::Added).concat(), "The rain had stopped.
 ");
 
         // Revert from the filtered view: only that paragraph's text goes.
@@ -786,7 +818,7 @@ Gulls grey circled.");
 
         let history = vault.history("Rain", 50, false, 6000).unwrap();
         let notice = &history.notices[0];
-        assert_eq!((notice.kind, notice.device.as_str(), notice.quote.as_str()), ("overlap", "Laptop", "cd"), "the later Move took what both moved");
+        assert_eq!((notice.kind, notice.device.as_str(), notice.quote.as_str()), (NoticeKind::Overlap, "Laptop", "cd"), "the later Move took what both moved");
         assert!(notice.other_device.is_some());
         assert_eq!(notice.places.len(), 1);
 

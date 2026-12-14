@@ -8,7 +8,6 @@
 // The Work in front stays the one being written: the Side panel, the Chapter list, the counts
 // and undo are never about the Work being read. Find and replace finds here too (never replaces).
 
-import { invoke } from "@tauri-apps/api/core";
 import { backend } from "./backend";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
@@ -16,20 +15,14 @@ import { standardKeymap } from "@codemirror/commands";
 import { storyElements, type ElementInfo } from "./elements";
 import { paragraphs } from "./paragraphview";
 import { commentClasses, commentHighlights, rangesOf, setHighlights, type CommentOptions } from "./comments";
-import { inclusions, inclusionsOf, readOnlyInclusions, setInclusions, workBeingDragged, type InclusionView } from "./inclusions";
+import { inclusions, inclusionsOf, readOnlyInclusions, setInclusions, workBeingDragged } from "./inclusions";
+import type { InclusionView } from "./bindings/InclusionView";
 import { findExtension } from "./find";
 import { entriesIn } from "./chapters";
 import { viewExtension } from "./tabs";
-import type { CommentHighlight } from "./sync";
-
-/** What a Device remembers about the Reading panel (device.rs `ReadingPlace`). */
-export type ReadingPlace = { work: string; identity: string | null; top: number };
-
-/** What Rust read (vault/reading.rs `Reading`). */
-type Reading =
-  | { kind: "unchanged" }
-  | { kind: "text"; id: string; name: string; identity: string | null; stamp: string; text: string; inclusions: InclusionView[]; highlights: CommentHighlight[]; elements: string[] }
-  | { kind: "unreadable"; id: string; name: string; identity: string | null; reason: string };
+import type { CommentHighlight } from "./bindings/CommentHighlight";
+import type { Reading } from "./bindings/Reading";
+import type { ReadingPlace } from "./bindings/ReadingPlace";
 
 export type ReadingHooks = {
   /** The editor of the Work's tab, if it's open here (null otherwise). */
@@ -259,7 +252,7 @@ export class ReadingPanel {
     }
     let reading: Reading;
     try {
-      reading = await invoke<Reading>("read_work", { work: id, identity: this.identity, known: this.stamp || null });
+      reading = await backend.read_work({ work: id, identity: this.identity, known: this.stamp || null });
     } catch (e) {
       this.hooks.error(String(e));
       return;

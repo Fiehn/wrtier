@@ -2,7 +2,7 @@
 // after each pause in typing, and taken in again when it changes on disk (another editor,
 // another Device) while nothing typed here is waiting to be saved.
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 import { Annotation } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
@@ -19,7 +19,7 @@ export const libraryPath = (id: string) => (id.startsWith("library:") ? id.slice
 export class LibraryFile {
   /** Typed here and not saved yet. */
   private dirty = false;
-  private timer: number | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   view: EditorView | null = null;
 
   constructor(readonly path: string, private readonly error: (message: string) => void) {}
@@ -32,7 +32,7 @@ export class LibraryFile {
   edited() {
     this.dirty = true;
     clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => void this.flush(), SAVE_MS);
+    this.timer = setTimeout(() => void this.flush(), SAVE_MS);
   }
 
   /** Saves now whatever is waiting. */
@@ -41,7 +41,7 @@ export class LibraryFile {
     if (!this.dirty || !this.view) return;
     this.dirty = false;
     try {
-      await invoke("write_library", { path: this.path, text: this.view.state.doc.toString() });
+      await backend.write_library({ path: this.path, text: this.view.state.doc.toString() });
     } catch (e) {
       this.dirty = true;
       this.error(`${this.path} couldn't be saved: ${e}`);
@@ -56,7 +56,7 @@ export class LibraryFile {
     if (this.dirty || !this.view) return true;
     let text: string;
     try {
-      text = await invoke<string>("read_library", { path: this.path });
+      text = await backend.read_library({ path: this.path });
     } catch {
       return false;
     }

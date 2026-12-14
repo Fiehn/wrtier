@@ -2,21 +2,25 @@
 // tab in the background still takes in changes from other Devices) and its own undo; one is
 // shown at a time.
 
-import { invoke } from "@tauri-apps/api/core";
 import { Compartment, EditorState, Transaction, type Text } from "@codemirror/state";
 import { EditorView, dropCursor, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, type ViewUpdate } from "@codemirror/view";
 import { history, historyKeymap, standardKeymap } from "@codemirror/commands";
 import { LibraryFile, fromDisk, libraryId } from "./libraryfile";
 import { storyElements, type ElementInfo } from "./elements";
 import { atEveryLine, paragraphs, proseOf } from "./paragraphview";
-import { WorkSync, type WorkState } from "./sync";
+import { WorkSync } from "./sync";
+import { backend } from "./backend";
+import type { Layout } from "./bindings/Layout";
+import type { OpenedWork } from "./bindings/OpenedWork";
+import type { WorkState } from "./bindings/WorkState";
 import { formattedView } from "./formatted";
 import { typstColouring } from "./colouring";
 import { toggleMarkup } from "./shortcuts";
 import { dragToMove } from "./dragging";
 import { completions } from "./completion";
 import { commentClasses, commentHighlights, pendingRange, rangesOf, setHighlights, setPending, type CommentOptions } from "./comments";
-import type { CommentOp, HistoryOp, ImageOp, CommentHighlight } from "./sync";
+import type { CommentOp, HistoryOp, ImageOp } from "./sync";
+import type { CommentHighlight } from "./bindings/CommentHighlight";
 import { imageWidgets, pictureDrops, pictures, type Pictures } from "./images";
 import { bindings, COMMANDS, withKey, type CommandId } from "./keys";
 import { chaptersIn, wordsWithoutTitles, type IncludedEntry, type MoveOp } from "./chapters";
@@ -24,15 +28,12 @@ import { readProse, type Prose } from "./prose";
 import { sessionTints, setTints } from "./sessiontints";
 import { makesMarks, modExtensions, type Mod, type ModContext } from "./mods";
 import { dismissKey, marks, openCardAt, openCardAtCursor, setDismissed, stepMark, type Mark, type MarkCounts } from "./marks";
-import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion, rawInclusions, readerOf, setInclusions, workDrops, type InclusionView, type Reader } from "./inclusions";
+import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion, rawInclusions, readerOf, setInclusions, workDrops, type Reader } from "./inclusions";
+import type { InclusionView } from "./bindings/InclusionView";
 import { findExtension } from "./find";
-
-export type OpenedWork = { id: string; name: string; text: string; problems: { path: string; reason: string }[]; notice: string | null };
 
 /** A Style library file to open in a tab. */
 export type OpenedLibraryFile = { path: string; title: string; text: string };
-
-export type Layout = { tabs: string[]; active: string | null; cursors: Record<string, number> };
 
 /** What the rest of the page does for the tabs. */
 export type TabEvents = {
@@ -170,7 +171,7 @@ class Tab {
     try {
       await this.sync.idle();
       const asked = this.view.state.doc;
-      const views = await invoke<InclusionView[]>("get_inclusions", { id: this.sync.id });
+      const views = await backend.get_inclusions({ id: this.sync.id });
       this.hasInclusions = views.length > 0 || this.view.state.doc.toString().includes(INCLUSION);
       // Typed meanwhile (or patched from Rust): they're asked for again next time rather than
       // put in the wrong place. (The answer can come after a later edit's: it runs off the main thread.)
@@ -425,7 +426,7 @@ class Tab {
       void (async () => {
         try {
           await this.sync.idle();
-          await invoke("settle_split", { id: this.sync.id, at });
+          await backend.settle_split({ id: this.sync.id, at });
           await this.refreshInclusions(tabs.events);
         } catch (err) {
           tabs.events.error(String(err));
@@ -930,7 +931,7 @@ export class Tabs {
     await tab.idle();
     if (!tab.isWork) return; // a library file: saved, nothing more
     try {
-      const state = await invoke<WorkState>("leave_work", { id: tab.sync.id });
+      const state = await backend.leave_work({ id: tab.sync.id });
       tab.state = state;
       if (tab === this.front) this.show(tab);
     } catch (e) {
@@ -945,7 +946,7 @@ export class Tabs {
     await tab.idle();
     if (tab.isWork) {
       try {
-        await invoke(how === "close" ? "close_work" : "discard_work", { id: tab.sync.id });
+        await (how === "close" ? backend.close_work : backend.discard_work)({ id: tab.sync.id });
       } catch (e) {
         this.events.error(String(e));
       }
@@ -1060,8 +1061,8 @@ export class Tabs {
     if (tab === this.front) this.show(tab);
   }
 
-  /** Where each tab's cursor is, for remembering. */
-  layout(): Layout {
+  /** The tabs and where each one's cursor is, for remembering (the Reading panel adds its own). */
+  layout(): Omit<Layout, "reading"> {
     const cursors: Record<string, number> = {};
     for (const tab of this.open) cursors[tab.id] = tab.view.state.selection.main.head;
     return { tabs: this.open.map((t) => t.id), active: this.active, cursors };
@@ -1108,7 +1109,7 @@ export class Tabs {
       text.textContent = `${tab.name} was moved to the trash on another Device. Nothing is saved until you choose.`;
       el.append(text,
         button("Restore it", async () => {
-          const restored = await invoke<string>("restore_open", { id });
+          const restored = await backend.restore_open({ id });
           if (restored !== id) this.renamed(id, restored);
           tab.state = tab.state && { ...tab.state, moved: null };
           this.show(tab);
@@ -1122,7 +1123,7 @@ export class Tabs {
         button("Save as a new Work…", async () => {
           const name = await this.events.askName("What should the new Work be called?", `${tab.name} (saved)`);
           if (!name) return;
-          const work = await invoke<OpenedWork>("save_as_new", { id, name });
+          const work = await backend.save_as_new({ id, name });
           await this.close(id, "discard");
           await this.add(work);
         }),

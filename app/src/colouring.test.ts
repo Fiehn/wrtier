@@ -1,7 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
-
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { coloursForTests, decorationsFor, pieceToColour, setColoursForTests } from "./colouring";
 
 /** The coloured stretches in `state`, as [text, class]. */

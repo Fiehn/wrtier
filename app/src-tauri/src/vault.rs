@@ -1638,8 +1638,8 @@ mod tests {
 
         // Compared: the Author's lines against the newer ones.
         let lines = library::compare_default(dir.path(), "styles/Book text.typ").unwrap();
-        assert!(lines.iter().any(|l| l.kind == "mine" && l.text == "// Mine."), "{lines:?}");
-        assert!(lines.iter().any(|l| l.kind == "newer" && l.text.starts_with("#set text")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.kind == crate::library::LineKind::Mine && l.text == "// Mine."), "{lines:?}");
+        assert!(lines.iter().any(|l| l.kind == crate::library::LineKind::Newer && l.text.starts_with("#set text")), "{lines:?}");
 
         // Kept: not offered again, and the file is untouched.
         vault.keep_default("styles/Book text.typ", 4000).unwrap();

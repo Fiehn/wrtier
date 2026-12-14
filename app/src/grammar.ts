@@ -8,13 +8,10 @@
 // and links left out. Where something was left out between two words, Harper sees a space, and
 // nothing Harper finds across that place is marked: a Suggestion there would edit the code.
 
+import type { Fix } from "./bindings/Fix";
+import type { Found } from "./bindings/Found";
 import type { Mark, MarkLevel, MarkSuggestion } from "./marks";
 import { BREAK, type Passage, type ReadEdit } from "./prose";
-
-/** What Harper found in a passage (grammar.rs `Found`): `from`..`to` in the text it was sent. */
-export type Found = { from: number; to: number; rule: string; kind: string; message: string; suggestions: Fix[] };
-/** Replace what's found with `text`, insert `text` after it, or remove it. */
-export type Fix = { kind: "replace" | "insert" | "remove"; text: string };
 
 /** Harper's kinds of finding, as the three kinds of Mark (GLOSSARY.md). */
 const MISTAKES = new Set(["Typo", "Spelling", "Repetition", "BoundaryError", "Eggcorn", "Malapropism"]);

@@ -7,7 +7,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import { history, historyKeymap, standardKeymap } from "@codemirror/commands";
 import { formattedView } from "./formatted";
 import { dismissKey, marks, setDismissed } from "./marks";
-import type { DismissedMark } from "./sync";
+import type { DismissedMark } from "./bindings/DismissedMark";
 
 export type AnnotationAnswer =
   | { kind: "save"; body: string }
@@ -86,7 +86,7 @@ export function askAnnotation(ask: AnnotationAsk): Promise<AnnotationAnswer | nu
             // The Work's Mods check it as a passage of its own. A dismissal holds while it's
             // open: an Annotation's text has no characters of the Work's to keep it on.
             ask.mods ? [marks({ dismiss: (mark) => {
-              dismissed.push({ key: dismissKey(mark), ranges: [[mark.from, mark.to]] });
+              dismissed.push({ key: dismissKey(mark), ranges: [[mark.from, mark.to]], whole: true });
               view?.dispatch({ effects: setDismissed.of([...dismissed]) });
             } }), ask.mods] : [],
             EditorView.contentAttributes.of({ "aria-label": "The Annotation's text", spellcheck: "false" }),

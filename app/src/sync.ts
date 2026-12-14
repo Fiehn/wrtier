@@ -6,151 +6,29 @@
 // way collaborative editors do it. If the two ever disagree, the editor takes the History's text,
 // fitting whatever is still waiting around it the same way.
 
-import { invoke } from "@tauri-apps/api/core";
 import { Annotation, ChangeSet, Text, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
+import { backend } from "./backend";
 import { INCLUSION } from "./inclusions";
-
-// The same shapes as the Rust side's (work.rs).
-type Origin = "input" | "undo" | "redo";
-type Op =
-  | { op: "cursor"; pos: number }
-  | { op: "type"; from: number; to: number; text: string; origin: Origin }
-  | { op: "delete"; from: number; to: number; origin: Origin }
-  | { op: "paste"; from: number; to: number; text: string }
-  | { op: "cut"; from: number; to: number }
-  | { op: "move"; from: number; to: number; at: number }
-  | { op: "undo" }
-  | { op: "redo" }
-  | { op: "sync" }
-  | { op: "highlights" }
-  | { op: "tints" }
-  | { op: "dismiss"; from: number; to: number; key: string }
-  | { op: "dismissed" }
-  | { op: "locate"; first: string; last: string | null }
-  | { op: "stretch"; from: number; to: number }
-  | { op: "include"; at: number; work: string; chapter: number | null }
-  | { op: "replace"; edits: { from: number; to: number; text: string }[]; find: string; with: string; count: number; annotations?: { id: string; body: string }[] }
-  | CommentOp
-  | HistoryOp
-  | ImageOp;
+import type { CommentHighlight } from "./bindings/CommentHighlight";
+import type { DismissedMark } from "./bindings/DismissedMark";
+import type { Op } from "./bindings/Op";
+import type { Origin } from "./bindings/Origin";
+import type { Tint } from "./bindings/Tint";
+import type { WorkState } from "./bindings/WorkState";
 
 /** Something done from the History tab: one Revert each, which Ctrl+Z can take back. Sent in
  *  order with the typing; Rust closes the open burst first, and answers with patches. */
-export type HistoryOp =
-  | { op: "revert"; changes: string[]; dependents: boolean }
-  | { op: "restore"; changes: string[] }
-  | { op: "returnTo"; milestone: string; keep: string[] };
+export type HistoryOp = Extract<Op, { op: "revert" | "restore" | "returnTo" }>;
 
 /** Something done to the Work's Images (ADR 0021): one action each, which Ctrl+Z takes back. Sent
  *  in order with the typing, like a History action (a rename rewrites the text, so Rust answers
  *  with patches). A picture is kept in the Work first (`pick_image`, `keep_image_bytes`), by hash. */
-export type ImageOp =
-  | { op: "setImage"; name: string; hash: string }
-  | { op: "renameImage"; from: string; to: string }
-  | { op: "deleteImage"; name: string };
+export type ImageOp = Extract<Op, { op: "setImage" | "renameImage" | "deleteImage" }>;
 
 /** Something done to Comments. Sent in order with the typing; Rust closes the open burst first. */
-export type CommentOp =
-  | { op: "comment"; from: number; to: number; sender: string; body: string }
-  | { op: "workComment"; sender: string; body: string }
-  /** On one of the Work's Annotations as a whole (ADR 0020); `quote`: what of its text it's about. */
-  | { op: "annotationComment"; annotation: string; quote: string; sender: string; body: string }
-  | { op: "reply"; comment: string; sender: string; body: string }
-  | { op: "editComment"; id: string; body: string }
-  | { op: "setCommentSender"; id: string; sender: string }
-  | { op: "resolve"; id: string; resolved: boolean }
-  | { op: "deleteComment"; id: string };
-
-type Patch = { from: number; to: number; insert: string };
-
-/** A Reply, as the Comments panel shows it (work.rs `CommentReply`). */
-export type CommentReply = {
-  id: string;
-  sender: string;
-  name: string;
-  colour: string;
-  body: string;
-  timeMs: number;
-  /** The other version of its body, if two Devices edited it without seeing each other. */
-  otherBody: string | null;
-};
-
-/** A Comment: its highlight, and what the Comments panel shows (work.rs `CommentHighlight`). Positions are UTF-16, in the editor's text. */
-export type CommentHighlight = {
-  id: string;
-  /** Empty: the Comment is detached, or a Work comment. */
-  ranges: [number, number][];
-  /** A Work comment: on the Work as a whole, with no text and no quote. */
-  onWork: boolean;
-  /** On one of the Work's Annotations as a whole (its ID), with no text; while that's deleted, `annotationGone`. */
-  onAnnotation?: string | null;
-  annotationGone?: boolean;
-  sender: string;
-  name: string;
-  /** A colour slot, "author" or "unknown". */
-  colour: string;
-  body: string;
-  resolved: boolean;
-  /** The text it was attached to, as selected; empty for a Work comment. */
-  quote: string;
-  timeMs: number;
-  replies: CommentReply[];
-  otherBody: string | null;
-};
-
-/** The text one of the newest Sessions wrote (work.rs `Tint`): "Colour text by Session". */
-export type Tint = {
-  /** UTF-16, in the editor's text. */
-  ranges: [number, number][];
-  /** 0 for the newest Session (the strongest tint), then 1, 2... */
-  rank: number;
-  device: string;
-  timeMs: number;
-};
-
-export type WorkState = {
-  len: number;
-  patches: Patch[];
-  burst: string | null;
-  saveError: string | null;
-  textFileProblem: string | null;
-  recoveryProblem: string | null;
-  /** Goes up each time something changed outside the app: the editor then asks to take it in. */
-  outside: number;
-  /** What taking it in brought (only in the answer to that request). */
-  tookIn: string | null;
-  syncProblem: string | null;
-  /** The Work's History moved away underneath the tab (on another Device). */
-  moved: Whereabouts | null;
-  /** A Style it uses changed in the Style library since the Work recorded it. */
-  styleNotice: string | null;
-  /** How many Changes the History holds: when it goes up, the highlights are asked for again. */
-  changes: number;
-  /** How many Merge notices the History tab shows: "History (n)". */
-  notices: number;
-  /** The Comments' highlights (in the answer to a batch that asked for them). */
-  highlights: CommentHighlight[] | null;
-  /** The newest Sessions' text (in the answer to a batch that asked for it). */
-  tints: Tint[] | null;
-  /** Where a `locate`'s characters are (only in the answer to a batch with one); null: not shown any more. */
-  located?: [number, number] | null;
-  /** The text a "History of this text" picked, quoted (only in the answer to that); null: nothing there. */
-  stretch?: string | null;
-  /** Where the Dismissed Marks are (in the answer to a batch that asked for them). */
-  dismissed: DismissedMark[] | null;
-};
-
-/** A Dismissed Mark (ADR 0018, work.rs `DismissedMark`): its "<mod>/<rule>", where what's left of its characters is, and whether all are. */
-export type DismissedMark = {
-  key: string;
-  ranges: [number, number][];
-  /** Every one of its characters is still there (for exact dismissals, marks.ts); taken as true when left out. */
-  whole?: boolean;
-};
-
-export type Whereabouts = { kind: "renamed"; to: string } | { kind: "trashed" } | { kind: "gone" } | { kind: "diverged" };
+export type CommentOp = Extract<Op, { op: "comment" | "workComment" | "annotationComment" | "reply" | "editComment" | "setCommentSender" | "resolve" | "deleteComment" }>;
 
 /** Labels the editor's own changes from Rust, so they aren't sent back. */
 export const fromHistory = Annotation.define<boolean>();
@@ -502,7 +380,7 @@ export class WorkSync {
     const undone = items.some((item) => item.kind === "edit" && item.origin === "undo");
     this.inFlight = true;
     try {
-      const state = await invoke<WorkState>("edit", { id: this.id, ops: items.flatMap(toOps) });
+      const state = await backend.edit({ id: this.id, ops: items.flatMap(toOps) });
       this.receive(state, len, undone, items);
     } catch (e) {
       for (const item of items) if (item.kind === "locate" || item.kind === "stretch") item.answer(null);
@@ -599,7 +477,7 @@ export class WorkSync {
    */
   private async resync() {
     try {
-      const { text, state } = await invoke<{ text: string; state: WorkState }>("work_text", { id: this.id });
+      const { text, state } = await backend.work_text({ id: this.id });
       // (Anything typed while waiting was queued too, so it's fitted along with the rest.)
       const first = this.queue.find((item) => item.kind === "edit");
       const base = first?.kind === "edit" ? first.before : this.view.state.doc;

@@ -5,18 +5,11 @@
 // view whose content changed are drawn again. When the Work doesn't compile, the last pages
 // that did stay, faded, under a bar with the first error.
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
+import type { Compiled } from "./bindings/Compiled";
+import type { MilestoneInfo } from "./bindings/MilestoneInfo";
+import type { Spot } from "./bindings/Spot";
 import { PageZoom } from "./zoom";
-
-// The same shapes as the Rust side's (typeset.rs).
-type PageSize = { width: number; height: number };
-type PagePicture = { hash: string; svg: string | null };
-type Problem = { message: string; hints: string[]; from: number | null; to: number | null; line: number | null };
-/** A spot on the pages: the page (from 0), and points from its top left. */
-type Spot = { page: number; x: number; y: number };
-type JumpTo = { kind: "text"; at: number } | { kind: "pages"; spot: Spot };
-export type Milestone = { id: string; name: string; timeMs: number };
-type Compiled = { pages: PageSize[]; stale: boolean; errors: Problem[]; warnings: Problem[]; deviceFonts: string[]; ms: number };
 
 /** What the rest of the page does for the preview. */
 export type PreviewHooks = {
@@ -29,7 +22,7 @@ export type PreviewHooks = {
   /** The Work's Looks, in its Preamble's order. */
   looksOf(id: string): Promise<string[]>;
   /** The Work's Milestones, oldest first. */
-  milestonesOf(id: string): Promise<Milestone[]>;
+  milestonesOf(id: string): Promise<MilestoneInfo[]>;
   error(message: string): void;
 };
 
@@ -82,8 +75,8 @@ export class PagePreview {
   /** The Look the pages are in: picked here, remembered on this Device for each Work. */
   private look: string | null = null;
   /** The Milestone shown instead of the Work as it is now (null: now). Its pages are read-only. */
-  private milestone: Milestone | null = null;
-  private milestones: Milestone[] = [];
+  private milestone: MilestoneInfo | null = null;
+  private milestones: MilestoneInfo[] = [];
 
   /** The pages' name on the Rust side: the Work's, or the Work at a Milestone's. */
   private get key(): string | null {
@@ -156,7 +149,7 @@ export class PagePreview {
 
   private async jump(work: string, page: number, x: number, y: number) {
     try {
-      const to = await invoke<JumpTo | null>("preview_jump", { id: work, page, x, y });
+      const to = await backend.preview_jump({ id: work, page, x, y });
       if (!to || work !== this.work) return;
       if (to.kind === "text") this.hooks.reveal(work, to.at, to.at);
       else this.scrollTo(to.spot, true);
@@ -178,7 +171,7 @@ export class PagePreview {
     const at = this.hooks.cursorOf(work);
     if (at === null) return;
     try {
-      const spot = await invoke<Spot | null>("preview_locate", { id: work, at });
+      const spot = await backend.preview_locate({ id: work, at });
       if (work !== this.work || !this.follows) return;
       if (spot) this.scrollTo(spot, false);
       else this.mark.remove();
@@ -294,7 +287,7 @@ export class PagePreview {
   /** The Work's Milestones changed (one was named): the picker offers them. */
   async milestonesChanged(work: string | null) {
     if (work !== this.work) return;
-    let list: Milestone[] = [];
+    let list: MilestoneInfo[] = [];
     if (work) {
       try {
         list = await this.hooks.milestonesOf(work);
@@ -320,8 +313,8 @@ export class PagePreview {
   /** A Work's tab closed: its pages aren't needed any more. */
   forget(work: string) {
     if (work === this.work) this.show(null);
-    invoke("forget_preview", { id: work }).catch(() => {});
-    for (const m of this.milestones) invoke("forget_preview", { id: `${work}@${m.id}` }).catch(() => {});
+    backend.forget_preview({ id: work }).catch(() => {});
+    for (const m of this.milestones) backend.forget_preview({ id: `${work}@${m.id}` }).catch(() => {});
   }
 
   private compileSoon(delay: number) {
@@ -340,7 +333,7 @@ export class PagePreview {
     this.running = true;
     try {
       await this.hooks.settled(work);
-      const compiled = await invoke<Compiled>("compile_preview", { id: work, look: this.look, milestone: this.milestone?.id ?? null });
+      const compiled = await backend.compile_preview({ id: work, look: this.look, milestone: this.milestone?.id ?? null });
       if (key === this.key) this.showCompiled(compiled);
     } catch (e) {
       if (key === this.key) this.hooks.error(String(e));
@@ -409,10 +402,11 @@ export class PagePreview {
 
   private async draw(page: Page, index: number) {
     const key = this.key;
+    if (key === null) return; // no Work shown: there's nothing to draw
     const generation = this.generation;
     page.drawing = true;
     try {
-      const picture = await invoke<PagePicture>("preview_page", { id: key, page: index, known: page.drawn });
+      const picture = await backend.preview_page({ id: key, page: index, known: page.drawn });
       if (key !== this.key || this.pages[index] !== page) return;
       page.checked = generation;
       if (picture.svg === null) return; // the same as the one shown

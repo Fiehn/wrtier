@@ -5,14 +5,15 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { CountedWork } from "./countline";
 import { countsLine } from "./counts";
-import type { AnnotationShown } from "./footnotes";
-import { INCLUSION, inclusions, readerOf, setInclusions, type InclusionView } from "./inclusions";
+import type { NoteShown } from "./bindings/NoteShown";
+import { INCLUSION, inclusions, readerOf, setInclusions } from "./inclusions";
+import type { InclusionView } from "./bindings/InclusionView";
 
-const rain = (at: number, text = "The rain had stopped.", annotations: AnnotationShown[] = []): InclusionView => ({
-  at, work: "Rain", label: "Rain", text, missing: null, language: "en", whole: true, starts: 0, comments: [], annotations,
+const rain = (at: number, text = "The rain had stopped.", annotations: NoteShown[] = []): InclusionView => ({
+  at, work: "Rain", label: "Rain", chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations,
 });
 
-const note = (id: string, at: number, body: string, mine: boolean): AnnotationShown => ({
+const note = (id: string, at: number, body: string, mine: boolean): NoteShown => ({
   id, owner: mine ? "me" : "truant", ownerLabel: mine ? "Book" : "Truant", mine, at, ranges: [[at - 4, at]], body, quote: "word", notes: [],
 });
 

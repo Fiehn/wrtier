@@ -1,48 +1,52 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { backend } from "./backend";
 import { redo, undo } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
-import { type WorkState } from "./sync";
-import { Tabs, type OpenedWork } from "./tabs";
+import { Tabs } from "./tabs";
 import type { Folder } from "./tree";
 import { showMenu, type MenuItem } from "./menu";
-import { PagePreview, type Milestone } from "./preview";
-import { LibraryPanel, type CompareLine, type LibraryItem, type Offer } from "./library";
+import { PagePreview } from "./preview";
+import { LibraryPanel } from "./library";
+import type { CompareLine } from "./bindings/CompareLine";
+import type { LibraryItem } from "./bindings/LibraryItem";
+import type { Offer } from "./bindings/Offer";
 import { libraryId, libraryPath } from "./libraryfile";
 import { PreambleDialog } from "./preambledialog";
-import type { Reviewer } from "./reviewers";
 import { SidePanel, type PanelTab } from "./sidepanel";
 import { CommentsPanel } from "./commentspanel";
-import { FootnotesPanel, type DetachedRow } from "./footnotespanel";
+import { FootnotesPanel } from "./footnotespanel";
 import { MarksPanel } from "./markspanel";
 import { ProsePanel } from "./prosepanel";
 import { analyst as proseAnalyst } from "./prosemod";
-import { ImagesPanel, sizeText, type ImageRow, type ImagesView, type PastPicture } from "./imagespanel";
+import { ImagesPanel, sizeText } from "./imagespanel";
+import type { ImageRow } from "./bindings/ImageRow";
+import type { PastPicture } from "./bindings/PastPicture";
 import { imageLine } from "./images";
+import type { KeptPicture } from "./bindings/KeptPicture";
 import { findAnnotation, insertFootnote } from "./footnotes";
 import { askAnnotation } from "./annotationdialog";
 import { inclusionsOf } from "./inclusions";
-import { HistoryPanel, type ComparisonView, type HistoryView, type RestorePreview, type ReturnPreview, type RevertPreview, type SnippetsView } from "./historypanel";
+import { HistoryPanel } from "./historypanel";
 import { COMMANDS, keyLabel, withKey, type CommandId } from "./keys";
 import { ensureFilesAccess, onAndroid } from "./android";
 import { PhoneLayout } from "./phone";
 import { PanelSizes, setFramed } from "./panelsizes";
 import { openMods } from "./modsdialog";
-import { inUse, modExtensions, modNamed, noSettings, type ModContext, type ModSettings, type ModsState } from "./mods";
+import { inUse, modExtensions, modNamed, noSettings, type ModContext } from "./mods";
+import type { ModSettings } from "./bindings/ModSettings";
+import type { Mods } from "./bindings/Mods";
 import { LEVEL_NAMES, type MarkCounts, type MarkLevel } from "./marks";
 import { ChapterList } from "./chapterlist";
 import { CountLine } from "./countline";
-import type { ChapterChoice } from "./inclusions";
 import { SyncPanel } from "./syncpanel";
 import { UpdateDialog } from "./updates";
 import { UninstallDialog } from "./uninstall";
 import { FindBar } from "./findbar";
-import { FindInVault, type TextForFinding, type VaultWork } from "./findinvault";
+import { FindInVault, type VaultWork } from "./findinvault";
 import { ReadingPanel } from "./reading";
 import { $, act, ask, askText, clearError, confirmAsk, offer, onUpdatesAsked, showError, showProblems, SYMBOLS, symbolButton, wireCloseButtons, closeDialogsOnClickOutside } from "./ui";
 import { PreambleActions } from "./preambleactions";
-import { VaultBrowser, type Entry } from "./vaultbrowser";
+import { VaultBrowser } from "./vaultbrowser";
+import type { Entry } from "./bindings/Entry";
 import { MovingWorks } from "./movingworks";
 import { AppKeys } from "./appkeys";
 import { SettingsDialog } from "./settingsdialog";
@@ -147,7 +151,7 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
   cursorMenu: (id, x, y, included) => showMenu(x, y, cursorMenu(id, included)),
   longPressSelects: onAndroid,
   stopRule: (id, mark) => act(async () => {
-    await invoke("set_mod_setting", { scope: "work", id, key: `${mark.mod}.rule.${mark.rule}`, value: "off" });
+    await backend.set_mod_setting({ scope: "work", id, key: `${mark.mod}.rule.${mark.rule}`, value: "off" });
     await refreshMods(id);
   }),
   markCounts: (id, counts) => {
@@ -166,7 +170,7 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
     }
     const set = (next: string[]) => act(async () => {
       await tabs.settled(id);
-      await invoke("set_inclusion_styles", { id, at, styles: next });
+      await backend.set_inclusion_styles({ id, at, styles: next });
       tabs.refreshInclusionsOf(id);
     });
     showMenu(x, y, [
@@ -228,7 +232,7 @@ const preview = new PagePreview($("preview-bar"), $("preview-pages"), $<HTMLSele
   },
   cursorOf: (id) => tabs.cursorOf(id),
   looksOf: async (id) => (await backend.get_preamble({ id })).preamble.looks,
-  milestonesOf: (id) => invoke<Milestone[]>("get_milestones", { id }),
+  milestonesOf: (id) => backend.get_milestones({ id }),
   error: showError,
 });
 
@@ -236,12 +240,12 @@ const preview = new PagePreview($("preview-bar"), $("preview-pages"), $<HTMLSele
 
 const historyPanel = new HistoryPanel($("history-list"), {
   work: () => (tabs.activeIsWork ? tabs.active : null),
-  load: (work, limit, filtered) => invoke<HistoryView>("get_history", { id: work, limit, filtered }),
-  snippets: (work, changes, filtered) => invoke<SnippetsView>("get_snippets", { id: work, changes, filtered }),
-  compare: (work, from, to) => invoke<ComparisonView>("compare_versions", { id: work, from, to }),
-  previewRevert: (work, changes) => invoke<RevertPreview>("preview_revert", { id: work, changes }),
-  previewRestore: (work, changes) => invoke<RestorePreview>("preview_restore", { id: work, changes }),
-  previewReturn: (work, milestone) => invoke<ReturnPreview>("preview_return", { id: work, milestone }),
+  load: (work, limit, filtered) => backend.get_history({ id: work, limit, filtered }),
+  snippets: (work, changes, filtered) => backend.get_snippets({ id: work, changes, filtered }),
+  compare: (work, from, to) => backend.compare_versions({ id: work, from, to }),
+  previewRevert: (work, changes) => backend.preview_revert({ id: work, changes }),
+  previewRestore: (work, changes) => backend.preview_restore({ id: work, changes }),
+  previewReturn: (work, milestone) => backend.preview_return({ id: work, milestone }),
   act: (work, op) => {
     clearError();
     tabs.history(work, op);
@@ -252,15 +256,15 @@ const historyPanel = new HistoryPanel($("history-list"), {
   },
   nameMilestone: (work) => preambleActions.nameMilestone(work),
   renameMilestone: async (work, milestone, name) => {
-    tabs.status(work, await invoke<WorkState>("rename_milestone", { id: work, milestone, name }));
+    tabs.status(work, await backend.rename_milestone({ id: work, milestone, name }));
     await preview.milestonesChanged(work);
   },
   setMilestoneDeleted: async (work, milestone, deleted) => {
-    tabs.status(work, await invoke<WorkState>("set_milestone_deleted", { id: work, milestone, deleted }));
+    tabs.status(work, await backend.set_milestone_deleted({ id: work, milestone, deleted }));
     await preview.milestonesChanged(work);
   },
   dismissNotice: async (work, key) => {
-    tabs.status(work, await invoke<WorkState>("dismiss_notice", { id: work, key }));
+    tabs.status(work, await backend.dismiss_notice({ id: work, key }));
   },
   openPreamble: (work) => act(() => preambleActions.editPreamble(work)),
   error: showError,
@@ -311,12 +315,12 @@ const footnotesPanel = new FootnotesPanel($("footnotes-list"), {
     view.focus();
   },
   openAnnotation: (work, annotation, owner) => openAnnotation(work, annotation, owner),
-  detached: (work) => invoke<DetachedRow[]>("detached_annotations", { id: work }),
+  detached: (work) => backend.detached_annotations({ id: work }),
   deleteAnnotations: (work, ids) => act(async () => {
     const what = ids.length === 1 ? "this Detached annotation" : `these ${ids.length} Detached annotations`;
     if (!(await confirmAsk(`Delete ${what}? Undo brings each back.`, "Delete"))) return;
     await tabs.settled(work);
-    for (const annotation of ids) await invoke("delete_annotation", { id: work, annotation });
+    for (const annotation of ids) await backend.delete_annotation({ id: work, annotation });
     annotationsChanged(work);
   }),
   available: (has, now) => {
@@ -349,7 +353,7 @@ function annotateIncluded(id: string, included: { at: number; from: number; to: 
     const answer = await askAnnotation({ title: `Annotation on “${clipped(included.quote.replace(/\s+/g, " "))}”`, quote: "", body: "", editable: true, existing: false, mods: annotationMods(id) });
     if (answer?.kind !== "save" || !answer.body.trim()) return;
     await tabs.settled(id);
-    await invoke("annotate", { id, at: included.at, from: included.from, to: included.to, body: answer.body });
+    await backend.annotate({ id, at: included.at, from: included.from, to: included.to, body: answer.body });
     annotationsChanged(id);
   });
 }
@@ -380,12 +384,12 @@ function openAnnotation(id: string, annotation: string, owner: string) {
     await tabs.settled(id);
     if (answer.kind === "save") {
       if (!answer.body.trim()) {
-        if (await confirmAsk("Delete this Annotation? Undo brings it back.", "Delete")) await invoke("delete_annotation", { id, annotation });
+        if (await confirmAsk("Delete this Annotation? Undo brings it back.", "Delete")) await backend.delete_annotation({ id, annotation });
       } else {
-        await invoke("set_annotation", { id, annotation, body: answer.body });
+        await backend.set_annotation({ id, annotation, body: answer.body });
       }
     } else if (answer.kind === "delete") {
-      await invoke("delete_annotation", { id, annotation });
+      await backend.delete_annotation({ id, annotation });
     } else if (answer.kind === "comment") {
       openTab("comments");
       await commentsPanel.startAddingAnnotation(id, annotation, note.body);
@@ -393,7 +397,7 @@ function openAnnotation(id: string, annotation: string, owner: string) {
     } else if (answer.kind === "annotate") {
       const more = await askAnnotation({ title: `Annotation on ${whose}note`, quote: note.body, body: "", editable: true, existing: false, mods: annotationMods(id) });
       if (more?.kind !== "save" || !more.body.trim()) return;
-      await invoke("annotate_annotation", { id, owner, on: annotation, body: more.body });
+      await backend.annotate_annotation({ id, owner, on: annotation, body: more.body });
     }
     annotationsChanged(id);
   });
@@ -412,9 +416,6 @@ function annotationsChanged(id: string) {
 }
 
 // ---- Images (ADR 0021) ----
-
-/** A picture kept in the Work, ready to be given to an Image (vault/images.rs `KeptPicture`). */
-type KeptPicture = { hash: string; name: string; kind: string; size: number; clash: string | null; otherName: string; same: boolean };
 
 // The Images tab: offered only while the Work in front (or a Work it includes) has an Image.
 const imagesPanel = new ImagesPanel($("images-list"), {
@@ -436,7 +437,7 @@ const imagesPanel = new ImagesPanel($("images-list"), {
     await imagesChanged(work);
   }),
   deletePast: (work, image, past) => deletePastPictures(work, image, past),
-  openPast: (work) => act(() => invoke("open_past_pictures", { id: work })),
+  openPast: (work) => act(() => backend.open_past_pictures({ id: work })),
   openWork: (work) => act(() => openWork(work)),
   pictures: (work, pictures) => tabs.setPictures(work, pictures),
   available: (has, now) => {
@@ -489,7 +490,7 @@ async function placeImage(id: string, kept: KeptPicture, pos: number | null): Pr
 function insertImage(id: string) {
   act(async () => {
     if (tabs.includedSelectionOf(id)) throw new Error("An Image can't go in an Inclusion's text: that's changed in its own Work.");
-    const kept = await invoke<KeptPicture | null>("pick_image", { id });
+    const kept = await backend.pick_image({ id });
     if (kept) await placeImage(id, kept, null);
   });
 }
@@ -500,7 +501,7 @@ function dropPictures(id: string, files: File[], pos: number) {
     let at = pos;
     for (const file of files) {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const kept = await invoke<KeptPicture>("keep_image_bytes", bytes, { headers: { work: encodeURIComponent(id), name: encodeURIComponent(file.name) } });
+      const kept = await backend.keep_image_bytes({ work: id, name: file.name, bytes });
       const after = await placeImage(id, kept, at);
       if (after !== undefined) at = after;
     }
@@ -510,14 +511,14 @@ function dropPictures(id: string, files: File[], pos: number) {
 /** Replace…: a new picture for an Image. One of another kind renames it (its uses too), as its name says its kind. */
 function replaceImage(id: string, image: ImageRow) {
   act(async () => {
-    const kept = await invoke<KeptPicture | null>("pick_replacement", { id });
+    const kept = await backend.pick_replacement({ id });
     if (!kept) return;
     await tabs.settled(id);
     if (kept.kind === image.kind) {
       tabs.image(id, { op: "setImage", name: image.name, hash: kept.hash });
     } else {
       const name = `${image.name.replace(/\.[^.]+$/, "")}${kept.name.slice(kept.name.lastIndexOf("."))}`;
-      const view = await invoke<ImagesView>("get_images", { id });
+      const view = await backend.get_images({ id });
       if (view.own.some((r) => r.name.toLowerCase() === name.toLowerCase())) {
         throw new Error(`The new picture is a ${kept.kind}, so “${image.name}” would become “${name}”, but there's an Image called that already. Rename one of them first.`);
       }
@@ -554,7 +555,7 @@ function deletePastPictures(id: string, image: ImageRow, past: PastPicture[]) {
       "Delete for good",
     );
     if (!yes) return;
-    await invoke("delete_past_pictures", { id, hashes: past.map((p) => p.hash) });
+    await backend.delete_past_pictures({ id, hashes: past.map((p) => p.hash) });
     imagesPanel.changed(id, true);
   });
 }
@@ -659,12 +660,12 @@ const commentsPanel = new CommentsPanel($("comments-list"), $("comments-new"), {
       return;
     }
     act(async () => {
-      await invoke("comment_in", { work, ops: [op] });
+      await backend.comment_in({ work, ops: [op] });
       if (tabs.active) tabs.refreshInclusionsOf(tabs.active);
     });
   },
   addIncluded: async (work, target, sender, body) => {
-    await invoke("comment_on_inclusion", { id: work, at: target.at, from: target.from, to: target.to, sender, body });
+    await backend.comment_on_inclusion({ id: work, at: target.at, from: target.from, to: target.to, sender, body });
     tabs.refreshInclusionsOf(work);
   },
   show: (work, comment, part) => {
@@ -683,7 +684,7 @@ const commentsPanel = new CommentsPanel($("comments-list"), $("comments-new"), {
   },
   setPending: (work, range) => tabs.setPending(work, range),
   pendingRange: (work) => tabs.pendingRange(work),
-  reviewers: () => invoke<Reviewer[]>("get_reviewers"),
+  reviewers: () => backend.get_reviewers(),
   authorName: async (work) => {
     try {
       const author = (await backend.get_preamble({ id: work })).preamble.author.trim();
@@ -695,7 +696,7 @@ const commentsPanel = new CommentsPanel($("comments-list"), $("comments-new"), {
   newReviewer: async () => {
     const name = await askText("Who is the new Reviewer?", "", "Add", "They're added to the Vault, so they can comment on any Work. Their role and colour can be changed under Reviewers.");
     if (name === null || !name.trim()) return null;
-    return invoke<Reviewer>("add_reviewer", { name, role: "" });
+    return backend.add_reviewer({ name, role: "" });
   },
   showResolved: () => showResolved.checked,
   counted: (open) => {
@@ -812,7 +813,7 @@ function rememberSoon() {
 }
 function remember() {
   if (!browser.isOpen) return;
-  invoke("save_layout", { layout: { ...tabs.layout(), reading: readingPanel.place() } }).catch(showError);
+  backend.save_layout({ layout: { ...tabs.layout(), reading: readingPanel.place() } }).catch(showError);
 }
 
 // ---- The Style library ----
@@ -874,7 +875,7 @@ async function renameLibraryItem(item: LibraryItem) {
   const title = await askText(`Rename the ${what} ${item.title} to:`, item.title, "Rename", hint);
   if (title === null || title.trim() === item.title) return;
   await tabs.settled(libraryId(item.path)); // anything typed in its tab is saved first
-  await invoke("retitle_library", { path: item.path, title });
+  await backend.retitle_library({ path: item.path, title });
   await library.refresh();
   tabs.libraryRetitled(item.path, library.titleOf(item.path));
   await tabs.libraryChanged();
@@ -891,19 +892,19 @@ async function removeLibraryItem(item: LibraryItem) {
   lines.push(`Works that use it keep the copy they recorded of it, so their pages don't change. The file goes to the Vault's .trash folder.`);
   if (!(await confirmAsk(lines.join(" "), "Remove"))) return;
   await tabs.close(libraryId(item.path)); // saved first, then closed
-  await invoke("trash_library", { path: item.path });
+  await backend.trash_library({ path: item.path });
   await library.refresh();
   await preambleActions.refreshElements();
 }
 
 async function openLibraryFile(path: string, title: string = library.titleOf(path)): Promise<void> {
-  const text = await invoke<string>("read_library", { path });
+  const text = await backend.read_library({ path });
   await tabs.addLibrary({ path, title, text });
 }
 
 // The library changed: in a tab here, in another editor, or from another Device. The Page
 // preview uses the library's versions, so it's compiled again too.
-void listen("library-changed", () => {
+backend.on("library-changed", () => {
   library.refresh().then(() => preambleActions.refreshElements()).then(() => findInVault.libraryChanged()).catch(showError);
   void tabs.libraryChanged();
   void preview.preambleChanged(tabs.activeIsWork ? tabs.active : null);
@@ -912,7 +913,7 @@ void listen("library-changed", () => {
 // ---- A Work's Mods ----
 
 /** Each open Work's Mods, as last asked (its own, and which this Device hides). */
-const modsOf = new Map<string, ModsState>();
+const modsOf = new Map<string, Mods>();
 
 /** Is this Mod at work in this Work on this Device? */
 const modInUse = (id: string, mod: string) => inUse(modsOf.get(id) ?? { work: [], newWorks: [], vault: [], hidden: [] }).some((m) => m.id === mod);
@@ -923,7 +924,7 @@ const marking = (id: string) => inUse(modsOf.get(id) ?? { work: [], newWorks: []
 const modSettingsOf = new Map<string, ModSettings>();
 const languageOf = new Map<string, string>();
 
-function setModsOf(id: string, state: ModsState) {
+function setModsOf(id: string, state: Mods) {
   modsOf.set(id, state);
   tabs.setMods(id, inUse(state), modContext(id));
   if (id === tabs.active) showModViews();
@@ -935,7 +936,7 @@ function modContext(id: string): ModContext {
     language: languageOf.get(id) ?? "",
     settings: modSettingsOf.get(id) ?? noSettings(),
     setSetting: (scope, key, value) => act(async () => {
-      await invoke("set_mod_setting", { scope, id: scope === "work" ? id : null, key, value });
+      await backend.set_mod_setting({ scope, id: scope === "work" ? id : null, key, value });
       await refreshMods(scope === "work" ? id : undefined); // the Vault's settings are every Work's
     }),
   };
@@ -947,8 +948,8 @@ async function refreshMods(only?: string) {
     if (only && id !== only) continue;
     try {
       const [mods, settings, { preamble }] = await Promise.all([
-        invoke<ModsState>("get_mods", { id }),
-        invoke<ModSettings>("get_mod_settings", { id }),
+        backend.get_mods({ id }),
+        backend.get_mod_settings({ id }),
         backend.get_preamble({ id }),
       ]);
       // Prose stats are worked out again only if what they're worked out with changed.
@@ -1036,12 +1037,12 @@ function modCommand(id: string, command: CommandId): boolean {
   const name = id.split("/").pop() ?? id;
   if (modsOf.get(id)?.work.includes(mod.id)) {
     offer(`The ${mod.name} is hidden on this device.`, "Show it", async () => {
-      await invoke("set_mod_hidden", { name: mod.id, hidden: false });
+      await backend.set_mod_hidden({ name: mod.id, hidden: false });
       await refreshMods();
     });
   } else {
     offer(`The ${mod.name} isn't on ${name}.`, "Add it", async () => {
-      setModsOf(id, await invoke<ModsState>("set_mod", { id, name: mod.id, on: true }));
+      setModsOf(id, await backend.set_mod({ id, name: mod.id, on: true }));
     });
   }
   return true;
@@ -1088,8 +1089,8 @@ function showModViews(now = false) {
  */
 async function includeIn(into: string, work: string, at: { x: number; y: number }) {
   // Refused before the menu, if it would make a Work include itself.
-  await invoke("check_inclusion", { id: into, work });
-  const chapters = await invoke<ChapterChoice[]>("chapters_of", { work });
+  await backend.check_inclusion({ id: into, work });
+  const chapters = await backend.chapters_of({ work });
   if (chapters.length === 0) {
     tabs.include(into, work, null);
     return;
@@ -1106,7 +1107,7 @@ async function includeIn(into: string, work: string, at: { x: number; y: number 
  * once Rust has said it can be: not if that would make a Work include itself.
  */
 async function includeChecked(into: string, work: string, chapter: number | null, near?: number) {
-  await invoke("check_inclusion", { id: into, work });
+  await backend.check_inclusion({ id: into, work });
   tabs.include(into, work, chapter, near);
 }
 
@@ -1131,7 +1132,7 @@ async function openWork(id: string, cursor?: number, restoring = false) {
   const path = libraryPath(id);
   if (path) return openLibraryFile(path);
   if (tabs.has(id)) return tabs.activate(id);
-  const work = await invoke<OpenedWork>("open_work", { id });
+  const work = await backend.open_work({ id });
   await tabs.add(work, cursor);
   await preambleActions.refreshElements(work.id);
   await refreshMods(work.id);
@@ -1140,7 +1141,7 @@ async function openWork(id: string, cursor?: number, restoring = false) {
 }
 
 // The Rust side's timer closed a burst, saved, or noticed a change from outside.
-void listen<{ id: string; state: WorkState }>("work-status", (event) => tabs.status(event.payload.id, event.payload.state));
+backend.on("work-status", ({ id, state }) => tabs.status(id, state));
 
 // ---- The Vault (vaultbrowser.ts), and moving Works and folders in it (movingworks.ts) ----
 
@@ -1180,7 +1181,7 @@ document.addEventListener("visibilitychange", () => {
     if (!onAndroid) return;
     act(async () => {
       await tabs.idle();
-      for (const { id, state } of await invoke<{ id: string; state: WorkState }[]>("app_hidden")) tabs.status(id, state);
+      for (const { id, state } of await backend.app_hidden()) tabs.status(id, state);
     });
   } else {
     void refreshQuietly();
@@ -1231,7 +1232,7 @@ function vaultWorks(): VaultWork[] {
 /** Shows a match found: its Work in a passing tab if it isn't open, the match selected. */
 async function showFound(id: string, from: number, to: number, focus: boolean) {
   if (!tabs.has(id)) {
-    const work = await invoke<OpenedWork>("open_work", { id });
+    const work = await backend.open_work({ id });
     await tabs.addPassing(work, focus);
     await preambleActions.refreshElements(work.id);
     await refreshMods(work.id);
@@ -1246,7 +1247,7 @@ const findInVault = new FindInVault({
   works: vaultWorks,
   hiddenFolders: () => browser.hiddenCount(),
   openText: (id) => tabs.docOf(id),
-  read: (id, known) => invoke<TextForFinding>("text_for_finding", { id, known }),
+  read: (id, known) => backend.text_for_finding({ id, known }),
   elements: () => library.items.filter((i) => i.kind === "storyElement").map((i) => ({ name: i.name, title: i.title, shownAs: i.shownAs ?? "block", inWork: true })),
   show: showFound,
   openWithFind: async (id, query, match) => {
@@ -1509,7 +1510,7 @@ const settings = new SettingsDialog({ tabs, readingPanel, preview, browser, find
 async function saveEverything() {
   await tabs.idle();
   if (!browser.isOpen) return;
-  for (const { id, state } of await invoke<{ id: string; state: WorkState }[]>("app_hidden")) tabs.status(id, state);
+  for (const { id, state } of await backend.app_hidden()) tabs.status(id, state);
 }
 
 const updates = new UpdateDialog(saveEverything);
@@ -1537,7 +1538,7 @@ titleWatch.observe($("tabbar"), { subtree: true, childList: true, characterData:
 titleWatch.observe($("vault-name"), { subtree: true, childList: true, characterData: true });
 showTitle();
 
-invoke<{ version: string; canUninstall: boolean; canChooseFrame: boolean; nativeFrame: boolean }>("app_info").then(
+backend.app_info().then(
   (info) => {
     $("app-version").textContent = `Wrtier ${info.version}`;
     $("open-uninstall").hidden = !info.canUninstall;
@@ -1549,7 +1550,7 @@ invoke<{ version: string; canUninstall: boolean; canChooseFrame: boolean; native
 // ---- Start ----
 
 window.addEventListener("DOMContentLoaded", () => act(async () => {
-  const { lastVault } = await invoke<{ lastVault: string | null }>("startup");
+  const { lastVault } = await backend.startup();
   // On Android the access can be turned off in Settings while the app is closed.
   if (lastVault && (await ensureFilesAccess())) await browser.open(lastVault);
 }));

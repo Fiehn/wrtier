@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
-import { INCLUSION, inclusions, inclusionsOf, placeInclusion, rawLine, readerAt, readerOf, setInclusions, type InclusionView } from "./inclusions";
+import { INCLUSION, inclusions, inclusionsOf, placeInclusion, rawLine, readerAt, readerOf, setInclusions } from "./inclusions";
+import type { InclusionView } from "./bindings/InclusionView";
 
 const doc = (s: string) => Text.of(s.split("\n"));
 
 const rain = (at: number): InclusionView => ({
-  at, work: "Rain", label: "Rain", text: "The rain had stopped.", missing: null, language: "da", whole: true, starts: 0, comments: [],
+  at, work: "Rain", label: "Rain", chapter: null, text: "The rain had stopped.", missing: null, language: "da", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [],
 });
 
 function withInclusion(text: string, views: InclusionView[]) {

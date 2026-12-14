@@ -113,7 +113,8 @@ pub fn comments(found: Vec<(CommentHighlight, Vec<Range<usize>>)>, shift: usize)
 }
 
 /// A line of the report, and the library file to open to do something about it, if there's one.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[ts(rename = "DocxLine")]
 pub struct Line {
     pub text: String,
     pub open: Option<String>,

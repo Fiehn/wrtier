@@ -13,7 +13,7 @@ interface Bridge {
   installApk(path: string): void;
 }
 
-const bridge = (window as unknown as { WrtierAndroid?: Bridge }).WrtierAndroid;
+const bridge = (globalThis as { WrtierAndroid?: Bridge }).WrtierAndroid;
 
 /** The app is running on Android. */
 export const onAndroid = bridge !== undefined;

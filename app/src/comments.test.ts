@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ChangeSet, EditorState } from "@codemirror/state";
 import { marksForTests, setHighlights } from "./comments";
-import { fitHighlights, type CommentHighlight } from "./sync";
+import { fitHighlights } from "./sync";
+import type { CommentHighlight } from "./bindings/CommentHighlight";
 
 const highlight = (id: string, ranges: [number, number][], resolved = false): CommentHighlight => ({
-  id, ranges, onWork: false, sender: "author", name: "Author", colour: "author", body: "too abrupt?", resolved,
+  id, ranges, onWork: false, onAnnotation: null, annotationGone: false, sender: "author", name: "Author", colour: "author", body: "too abrupt?", resolved,
   quote: "bcd", timeMs: 0, replies: [], otherBody: null,
 });
 

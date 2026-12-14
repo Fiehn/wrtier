@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Where to reach Syncthing's REST API.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "SyncthingConnection")]
 pub struct Connection {
     /// The base URL, such as `http://127.0.0.1:8384`.
     pub address: String,

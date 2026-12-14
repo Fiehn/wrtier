@@ -305,7 +305,7 @@ pub struct Spot {
 }
 
 /// Where a click on the pages leads.
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JumpTo {
     /// A place in the Work's text (UTF-16, as the editor counts); in included text, the
@@ -317,7 +317,7 @@ pub enum JumpTo {
 
 /// Where a place in included text is in the included Work's own text: UTF-16, and its line there
 /// (from 1); `included` when that's in one of its own Inclusions in turn.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IncludedPlace {
     pub at: usize,

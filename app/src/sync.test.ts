@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { EditorState, Text, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-
-const backend = vi.hoisted(() => ({ handle: (_cmd: string, _args: any): Promise<unknown> => Promise.reject(new Error("no backend")) }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: (cmd: string, args: unknown) => backend.handle(cmd, args) }));
-
-import { difference, WorkSync, type WorkState } from "./sync";
+import { memory } from "./backend/memory";
+import { handlers } from "./backend/memory/handlers";
+import type { Op } from "./bindings/Op";
+import { difference, WorkSync } from "./sync";
 import { INCLUSION } from "./inclusions";
 
 /** Something that holds a call until it's let go. */
@@ -15,74 +14,52 @@ function gate() {
   return { shut, open };
 }
 
-/** Just enough of the Rust side (work.rs) to keep a Work's text and answer the editor. */
-class FakeRust {
-  batches: any[][] = [];
-  /** The next batch fails before doing anything. */
-  failNext: string | null = null;
-  /** Holds the next batch (or `work_text`) until opened. */
-  holdEdit: Promise<void> | null = null;
-  holdText: Promise<void> | null = null;
-  workTextFails: string | null = null;
-
-  constructor(public text: string) {
-    backend.handle = (cmd, args) => this.handle(cmd, args);
-  }
-
-  state(extra: Partial<WorkState> = {}): WorkState {
-    return {
-      len: this.text.length, patches: [], burst: null, saveError: null, textFileProblem: null, recoveryProblem: null,
-      outside: 0, tookIn: null, syncProblem: null, moved: null, styleNotice: null, changes: 0, notices: 0,
-      highlights: null, tints: null, dismissed: null, ...extra,
-    };
-  }
-
-  async handle(cmd: string, args: any): Promise<unknown> {
-    if (cmd === "work_text") {
-      const hold = this.holdText;
-      this.holdText = null;
-      await hold;
-      if (this.workTextFails) throw this.workTextFails;
-      return { text: this.text, state: this.state() };
-    }
-    if (cmd !== "edit") throw new Error(`unexpected ${cmd}`);
-    this.batches.push(args.ops);
-    const hold = this.holdEdit;
-    this.holdEdit = null;
+/**
+ * The Work "Rain" in the in-memory Vault, its `edit` and `work_text` answered as Rust would
+ * (the in-memory Vault's own handlers), but held by a gate, or failing, when a test says so.
+ */
+function inMemory(start: string) {
+  memory.vault.texts.Rain = start;
+  const control = {
+    /** The next batch fails before doing anything. */
+    failNext: null as string | null,
+    /** Holds the next batch (or `work_text`) until opened. */
+    holdEdit: null as Promise<void> | null,
+    holdText: null as Promise<void> | null,
+    workTextFails: null as string | null,
+    get text() {
+      return memory.vault.texts.Rain;
+    },
+    /** Every batch sent, failed ones too. */
+    get batches() {
+      return memory.calls("edit").map((call) => call.ops);
+    },
+    /** The ops of one kind sent, in every batch. */
+    ops<K extends Op["op"]>(kind: K) {
+      return control.batches.flat().filter((op): op is Extract<Op, { op: K }> => op.op === kind);
+    },
+  };
+  memory.handle("edit", async (args, vault) => {
+    const hold = control.holdEdit;
+    control.holdEdit = null;
     await hold;
-    if (this.failNext) {
-      const message = this.failNext;
-      this.failNext = null;
+    if (control.failNext) {
+      const message = control.failNext;
+      control.failNext = null;
       throw message;
     }
-    const extra: Partial<WorkState> = {};
-    for (const op of args.ops) {
-      switch (op.op) {
-        case "type":
-        case "paste":
-          this.text = this.text.slice(0, op.from) + op.text + this.text.slice(op.to);
-          break;
-        case "delete":
-        case "cut":
-          this.text = this.text.slice(0, op.from) + this.text.slice(op.to);
-          break;
-        case "include":
-          if (this.text[op.at] !== INCLUSION) throw "there's no Inclusion there to record what it includes";
-          break;
-        case "locate":
-          extra.located = [0, 3];
-          break;
-        case "stretch":
-          extra.stretch = this.text.slice(op.from, op.to);
-          break;
-      }
-    }
-    return this.state(extra);
-  }
-
-  ops(kind: string) {
-    return this.batches.flat().filter((op) => op.op === kind);
-  }
+    const state = await handlers.edit!(args, vault);
+    // Rust finds a locate's characters by their IDs: here they're always the first three.
+    return args.ops.some((op) => op.op === "locate") ? { ...state, located: [0, 3] as [number, number] } : state;
+  });
+  memory.handle("work_text", async (args, vault) => {
+    const hold = control.holdText;
+    control.holdText = null;
+    await hold;
+    if (control.workTextFails) throw control.workTextFails;
+    return handlers.work_text!(args, vault);
+  });
+  return control;
 }
 
 /** A WorkSync on a stand-in for the editor: a real EditorState, with every transaction tracked. */
@@ -104,7 +81,7 @@ function editor(doc: string) {
 
 describe("WorkSync", () => {
   it("sends typing in order, and idle() waits until it has all arrived", async () => {
-    const rust = new FakeRust("The rain had stopped.");
+    const rust = inMemory("The rain had stopped.");
     const { sync, type, text } = editor(rust.text);
     const held = gate();
     rust.holdEdit = held.shut;
@@ -119,11 +96,13 @@ describe("WorkSync", () => {
     expect(sync.isIdle()).toBe(true);
     expect(rust.text).toBe("The cold grey rain had stopped.");
     expect(text()).toBe(rust.text);
-    expect(rust.batches).toHaveLength(2);
+    // The second waited for the first, held, and went in the next batch.
+    expect(rust.batches[0]).toEqual([{ op: "type", from: 4, to: 4, text: "cold ", origin: "input" }]);
+    expect(rust.batches[1]).toContainEqual({ op: "type", from: 9, to: 9, text: "grey ", origin: "input" });
   });
 
   it("keeps a Comment, a locate and typing queued behind a batch that fails, fitted to the History's text", async () => {
-    const rust = new FakeRust("The rain had stopped.");
+    const rust = inMemory("The rain had stopped.");
     const { sync, events, type, text } = editor(rust.text);
     const held = gate();
     rust.holdEdit = held.shut;
@@ -145,7 +124,7 @@ describe("WorkSync", () => {
   });
 
   it("keeps what's typed while it waits for the History's text", async () => {
-    const rust = new FakeRust("The rain had stopped.");
+    const rust = inMemory("The rain had stopped.");
     const { sync, type, text } = editor(rust.text);
     rust.failNext = "Locked.";
     const held = gate();
@@ -161,7 +140,7 @@ describe("WorkSync", () => {
   });
 
   it("keeps the editor's text where it already agreed with the History", async () => {
-    const rust = new FakeRust("The rain had stopped.");
+    const rust = inMemory("The rain had stopped.");
     const { view, sync, type } = editor(rust.text);
     view.dispatch({ selection: { anchor: 12 } });
     await sync.idle();
@@ -173,7 +152,7 @@ describe("WorkSync", () => {
   });
 
   it("drops an Inclusion record whose character never reached the History, and says so", async () => {
-    const rust = new FakeRust("Part one.");
+    const rust = inMemory("Part one.");
     const { sync, events, type, text } = editor(rust.text);
     const held = gate();
     rust.holdEdit = held.shut;
@@ -190,7 +169,7 @@ describe("WorkSync", () => {
   });
 
   it("answers what's waiting and says what was lost when the History's text can't be had", async () => {
-    const rust = new FakeRust("The rain had stopped.");
+    const rust = inMemory("The rain had stopped.");
     const { sync, events, type } = editor(rust.text);
     const held = gate();
     rust.holdEdit = held.shut;
@@ -209,7 +188,7 @@ describe("WorkSync", () => {
   });
 
   it("keeps History actions queued behind a failing batch", async () => {
-    const rust = new FakeRust("abc");
+    const rust = inMemory("abc");
     const { sync, type } = editor(rust.text);
     const held = gate();
     rust.holdEdit = held.shut;

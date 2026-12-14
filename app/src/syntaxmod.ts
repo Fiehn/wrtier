@@ -19,23 +19,17 @@
 // it's how the Author likes to read, not something about one Work; so is how ("syntax.style"):
 // the words' own colour (unset), or a block of colour behind them ("block"), the text as it was.
 
-import { invoke } from "@tauri-apps/api/core";
 import { RangeSetBuilder, StateEffect, type EditorState, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { backend } from "./backend";
+import type { ModSettings } from "./bindings/ModSettings";
+import type { Word } from "./bindings/Word";
 import { isEnglish } from "./dialoguemod";
-import type { ModContext, ModSettings } from "./mods";
+import type { ModContext } from "./mods";
 import { proseOf } from "./paragraphview";
 
 export const SYNTAX = "syntax";
 const TYPE = `${SYNTAX}.type.`;
-
-/** A word and its type where it stands (grammar.rs `Word`): `from`..`to` in the passage as sent; `tag` a Universal POS tag. */
-export type Word = { from: number; to: number; tag: string };
-
-/** What the Mod asks of Harper (Rust; the tests give their own): each passage's words, or null if the language isn't English. */
-export type Tagger = (language: string, paragraphs: string[]) => Promise<Word[][] | null>;
-
-const rust: Tagger = (language, paragraphs) => invoke<Word[][] | null>("word_types", { language, paragraphs });
 
 export type WordTypeId = "noun" | "verb" | "adjective" | "adverb" | "conjunction";
 
@@ -86,8 +80,6 @@ export class WordTypes {
   private known = new Map<string, Word[]>();
   private asking = new Set<string>();
 
-  constructor(private tagger: Tagger = rust) {}
-
   get(text: string): Word[] | undefined {
     return this.known.get(text);
   }
@@ -99,7 +91,7 @@ export class WordTypes {
     for (let i = 0; i < missing.length; i += BATCH) {
       const batch = missing.slice(i, i + BATCH);
       batch.forEach((t) => this.asking.add(t));
-      asked.push(this.tagger(language, batch).then(
+      asked.push(backend.word_types({ language, paragraphs: batch }).then(
         (words) => batch.forEach((t, n) => {
           this.known.set(t, words?.[n] ?? []);
           this.asking.delete(t);

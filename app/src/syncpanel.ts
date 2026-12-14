@@ -5,18 +5,10 @@
 // the dialog's lists more often while it's open. The forms in the dialog (adding a Device,
 // Syncthing's address and key) are never redrawn, so nothing half-typed is lost.
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
 import { dayOf } from "./historypanel";
-
-export type Peer = { id: string; name: string; connected: boolean; completion: number; needItems: number; lastSeen: string | null };
-export type Waiting = { id: string; name: string; offersFolder: boolean };
-export type SyncStatus =
-  | { kind: "notFound"; line: string }
-  | { kind: "notRunning"; line: string; address: string }
-  | { kind: "refused"; line: string; address: string }
-  | { kind: "failed"; line: string; reason: string }
-  | { kind: "notInFolder"; line: string; myId: string }
-  | { kind: "folder"; line: string; state: string; myId: string; folderId: string; folderLabel: string; peers: Peer[]; waiting: Waiting[] };
+import type { Peer } from "./bindings/Peer";
+import type { SyncStatus } from "./bindings/SyncStatus";
 
 /** How often the line is asked for, and the dialog's lists while it's open. */
 const LINE_MS = 5000;
@@ -70,7 +62,7 @@ export class SyncPanel {
 
   constructor(private readonly error: (message: string) => void, private readonly confirm: (text: string, yes: string) => Promise<boolean>) {
     $("sync-status").addEventListener("click", () => void this.show());
-    $("sync-share").addEventListener("click", () => void this.run(() => invoke("share_vault_with_syncthing")));
+    $("sync-share").addEventListener("click", () => void this.run(() => backend.share_vault_with_syncthing()));
     $("sync-copy").addEventListener("click", () => {
       if (this.status && "myId" in this.status) void navigator.clipboard.writeText(this.status.myId).then(() => this.flash("sync-copy", "Copied"));
     });
@@ -80,15 +72,15 @@ export class SyncPanel {
       const name = $<HTMLInputElement>("sync-add-name").value.trim();
       if (!id) return;
       void this.run(async () => {
-        await invoke("share_with_peer", { id, name });
+        await backend.share_with_peer({ id, name });
         $<HTMLInputElement>("sync-add-id").value = "";
         $<HTMLInputElement>("sync-add-name").value = "";
       });
     });
     $("sync-save").addEventListener("click", () => void this.run(() =>
-      invoke("set_syncthing", { address: $<HTMLInputElement>("sync-address").value, apiKey: $<HTMLInputElement>("sync-key").value })));
+      backend.set_syncthing({ address: $<HTMLInputElement>("sync-address").value, apiKey: $<HTMLInputElement>("sync-key").value })));
     $("sync-forget").addEventListener("click", () => void this.run(async () => {
-      await invoke("set_syncthing", { address: "", apiKey: "" });
+      await backend.set_syncthing({ address: "", apiKey: "" });
       $<HTMLInputElement>("sync-address").value = "";
       $<HTMLInputElement>("sync-key").value = "";
     }));
@@ -117,7 +109,7 @@ export class SyncPanel {
     if (this.asking) return;
     this.asking = true;
     try {
-      this.status = await invoke<SyncStatus>("sync_status");
+      this.status = await backend.sync_status();
     } catch (e) {
       this.status = { kind: "failed", line: "Sync status unavailable", reason: String(e) };
     } finally {
@@ -127,7 +119,7 @@ export class SyncPanel {
   }
 
   private async show() {
-    const manual = await invoke<{ address: string; apiKey: string } | null>("get_syncthing").catch(() => null);
+    const manual = await backend.get_syncthing().catch(() => null);
     $<HTMLInputElement>("sync-address").value = manual?.address ?? "";
     $<HTMLInputElement>("sync-key").value = manual?.apiKey ?? "";
     this.open = true;
@@ -233,7 +225,7 @@ export class SyncPanel {
       accept.title = "Share this Vault with it";
       accept.addEventListener("click", () => void (async () => {
         if (!w.offersFolder && !(await this.confirm(`Share this Vault with “${w.name}” (${w.id})? Only accept a Device you know is yours.`, "Share"))) return;
-        await this.run(() => invoke("share_with_peer", { id: w.id, name: w.name }));
+        await this.run(() => backend.share_with_peer({ id: w.id, name: w.name }));
       })());
       li.append(name, about, accept);
       waiting.append(li);

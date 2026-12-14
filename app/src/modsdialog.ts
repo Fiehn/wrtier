@@ -2,9 +2,11 @@
 // once (to vault.db, not the Work's History, so a Milestone or a Revert never touches it).
 // The Mods for new Works, and the Vault Mods, are in Settings (`fillNewWorkMods`, `fillVaultMods`).
 
-import { invoke } from "@tauri-apps/api/core";
+import { backend } from "./backend";
+import type { ModSettings } from "./bindings/ModSettings";
+import type { Mods } from "./bindings/Mods";
 import { showNote } from "./menu";
-import { MODS, unknownMods, unknownVaultMods, VAULT_MODS, type Mod, type ModSettings, type ModsState } from "./mods";
+import { MODS, unknownMods, unknownVaultMods, VAULT_MODS, type Mod } from "./mods";
 import { SYMBOLS, symbolButton } from "./ui";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -63,13 +65,13 @@ function unknownRows(ids: string[]): HTMLElement[] {
  * Rust saved it (the Work's editor follows at once); `settingsChanged` after a Mod's own
  * setting changed, or its Dismissed Marks were shown again. Resolves when it's closed.
  */
-export async function openMods(id: string, name: string, language: string, changed: (state: ModsState) => void, settingsChanged: () => void): Promise<void> {
+export async function openMods(id: string, name: string, language: string, changed: (state: Mods) => void, settingsChanged: () => void): Promise<void> {
   const dialog = $<HTMLDialogElement>("mods");
   const list = $("mods-list");
   const error = $("mods-error");
   $("mods-heading").textContent = `Mods of ${name}`;
-  let state = await invoke<ModsState>("get_mods", { id });
-  let settings = await invoke<ModSettings>("get_mod_settings", { id });
+  let state = await backend.get_mods({ id });
+  let settings = await backend.get_mod_settings({ id });
   /** Which Mods' own settings are open, kept across a redraw. */
   const open = new Set<string>();
 
@@ -88,9 +90,9 @@ export async function openMods(id: string, name: string, language: string, chang
       });
   };
   const save = (scope: "vault" | "work" | "newWorks", key: string, value: string) =>
-    runSettings(() => invoke<ModSettings>("set_mod_setting", { scope, id: scope === "work" ? id : null, key, value }));
+    runSettings(() => backend.set_mod_setting({ scope, id: scope === "work" ? id : null, key, value }));
 
-  const run = (job: () => Promise<ModsState>) => {
+  const run = (job: () => Promise<Mods>) => {
     error.hidden = true;
     job()
       .then((next) => {
@@ -111,13 +113,13 @@ export async function openMods(id: string, name: string, language: string, chang
       li.className = "mod-row";
       const on = state.work.includes(mod.id);
       const hidden = state.hidden.includes(mod.id);
-      const main = head(mod, checkbox(on, (v) => run(() => invoke<ModsState>("set_mod", { id, name: mod.id, on: v }))), "check mod-name");
+      const main = head(mod, checkbox(on, (v) => run(() => backend.set_mod({ id, name: mod.id, on: v }))), "check mod-name");
       const hide = document.createElement("label");
       hide.className = "check here";
       hide.title = "This device leaves it out in every Work that has it. Other devices still use it.";
       hide.append(
         // Rust answers without a Work here: this Work's Mods are as they were.
-        checkbox(hidden, (v) => run(async () => ({ ...(await invoke<ModsState>("set_mod_hidden", { name: mod.id, hidden: v })), work: state.work }))),
+        checkbox(hidden, (v) => run(async () => ({ ...(await backend.set_mod_hidden({ name: mod.id, hidden: v })), work: state.work }))),
         " Hide on this device",
       );
       li.append(main, hide);
@@ -136,7 +138,7 @@ export async function openMods(id: string, name: string, language: string, chang
         const again = document.createElement("button");
         again.type = "button";
         again.textContent = "Show them again";
-        again.addEventListener("click", () => runSettings(() => invoke<ModSettings>("show_dismissed", { id, name: mod.id })));
+        again.addEventListener("click", () => runSettings(() => backend.show_dismissed({ id, name: mod.id })));
         p.append(again);
         li.append(p);
       }
@@ -158,10 +160,10 @@ export async function openMods(id: string, name: string, language: string, chang
  * newer version are named below, greyed.
  */
 export async function fillNewWorkMods(list: HTMLElement): Promise<void> {
-  let state = await invoke<ModsState>("get_mods", { id: null });
-  let settings = await invoke<ModSettings>("get_mod_settings", { id: null });
+  let state = await backend.get_mods({ id: null });
+  let settings = await backend.get_mod_settings({ id: null });
   const save = (scope: "vault" | "work" | "newWorks", key: string, value: string) => {
-    invoke<ModSettings>("set_mod_setting", { scope, id: null, key, value })
+    backend.set_mod_setting({ scope, id: null, key, value })
       .then((next) => {
         settings = next;
         render();
@@ -172,7 +174,7 @@ export async function fillNewWorkMods(list: HTMLElement): Promise<void> {
     const rows = MODS.map((mod) => {
       const li = document.createElement("li");
       const box = checkbox(state.newWorks.includes(mod.id), (on) => {
-        invoke<ModsState>("set_new_work_mod", { name: mod.id, on })
+        backend.set_new_work_mod({ name: mod.id, on })
           .then((next) => {
             state = next;
             render();
@@ -195,9 +197,9 @@ export async function fillNewWorkMods(list: HTMLElement): Promise<void> {
  * The "Mods for the whole Vault" part of Settings: each Vault Mod's switch (for every Device)
  * and "Hide on this device", saved at once. `changed` runs after each change, with what Rust saved.
  */
-export async function fillVaultMods(list: HTMLElement, changed: (state: ModsState) => void): Promise<void> {
-  let state = await invoke<ModsState>("get_mods", { id: null });
-  const save = (job: Promise<ModsState>) => {
+export async function fillVaultMods(list: HTMLElement, changed: (state: Mods) => void): Promise<void> {
+  let state = await backend.get_mods({ id: null });
+  const save = (job: Promise<Mods>) => {
     job
       .then((next) => {
         state = next;
@@ -215,11 +217,11 @@ export async function fillVaultMods(list: HTMLElement, changed: (state: ModsStat
       li.className = "mod-row";
       const on = state.vault.includes(mod.id);
       const hidden = state.hidden.includes(mod.id);
-      const main = head(mod, checkbox(on, (v) => save(invoke<ModsState>("set_vault_mod", { name: mod.id, on: v }))), "check mod-name");
+      const main = head(mod, checkbox(on, (v) => save(backend.set_vault_mod({ name: mod.id, on: v }))), "check mod-name");
       const hide = document.createElement("label");
       hide.className = "check here";
       hide.title = "This device leaves it out. Other devices still use it.";
-      hide.append(checkbox(hidden, (v) => save(invoke<ModsState>("set_mod_hidden", { name: mod.id, hidden: v }))), " Hide on this device");
+      hide.append(checkbox(hidden, (v) => save(backend.set_mod_hidden({ name: mod.id, hidden: v }))), " Hide on this device");
       li.append(main, hide);
       if (on && hidden) li.append(line("muted", "The Vault has it, but this device hides it."));
       return li;

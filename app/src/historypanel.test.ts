@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { dayOf, entries, fieldLine, leftOutLine, libraryLines, moveLine, noticeLine, replacementLine, showMeLabel, wordCounts, type HistoryView, type NoticeView, type SessionRow } from "./historypanel";
+import { dayOf, entries, fieldLine, leftOutLine, libraryLines, moveLine, noticeLine, replacementLine, showMeLabel, wordCounts } from "./historypanel";
+import type { FieldView } from "./bindings/FieldView";
+import type { HistoryView } from "./bindings/HistoryView";
+import type { NoticeView } from "./bindings/NoticeView";
+import type { SessionRow } from "./bindings/SessionRow";
 
 const session = (key: string, endMs: number): SessionRow => ({
   key,
@@ -32,14 +36,14 @@ describe("the History tab", () => {
   });
 
   it("says what a Preamble edit did", () => {
-    const f = { by: "a", change: "a", record: "preamble", field: "title", value: "The Rain", before: "Rain", takenBack: false, library: false, inEffect: true };
+    const f: FieldView = { by: "a", change: "a", record: "preamble", field: "title", value: "The Rain", before: "Rain", takenBack: false, library: false, included: null, inEffect: true };
     expect(fieldLine(f)).toBe("Title: The Rain (was Rain)");
     expect(fieldLine({ ...f, field: "looks", value: "Paperback\nManuscript", before: null })).toBe("Looks: Paperback, Manuscript");
     expect(fieldLine({ ...f, field: "raw", takenBack: true })).toBe("Taken back: Raw Typst edited");
   });
 
   it("says what an Image Change did", () => {
-    const f = { by: "a", change: "a", record: "image/map.png", field: "picture", value: "png 77 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Map.png", before: null, takenBack: false, library: false, inEffect: true };
+    const f = { by: "a", change: "a", record: "image/map.png", field: "picture", value: "png 77 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Map.png", before: null, takenBack: false, library: false, included: null, inEffect: true };
     expect(fieldLine(f)).toBe("Added the Image “Map.png”");
     expect(fieldLine({ ...f, before: "jpg 90 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Map.png" })).toBe("New picture for the Image “Map.png”");
     expect(fieldLine({ ...f, value: "", before: "png 77 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Map.png" })).toBe("Deleted the Image “Map.png”");

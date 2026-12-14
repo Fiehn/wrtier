@@ -9,7 +9,7 @@
 
 import { StateEffect, StateField, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, hoverTooltip } from "@codemirror/view";
-import type { CommentHighlight } from "./sync";
+import type { CommentHighlight } from "./bindings/CommentHighlight";
 
 /** New highlights from Rust, fitted to the editor's text. */
 export const setHighlights = StateEffect.define<CommentHighlight[]>();

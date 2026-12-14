@@ -8,45 +8,14 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import { readProse } from "./prose";
 import { atEveryLine } from "./paragraphview";
 import { asParagraphs, continues, type Paragraphs } from "./paragraphs";
-import type { CommentHighlight } from "./sync";
+import type { CommentHighlight } from "./bindings/CommentHighlight";
 import { isCommand } from "./keys";
-import { footnotesInText, includedNoteCount, includedNotes, type AnnotationShown, type IncludedNote } from "./footnotes";
+import { footnotesInText, includedNoteCount, includedNotes, type IncludedNote } from "./footnotes";
+import type { InclusionView } from "./bindings/InclusionView";
+import type { NoteShown } from "./bindings/NoteShown";
 
 /** The character that stands for an Inclusion (change.rs `INCLUSION`). */
 export const INCLUSION = "￼";
-
-/** An Inclusion as Rust shows it (vault/inclusions.rs `InclusionView`). */
-export type InclusionView = {
-  /** Where its character is in the editor's text (UTF-16). */
-  at: number;
-  /** The included Work's ID in the Vault, to open it; null if it wasn't found. */
-  work: string | null;
-  label: string;
-  /** The included Chapter's title, if it includes one Chapter and it was found. */
-  chapter?: string | null;
-  /** The included text, read-only. */
-  text: string;
-  /** Why it can't be shown, if it can't. */
-  missing: string | null;
-  language: string;
-  /** Where the included Work's Paragraphs end (paragraphs.ts): its text reads by its own setting. */
-  paragraphs?: Paragraphs;
-  whole: boolean;
-  /** Where the included text starts in its own Work (UTF-16): "Go to" opens it there. */
-  starts: number;
-  /** The included Work's Comments on this text (they belong to it, and show in both); ranges in `text`. */
-  comments: CommentHighlight[];
-  /** A new Chapter right after the included one, not included (it was split, or one was put
-   *  after it), until the Author includes it too or dismisses this. */
-  split?: { title: string; at: number } | null;
-  /** Styles given to this Inclusion only. */
-  styles?: string[];
-  /** The Annotations printed in its text (ADR 0020), by this Work and the Works it includes. */
-  annotations?: AnnotationShown[];
-};
-
-/** A Chapter that can be included (vault/inclusions.rs `ChapterChoice`). */
-export type ChapterChoice = { title: string; at: number };
 
 /** The Inclusions as Rust last gave them, for the text as it is now. */
 export const setInclusions = StateEffect.define<InclusionView[]>();
@@ -151,7 +120,7 @@ class IncludedText extends WidgetType {
     if (!v.missing) {
       const words = document.createElement("span");
       words.className = "cm-inclusion-words";
-      const n = readProse(v.text, v.paragraphs ?? "blank").counts().words;
+      const n = readProse(v.text, v.paragraphs).counts().words;
       words.textContent = `${n.toLocaleString()} ${n === 1 ? "word" : "words"}`;
       bar.append(words);
     }
@@ -159,11 +128,11 @@ class IncludedText extends WidgetType {
     const styles = document.createElement("button");
     styles.type = "button";
     styles.className = "cm-inclusion-styles";
-    styles.textContent = v.styles?.length ? `Styles (${v.styles.length})` : "Styles";
-    styles.title = v.styles?.length ? `Its own Styles: ${v.styles.join(", ")}` : "Give it Styles of its own, on top of the Work's Look";
+    styles.textContent = v.styles.length ? `Styles (${v.styles.length})` : "Styles";
+    styles.title = v.styles.length ? `Its own Styles: ${v.styles.join(", ")}` : "Give it Styles of its own, on top of the Work's Look";
     styles.addEventListener("mousedown", (e) => e.preventDefault());
     styles.addEventListener("click", (e) => {
-      box.dispatchEvent(new CustomEvent("wrtier-inclusion-styles", { bubbles: true, detail: { at: v.at, styles: v.styles ?? [], x: e.clientX, y: e.clientY } }));
+      box.dispatchEvent(new CustomEvent("wrtier-inclusion-styles", { bubbles: true, detail: { at: v.at, styles: v.styles, x: e.clientX, y: e.clientY } }));
     });
     if (!readOnly) bar.append(styles);
     if (v.work) {
@@ -258,7 +227,7 @@ export function rawLine(v: InclusionView): string {
   const name = v.work?.split("/").pop() ?? (v.label.split(": ")[0] || "?");
   const args = [typstString(name)];
   if (v.chapter) args.push(`chapter: ${typstString(v.chapter)}`);
-  if (v.styles?.length) args.push(`styles: (${v.styles.map(typstString).join(", ")}${v.styles.length === 1 ? "," : ""})`);
+  if (v.styles.length) args.push(`styles: (${v.styles.map(typstString).join(", ")}${v.styles.length === 1 ? "," : ""})`);
   const line = `#inclusion(${args.join(", ")})`;
   return v.missing ? `${line} // ${v.missing}` : line;
 }
@@ -620,13 +589,13 @@ export function readerOf(state: EditorState, from = 0, to = state.doc.length): R
   for (const v of views) {
     own(at, v.at);
     shown(readAs(v, atLine), v);
-    const walk = (list: AnnotationShown[]) => {
+    const walk = (list: NoteShown[]) => {
       for (const n of list) {
         shown(`\n#footnote[${n.body}]`, v, n.mine);
         walk(n.notes);
       }
     };
-    walk(v.annotations ?? []);
+    walk(v.annotations);
     at = v.at + 1;
   }
   own(at, to);

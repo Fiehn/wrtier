@@ -3,44 +3,24 @@
 // Device, per Vault), Works are shaded pills, and a right-click gives what can be done with one
 // (its Preamble… and Mods… are also in the tab row, for the Work in front). Works selected with Ctrl+click become a Collection.
 
-import { invoke } from "@tauri-apps/api/core";
-import type { Tabs, Layout, OpenedWork } from "./tabs";
+import { backend } from "./backend";
+import type { Tabs } from "./tabs";
 import { buildTree, folderOf, foldersOf, hiddenFolderAt, withoutHidden, type Folder } from "./tree";
 import { movedFolders, type Movable } from "./vaultmoves";
 import { showMenu, type MenuItem } from "./menu";
 import { colourOf, COLOURS } from "./reviewers";
-import { vaultModInUse, type ModsState } from "./mods";
+import { vaultModInUse } from "./mods";
 import { endWorkDrag, startWorkDrag } from "./inclusions";
-import type { ReadingPanel, ReadingPlace } from "./reading";
+import type { ReadingPanel } from "./reading";
 import type { LibraryPanel } from "./library";
 import type { PhoneLayout } from "./phone";
 import type { SyncPanel } from "./syncpanel";
 import type { PreambleActions } from "./preambleactions";
 import { FOLDER_DRAG } from "./movingworks";
-import { $, act, actionButton, ask, askText, clearError, confirmAsk, FOLDER_HINT, showError, showProblems, small, symbol, SYMBOLS, type SyncProblem } from "./ui";
-
-// The same shapes as the Rust side's (vault.rs, lib.rs).
-type VaultOpened =
-  | { status: "notAVault" }
-  | { status: "opened"; root: string; name: string; deviceName: string | null; suggestedName: string };
-
-/** One of this Device's Known Vaults (GLOSSARY.md), as the Rust core lists them. */
-export type KnownVault = { path: string; name: string; found: boolean; open: boolean };
-
-type EntryKind =
-  | { kind: "work" }
-  | { kind: "newWork" }
-  | { kind: "leftover"; of: string }
-  | { kind: "newer"; version: number }
-  | { kind: "unreadable"; reason: string }
-  | { kind: "blocked"; reason: string };
-
-export type Entry = { id: string; name: string } & EntryKind;
-/** `hidden`: the Hidden folders on this Device (vault/hidden.rs), ones gone from the Vault too. */
-type Listing = { entries: Entry[]; problems: SyncProblem[]; folders: string[]; hidden: string[]; colours: Colours };
-/** The colours of Works (by ID) and folders (by path), each a Reviewer colour slot (vault/colours.rs). */
-export type Colours = { works: Record<string, string>; folders: Record<string, string> };
-type TrashedWork = { id: string; name: string };
+import { $, act, actionButton, ask, askText, clearError, confirmAsk, FOLDER_HINT, showError, showProblems, small, symbol, SYMBOLS } from "./ui";
+import type { Colours } from "./bindings/Colours";
+import type { Entry } from "./bindings/Entry";
+import type { Mods } from "./bindings/Mods";
 
 /** What the Vault browser needs from the rest of the window. */
 export type VaultBrowserDeps = {
@@ -104,7 +84,7 @@ export class VaultBrowser {
   hiddenFolders: string[] = [];
   colours: Colours = { works: {}, folders: {} };
   /** The Vault's Mods as last read: which Vault Mods it has, and which this Device hides. */
-  vaultMods: ModsState | null = null;
+  vaultMods: Mods | null = null;
   private root = "";
   private openFolders = new Set<string>();
 
@@ -137,7 +117,7 @@ export class VaultBrowser {
       e.preventDefault(); // on the Trash's line: it stays open
       e.stopPropagation();
       if (!(await confirmAsk("Delete everything in the trash for good, on every Device? This can't be undone.", "Empty the trash"))) return;
-      await invoke("empty_trash");
+      await backend.empty_trash();
       await this.refresh();
     }));
     // The Vault's name: a menu of the Known Vaults to switch to, and Manage Vaults. With none
@@ -185,7 +165,7 @@ export class VaultBrowser {
     for (;;) {
       await ask($<HTMLDialogElement>("ask-name"));
       try {
-        await invoke("set_device_name", { name: input.value });
+        await backend.set_device_name({ name: input.value });
         return;
       } catch (e) {
         showError(e);
@@ -196,7 +176,7 @@ export class VaultBrowser {
   /** The Vault name's menu: the Known Vaults (the open one ticked, a missing one greyed), then Manage Vaults. */
   private async switchMenu() {
     if (!this.root) return this.deps.manageVaults();
-    const known = await invoke<KnownVault[]>("known_vaults");
+    const known = await backend.known_vaults();
     const box = $("choose-vault").getBoundingClientRect();
     showMenu(box.left, box.bottom + 2, [
       ...known.map((k): MenuItem => ({
@@ -217,20 +197,20 @@ export class VaultBrowser {
     const { tabs, readingPanel, syncPanel, library, phone } = this.deps;
     clearError();
     // Asked before anything closes: saying no leaves the open Vault as it was.
-    const folder = await invoke<{ vault: boolean; files: number }>("vault_folder", { path });
+    const folder = await backend.vault_folder({ path });
     if (!folder.vault) {
       $("ask-create-path").textContent = path;
       $("ask-create-files").textContent = filesLine(folder.files);
       if ((await ask($<HTMLDialogElement>("ask-create"))) !== "yes") return false;
     }
     await this.release();
-    const opened = await invoke<VaultOpened>("open_vault", { path, create: !folder.vault });
+    const opened = await backend.open_vault({ path, create: !folder.vault });
     if (opened.status !== "opened") return false;
     showVault(opened.root, opened.name);
     this.root = opened.root;
     this.vaultName = opened.name;
     // This Device's Syncthing label follows the Vault name (ADR 0022); never in the way.
-    void invoke("follow_vault_name").catch(() => {});
+    void backend.follow_vault_name().catch(() => {});
     this.loadOpenFolders();
     $("vault-actions").hidden = false;
     syncPanel.start();
@@ -240,7 +220,7 @@ export class VaultBrowser {
     $("library").hidden = false;
     await library.refresh();
     // The tabs that were open here last time, each with its cursor where it was.
-    const layout = await invoke<Layout & { reading?: ReadingPlace | null }>("get_layout");
+    const layout = await backend.get_layout();
     for (const id of layout.tabs) {
       try {
         await this.deps.openWork(id, layout.cursors[id], true);
@@ -413,12 +393,12 @@ export class VaultBrowser {
 
   /** Lists the Vault again (as Rust finds it now), and the trash. */
   async refresh() {
-    const listing = await invoke<Listing>("list_works");
+    const listing = await backend.list_works();
     this.entries = listing.entries;
     this.folders = listing.folders;
-    this.hiddenFolders = listing.hidden ?? [];
-    this.colours = listing.colours ?? { works: {}, folders: {} };
-    this.vaultMods = await invoke<ModsState>("get_mods", { id: null });
+    this.hiddenFolders = listing.hidden;
+    this.colours = listing.colours;
+    this.vaultMods = await backend.get_mods({ id: null });
     showProblems(listing.problems);
     const list = $("works");
     list.replaceChildren();
@@ -464,7 +444,7 @@ export class VaultBrowser {
 
   /** Hides a folder in the Vault browser (on every Device, unless this one keeps its own list), or shows it again. */
   async setFolderHidden(path: string, hidden: boolean) {
-    await invoke<string[]>("set_folder_hidden", { path, hidden });
+    await backend.set_folder_hidden({ path, hidden });
     await this.refresh();
     void this.deps.findInVault.refresh(); // its Works are searched again, or no longer
   }
@@ -473,7 +453,7 @@ export class VaultBrowser {
     const id = name ?? (await askText("What's the new Work called?", folder ? `${folder}/` : "", "Create",
       `Leave it blank to name it later: it's called Untitled (1), Untitled (2) and so on. ${FOLDER_HINT}`, "Untitled"));
     if (id === null) return;
-    const created = await invoke<OpenedWork>("create_work", { id });
+    const created = await backend.create_work({ id });
     await this.deps.tabs.add(created);
     await this.deps.preamble.refreshElements(created.id);
     await this.refresh();
@@ -483,7 +463,7 @@ export class VaultBrowser {
     const path = await askText("What's the new folder called?", parent ? `${parent}/` : "", "Create",
       "Put it inside another folder with a slash, e.g. Short stories/Old.");
     if (path === null) return;
-    const made = await invoke<string>("create_folder", { path });
+    const made = await backend.create_folder({ path });
     this.openFoldersOf(foldersOf(`${made}/x`)); // it and the folders it's in
     await this.refresh();
   }
@@ -501,12 +481,12 @@ export class VaultBrowser {
     for (const id of tabs.layout().tabs) {
       if (id.startsWith(`${path}/`)) await tabs.close(id); // saved first
     }
-    await invoke("trash_folder", { path });
+    await backend.trash_folder({ path });
     await this.refresh();
   }
 
   private async deleteLeftover(id: string) {
-    await invoke("delete_leftover", { id });
+    await backend.delete_leftover({ id });
     await this.refresh();
   }
 
@@ -544,7 +524,7 @@ export class VaultBrowser {
           },
           { label: "Preamble…", run: run(() => preamble.editPreamble(entry.id)) },
           { label: "Mods…", run: run(() => editMods(entry.id)) },
-          ...(this.coloursOn() ? [{ label: "Colour…", run: () => this.pickColour(at.x, at.y, this.colours.works[entry.id], (colour) => invoke("set_work_colour", { id: entry.id, colour })) }] : []),
+          ...(this.coloursOn() ? [{ label: "Colour…", run: () => this.pickColour(at.x, at.y, this.colours.works[entry.id], (colour) => backend.set_work_colour({ id: entry.id, colour })) }] : []),
           { label: "Name a Milestone…", run: run(() => preamble.nameMilestone(entry.id)) },
           { label: "Export PDF…", run: run(() => preamble.exportPdf(entry.id)) },
           { label: "Export .docx…", run: run(() => preamble.exportDocx(entry.id)) },
@@ -570,7 +550,7 @@ export class VaultBrowser {
         { label: "Rename folder…", run: run(() => this.renameFolder(path)) },
         ...moveToItem({ kind: "folder", path }, { x: e.clientX, y: e.clientY }),
         { label: "Hide folder", run: run(() => this.setFolderHidden(path, true)) },
-        ...(this.coloursOn() ? [{ label: "Colour…", run: () => this.pickColour(e.clientX, e.clientY, this.colours.folders[path], (colour) => invoke("set_folder_colour", { path, colour })) }] : []),
+        ...(this.coloursOn() ? [{ label: "Colour…", run: () => this.pickColour(e.clientX, e.clientY, this.colours.folders[path], (colour) => backend.set_folder_colour({ path, colour })) }] : []),
         { label: "Move folder to trash", run: run(() => this.trashFolder(path)) },
       ];
     } else {
@@ -591,7 +571,7 @@ export class VaultBrowser {
 
   /** Renames a Work, maybe into another folder: its tab, and its place in a Collection being picked, go along. */
   async moveWork(id: string, name: string): Promise<string> {
-    const renamed = await invoke<string>("rename_work", { id, name });
+    const renamed = await backend.rename_work({ id, name });
     this.deps.tabs.renamed(id, renamed);
     this.picked = pickedAfterRename(this.picked, id, renamed);
     return renamed;
@@ -599,7 +579,7 @@ export class VaultBrowser {
 
   /** Renames a folder, maybe into another: the tabs of Works in it, and the folders open in it, go along. */
   async moveFolder(path: string, name: string): Promise<string> {
-    const moved = await invoke<[string, string][]>("rename_folder", { path, name });
+    const moved = await backend.rename_folder({ path, name });
     for (const [from, to] of moved) this.deps.tabs.renamed(from, to);
     const renamed = folderPath(name);
     this.openFolders = new Set(movedFolders(this.openFolders, path, renamed));
@@ -610,12 +590,12 @@ export class VaultBrowser {
 
   private async trashWork(id: string) {
     await this.deps.tabs.close(id); // saved first
-    await invoke("trash_work", { id });
+    await backend.trash_work({ id });
     await this.refresh();
   }
 
   private async refreshTrash() {
-    const trashed = await invoke<TrashedWork[]>("list_trash");
+    const trashed = await backend.list_trash();
     $("trash").hidden = trashed.length === 0;
     const list = $("trash-list");
     list.replaceChildren();
@@ -627,7 +607,7 @@ export class VaultBrowser {
       name.textContent = work.id;
       name.title = work.id;
       const restore = actionButton("", `Put ${work.id} back`, async () => {
-        await invoke("restore_work", { id: work.id });
+        await backend.restore_work({ id: work.id });
         await this.refresh();
       });
       restore.className = "trash-restore";
@@ -667,7 +647,7 @@ export class VaultBrowser {
     const id = await askText(`A new Collection of ${works.length === 1 ? "1 Work" : `${works.length} Works`}. What's it called?`, folder ? `${folder}/` : "", "Create",
       `It includes ${works.map((w) => w.split("/").pop()).join(", ")}, in that order. ${FOLDER_HINT}`);
     if (id === null) return;
-    const created = await invoke<OpenedWork>("create_collection", { id, works });
+    const created = await backend.create_collection({ id, works });
     this.picked = [];
     await this.deps.tabs.add(created);
     await this.deps.preamble.refreshElements(created.id);

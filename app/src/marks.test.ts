@@ -28,7 +28,7 @@ describe("Marks in an editor", () => {
 
   it("leave out those dismissed, on the same characters for the same rule", () => {
     let s = start().update({ effects: setFound.of([mark(3, 4), mark(20, 21), mark(3, 4, "query", "speaker-change")]) }).state;
-    s = s.update({ effects: setDismissed.of([{ key: "dialogue/comma-before-tag", ranges: [[3, 4]] }]) }).state;
+    s = s.update({ effects: setDismissed.of([{ key: "dialogue/comma-before-tag", ranges: [[3, 4]], whole: true }]) }).state;
     expect(marksOf(s).map((m) => `${m.rule}@${m.from}`)).toEqual(["speaker-change@3", "comma-before-tag@20"]);
     // The Mods look again: still dismissed.
     s = s.update({ effects: setFound.of([mark(3, 4), mark(20, 21)]) }).state;

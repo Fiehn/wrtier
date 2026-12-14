@@ -9,7 +9,8 @@ import type { Extension } from "@codemirror/state";
 import { DialogueChecker, RULES, SPEECH_VERBS, type Finding, type Options, type RuleId } from "./dialogue";
 import { markSources, type Mark } from "./marks";
 import { proseOf } from "./paragraphview";
-import type { ModContext, ModSettings } from "./mods";
+import type { ModSettings } from "./bindings/ModSettings";
+import type { ModContext } from "./mods";
 
 export const DIALOGUE = "dialogue";
 const VERB = `${DIALOGUE}.verb.`;

@@ -8,6 +8,7 @@
 
 import type { EditorState } from "@codemirror/state";
 import { parseMarkup, type Span } from "./markup";
+import type { NoteShown } from "./bindings/NoteShown";
 
 export type FootnoteSpan = Extract<Span, { kind: "footnote" }>;
 
@@ -119,36 +120,18 @@ export function insertFootnote(state: EditorState): { changes: { from: number; i
 
 // ---- Annotations (ADR 0020): notes the Work prints on an Inclusion's text ----
 
-/** An Annotation printed in an Inclusion (vault/annotations.rs `NoteShown`). */
-export type AnnotationShown = {
-  id: string;
-  /** The ID of the Work it belongs to. */
-  owner: string;
-  ownerLabel: string;
-  /** It belongs to the Work in front: it can be changed there. */
-  mine: boolean;
-  /** Where its number goes in the included text (UTF-16). */
-  at: number;
-  /** What it covers there (UTF-16). */
-  ranges: [number, number][];
-  body: string;
-  quote: string;
-  /** The Annotations on it, printed at the end of its footnote. */
-  notes: AnnotationShown[];
-};
-
 /** A note printed in an Inclusion's text: a Footnote written in it, or an Annotation (one on another at its end). */
 export type IncludedNote =
   | { kind: "footnote"; at: number; span: FootnoteSpan; text: string }
-  | { kind: "annotation"; at: number; note: AnnotationShown; on: AnnotationShown | null };
+  | { kind: "annotation"; at: number; note: NoteShown; on: NoteShown | null };
 
 /** The notes printed in an Inclusion's text, in the order they print. */
-export function includedNotes(text: string, annotations: AnnotationShown[] = []): IncludedNote[] {
+export function includedNotes(text: string, annotations: NoteShown[] = []): IncludedNote[] {
   const out: IncludedNote[] = [];
   if (text.includes("#footnote[")) {
     for (const f of footnotesInText(text)) out.push({ kind: "footnote", at: f.from, span: f, text: footnoteText(text, f) });
   }
-  const walk = (n: AnnotationShown, on: AnnotationShown | null) => {
+  const walk = (n: NoteShown, on: NoteShown | null) => {
     out.push({ kind: "annotation", at: n.at, note: n, on });
     for (const child of n.notes) walk(child, n);
   };
@@ -158,15 +141,15 @@ export function includedNotes(text: string, annotations: AnnotationShown[] = [])
 }
 
 /** How many notes an Inclusion prints: its text's Footnotes and the Annotations on it. */
-export function includedNoteCount(v: { text: string; annotations?: AnnotationShown[]; missing?: string | null }): number {
+export function includedNoteCount(v: { text: string; annotations?: NoteShown[]; missing?: string | null }): number {
   if (v.missing) return 0;
-  const count = (list: AnnotationShown[]): number => list.reduce((n, a) => n + 1 + count(a.notes), 0);
+  const count = (list: NoteShown[]): number => list.reduce((n, a) => n + 1 + count(a.notes), 0);
   return footnoteCount(v.text) + count(v.annotations ?? []);
 }
 
 /** An Annotation shown in some Inclusions (those on Annotations too), by its ID and its Work's ("": the Work in front's). */
-export function findAnnotation(views: { annotations?: AnnotationShown[] }[], id: string, owner: string): { note: AnnotationShown; on: AnnotationShown | null } | null {
-  const walk = (list: AnnotationShown[], on: AnnotationShown | null): { note: AnnotationShown; on: AnnotationShown | null } | null => {
+export function findAnnotation(views: { annotations?: NoteShown[] }[], id: string, owner: string): { note: NoteShown; on: NoteShown | null } | null {
+  const walk = (list: NoteShown[], on: NoteShown | null): { note: NoteShown; on: NoteShown | null } | null => {
     for (const n of list) {
       if (n.id === id && (owner ? n.owner === owner : n.mine)) return { note: n, on };
       const inner = walk(n.notes, n);
