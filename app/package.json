@@ -15,7 +15,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "tauri": "tauri",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "measure:keys": "playwright test -c playwright.measure.config.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
