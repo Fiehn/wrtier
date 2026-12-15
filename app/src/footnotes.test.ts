@@ -142,7 +142,7 @@ const note = (id: string, at: number, body: string, mine = true, notes: NoteShow
 /** A Work with one Inclusion showing `text` with `annotations` on it. */
 function withInclusion(doc: string, text: string, annotations: NoteShown[], extra: object[] = []) {
   const at = doc.indexOf(INCLUSION);
-  const view: InclusionView = { at, work: "Rain", label: "Rain", chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations };
+  const view: InclusionView = { at, work: "Rain", label: "Rain", chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations, stamp: 1 };
   const state = EditorState.create({ doc, extensions: [bracketsForTests, inclusions(), findExtension(), ...extra as never[]] });
   return state.update({ effects: setInclusions.of([view]) }).state;
 }

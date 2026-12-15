@@ -38,6 +38,7 @@ export async function pollInclusions(id: string, view: InclusionsEditor, fits: (
   const byPlace = new Map(held.map((v) => [v.at, v]));
   const views: InclusionView[] = answer.map((now) => {
     if (now.kind === "held") {
+      // Only stamps it sent come back held.
       const had = byStamp.get(now.stamp)!;
       return had.at === now.at ? had : { ...had, at: now.at };
     }

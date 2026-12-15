@@ -1151,6 +1151,114 @@ test("a Comment on included text is kept in the Work it comes from, and shown he
   await expect(card).toContainText("A quarter inch.");
 });
 
+test("an included Work changed elsewhere shows its change and its Comments, and only what changed is sent again", async ({ app }) => {
+  await endOf(app, "She walked home.");
+  await app.locator("#works li.work-entry", { hasText: "Zampanò" }).click({ button: "right" });
+  await app.locator("#menu button", { hasText: "Include in Rain…" }).click();
+  await app.locator("#menu button", { hasText: "Chapter: The Navidson Record" }).click();
+  const block = app.locator(".cm-inclusion");
+  await expect(block.locator(".cm-inclusion-text")).toContainText("a quarter inch more inside than out");
+  // Asked again with nothing changed: the editor sends the stamp it holds.
+  await expect.poll(() => onBackend(app, (b) => b.calls("get_inclusions").some((call) => call.held.length === 1)), { timeout: 6000 }).toBe(true);
+  // Zampanò changes in another tab (and gets a Comment there): the poll brings both.
+  await onBackend(app, (b) => {
+    b.vault.texts["Zampanò"] = b.vault.texts["Zampanò"].replace("more inside than out", "more inside than out, again");
+    b.vault.includedComments["Zampanò"] = [{ id: "z1", from: 23, to: 30, sender: "author", body: "Which house?", quote: "It meas", replies: [] }];
+  });
+  await expect(block.locator(".cm-inclusion-text")).toContainText("more inside than out, again", { timeout: 6000 });
+  await expect(block.locator(".cm-comment")).toHaveText("It meas");
+  await app.locator("#panel-toggle").click();
+  await app.locator("#panel-tab-comments").click();
+  await expect(app.locator(".comment-card", { hasText: "Which house?" })).toBeVisible();
+});
+
+/** Rain as a Collection: Zampanò's "The Navidson Record" after "She walked home.", and all of Zampanò after "Morning came slowly.". */
+async function rainIncludingTwice(page: Page) {
+  await seed(page, (vault) => {
+    vault.texts.Rain = vault.texts.Rain.replace("She walked home.", "She walked home.\n￼").replace("Morning came slowly.", "Morning came slowly.\n￼");
+    vault.included.Rain = [{ work: "Zampanò", chapter: 52 }, { work: "Zampanò", chapter: null }];
+  });
+  await page.goto("/");
+  await expect(page.locator(".cm-inclusion")).toHaveCount(2);
+}
+
+/** Notes the Inclusion blocks drawn now, to tell later whether they're the very same ones. */
+const noteBlocks = (page: Page) => page.evaluate(() => {
+  (window as unknown as { blocks: Element[] }).blocks = [...document.querySelectorAll(".cm-inclusion-block")];
+});
+/** For each Inclusion block noted: is it still drawn, and the line it follows. */
+const notedBlocks = (page: Page) => page.evaluate(() => (window as unknown as { blocks: Element[] }).blocks.map((b) => [b.isConnected, b.previousElementSibling?.textContent]));
+
+test("typing in a Collection moves its included texts along without drawing them again", async ({ page }) => {
+  await rainIncludingTwice(page);
+  await noteBlocks(page);
+  // Before, between and after the Inclusions.
+  await endOf(page, "The rain had stopped.");
+  await page.keyboard.type(" Still.");
+  await endOf(page, "Morning came slowly.");
+  await page.keyboard.type(" So slowly.");
+  await endOf(page, "The end.");
+  await page.keyboard.type(" Really.");
+  await expect.poll(() => onBackend(page, (b) => b.vault.texts.Rain)).toContain("The end. Really.");
+  expect(await onBackend(page, (b) => b.vault.texts.Rain)).toContain("She walked home.\n￼\n\n= Two\n\nMorning came slowly. So slowly.\n￼\n");
+  expect(await notedBlocks(page)).toEqual([[true, "She walked home."], [true, "Morning came slowly. So slowly."]]);
+  // Asked for again since (nothing changed): still the same.
+  const asked = await onBackend(page, (b) => b.calls("get_inclusions").length);
+  await expect.poll(() => onBackend(page, (b) => b.calls("get_inclusions").length), { timeout: 6000 }).toBeGreaterThan(asked);
+  expect(await notedBlocks(page)).toEqual([[true, "She walked home."], [true, "Morning came slowly. So slowly."]]);
+  // Folding still folds the one clicked, where it is now.
+  await page.locator(".cm-inclusion").nth(1).locator(".cm-inclusion-fold").click();
+  await expect(page.locator(".cm-inclusion").nth(1).locator(".cm-inclusion-text")).toHaveCount(0);
+  await expect(page.locator(".cm-inclusion").nth(0).locator(".cm-inclusion-text")).toHaveCount(1);
+});
+
+test("a Footnote typed before an Inclusion numbers the notes printed in it on after it", async ({ page }) => {
+  await seed(page, (vault) => {
+    vault.texts["Zampanò"] = vault.texts["Zampanò"].replace("a quarter inch", "a quarter inch#footnote[Exactly.]");
+  });
+  await rainIncludingTwice(page);
+  const numbers = () => page.locator(".cm-inclusion .cm-incl-note").evaluateAll((notes) => notes.map((n) => (n as HTMLElement).dataset.n));
+  await expect.poll(numbers).toEqual(["1", "2"]);
+  await endOf(page, "The rain had stopped.");
+  await page.keyboard.press("Control+Alt+f");
+  await page.keyboard.type("Wet.");
+  await expect.poll(numbers).toEqual(["2", "3"]);
+  // One typed between them: only the later one's.
+  await endOf(page, "Morning came slowly.");
+  await page.keyboard.press("Control+Alt+f");
+  await page.keyboard.type("Slow.");
+  await expect.poll(numbers).toEqual(["2", "4"]);
+});
+
+test("an Inclusion whose character is deleted goes, and the others stay as they were", async ({ page }) => {
+  await rainIncludingTwice(page);
+  await noteBlocks(page);
+  // Its line joined to the one before: shown in that line now.
+  await endOf(page, "She walked home.");
+  await page.keyboard.press("Delete");
+  await expect(page.locator(".cm-line .cm-inclusion")).toHaveCount(1);
+  await page.keyboard.press("Delete");
+  await expect(page.locator(".cm-inclusion")).toHaveCount(1);
+  await expect.poll(() => onBackend(page, (b) => b.vault.texts.Rain)).toContain("She walked home.\n\n= Two");
+  expect((await notedBlocks(page))[1]).toEqual([true, "Morning came slowly."]);
+});
+
+test("Find highlights its matches in included text, as the text around it is typed in", async ({ page }) => {
+  await rainIncludingTwice(page);
+  await line(page, "She walked home.").click();
+  await page.keyboard.press("Control+f");
+  await page.keyboard.type("quarter inch");
+  const found = page.locator(".cm-inclusion .cm-find-match");
+  await expect(found).toHaveText(["quarter inch", "quarter inch"]);
+  await expect(page.locator(".cm-inclusion .cm-find-current")).toHaveCount(1);
+  await endOf(page, "The rain had stopped.");
+  await page.keyboard.type(" Still.");
+  await expect(found).toHaveText(["quarter inch", "quarter inch"]);
+  await page.locator("#find-input").focus();
+  await page.keyboard.press("Escape");
+  await expect(found).toHaveCount(0);
+});
+
 test("a whole included Work shows its own Chapters a level down in the Chapter list", async ({ app }) => {
   await endOf(app, "The end.");
   await app.locator("#works li.work-entry", { hasText: "Zampanò" }).click({ button: "right" });

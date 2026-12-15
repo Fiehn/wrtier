@@ -11,7 +11,7 @@ import { paragraphs } from "./paragraphview";
 import { readerProse, readerProseOf, type ReaderProse } from "./readerprose";
 
 const rain = (at: number, text = "The rain had stopped.", annotations: NoteShown[] = []): InclusionView => ({
-  at, work: "Rain", label: "Rain", chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations,
+  at, work: "Rain", label: "Rain", chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations, stamp: 1,
 });
 
 const note = (id: string, at: number, body: string, mine: boolean): NoteShown => ({

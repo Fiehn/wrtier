@@ -129,7 +129,7 @@ const CHAPTER_TWO = () => ({ from: DOC.indexOf("= Two"), to: DOC.length });
 function withInclusion(): EditorState {
   const view: InclusionView = {
     at: DOC.indexOf(INCLUSION), work: "Storm", label: "Storm", chapter: null, text: "It rained and rained.", missing: null, language: "en", paragraphs: "blank",
-    whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [],
+    whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [], stamp: 1,
   };
   return work(DOC).update({ effects: setInclusions.of([view]) }).state;
 }

@@ -33,6 +33,12 @@ function textOf(vault: Vault, id: string): string {
 /** How many Inclusions come before `at` in the Work's text: the index of the one at `at`. */
 const inclusionIndex = (text: string, at: number) => [...text.slice(0, at)].filter((c) => c === INCLUSION).length;
 
+/** An Inclusion whose character is in `from..to` of the Work's text `t`, about to go, goes with it (as change.rs's). */
+function dropIncluded(vault: Vault, id: string, t: string, from: number, to: number) {
+  const gone = [...t.slice(from, to)].filter((c) => c === INCLUSION).length;
+  if (gone > 0) vault.included[id]?.splice(inclusionIndex(t, from), gone);
+}
+
 function preambleOf(vault: Vault, id: string): PreambleView {
   textOf(vault, id);
   return (vault.preambles[id] ??= {
@@ -71,15 +77,20 @@ function apply(vault: Vault, id: string, op: Op): boolean {
   switch (op.op) {
     case "type":
     case "paste":
+      dropIncluded(vault, id, t, op.from, op.to);
       t = t.slice(0, op.from) + op.text + t.slice(op.to);
       break;
     case "delete":
     case "cut":
+      dropIncluded(vault, id, t, op.from, op.to);
       t = t.slice(0, op.from) + t.slice(op.to);
       break;
     case "replace":
       // Find and replace: word edits in the text as it was, applied last first.
-      for (const e of [...op.edits].sort((x, y) => y.from - x.from)) t = t.slice(0, e.from) + e.text + t.slice(e.to);
+      for (const e of [...op.edits].sort((x, y) => y.from - x.from)) {
+        dropIncluded(vault, id, t, e.from, e.to);
+        t = t.slice(0, e.from) + e.text + t.slice(e.to);
+      }
       break;
     case "move": {
       // `at` is where the text goes, counted in the text before the move.

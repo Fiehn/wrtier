@@ -6,7 +6,7 @@ import type { InclusionView } from "./bindings/InclusionView";
 const doc = (s: string) => Text.of(s.split("\n"));
 
 const rain = (at: number): InclusionView => ({
-  at, work: "Rain", label: "Rain", chapter: null, text: "The rain had stopped.", missing: null, language: "da", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [],
+  at, work: "Rain", label: "Rain", chapter: null, text: "The rain had stopped.", missing: null, language: "da", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [], stamp: 1,
 });
 
 function withInclusion(text: string, views: InclusionView[]) {
@@ -44,6 +44,13 @@ describe("Inclusions in the editor", () => {
     expect(inclusionsOf(state).map((v) => v.at)).toEqual([10]);
     state = state.update({ changes: { from: 10, to: 11 } }).state;
     expect(inclusionsOf(state)).toEqual([]);
+  });
+
+  it("go when their character is deleted, the one right after it staying as it was", () => {
+    const sun = { ...rain(3), work: "Sun", label: "Sun", text: "It was sunny.", stamp: 2 };
+    let state = withInclusion(`A\n${INCLUSION}${INCLUSION}\nB`, [rain(2), sun]);
+    state = state.update({ changes: { from: 2, to: 3 } }).state;
+    expect(inclusionsOf(state)).toEqual([{ ...sun, at: 2 }]);
   });
 
   it("ignore what Rust said about a place that isn't an Inclusion any more", () => {

@@ -57,11 +57,23 @@ describe("asking for a Work's Inclusions again", () => {
     expect(rainNow.stamp).not.toBe(rain.stamp);
     expect(rainNow.text).toBe("The rain had stopped. She went home.");
     expect(rainNow.comments.map((c) => [c.body, c.ranges])).toEqual([["Heavy?", [[4, 8]]]]);
-    expect(memory.calls("get_inclusions").at(-1)).toEqual({ id: "Book", held: [rain.stamp, sun.stamp] });
+    expect(memory.calls("get_inclusions")[1]).toEqual({ id: "Book", held: [rain.stamp, sun.stamp] });
 
     // Only its text changes after that: shown, but the Comments panel isn't redrawn.
     memory.vault.texts.Rain = "The rain had stopped. She went home at last.";
     expect(await pollInclusions("Book", view, always)).toEqual({ count: 2, changed: true, commentsChanged: false });
+  });
+
+  it("dispatches nothing once typing has moved the Inclusions to where Rust finds them too", async () => {
+    book();
+    const view = editor();
+    await pollInclusions("Book", view, always);
+    view.state = view.state.update({ changes: [{ from: 0, insert: "Short " }, { from: view.state.doc.length - 1, insert: "Between.\n" }] }).state;
+    memory.vault.texts.Book = view.state.doc.toString();
+    expect(inclusionsOf(view.state).map((v) => v.at)).toEqual([15, 26]);
+    expect(await pollInclusions("Book", view, always)).toEqual({ count: 2, changed: false, commentsChanged: false });
+    expect(view.dispatch).toHaveBeenCalledTimes(1);
+    expect(memory.calls("get_inclusions")[1].held).toEqual(inclusionsOf(view.state).map((v) => v.stamp));
   });
 
   it("leaves what's shown alone if the text changed while it asked", async () => {

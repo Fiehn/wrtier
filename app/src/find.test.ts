@@ -77,7 +77,7 @@ describe("Find", () => {
 
   it("searches included text as its block shows it, and the Raw view's line instead", () => {
     const view: InclusionView = {
-      at: 5, work: "Rain", label: "Rain: Three", chapter: "Three", text: "= Three\nThe rain had stopped.", missing: null, language: "en", paragraphs: "blank", whole: false, starts: 0, comments: [], split: null, styles: [], annotations: [],
+      at: 5, work: "Rain", label: "Rain: Three", chapter: "Three", text: "= Three\nThe rain had stopped.", missing: null, language: "en", paragraphs: "blank", whole: false, starts: 0, comments: [], split: null, styles: [], annotations: [], stamp: 1,
     };
     const doc = `Rain\n${INCLUSION}\nrain`;
     const withView = (state: EditorState) => state.update({ effects: setInclusions.of([view]) }).state;

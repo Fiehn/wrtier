@@ -8,7 +8,7 @@ import { paragraphs } from "./paragraphview";
 import { readerProse, readerProseOf } from "./readerprose";
 
 const view = (at: number, work: string, text: string): InclusionView => ({
-  at, work, label: work, chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [],
+  at, work, label: work, chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [], stamp: 1,
 });
 
 const doc = `Mine.\n${INCLUSION}\nAnd mine.\n${INCLUSION}`;

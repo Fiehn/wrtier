@@ -9,7 +9,7 @@ import { changingParagraphs, paragraphSettingEffects } from "./paragraphview";
 import { Settling } from "./settling";
 
 const view = (at: number, text: string): InclusionView => ({
-  at, work: "Storm", label: "Storm", chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [],
+  at, work: "Storm", label: "Storm", chapter: null, text, missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [], stamp: 1,
 });
 
 /** A Work's editor state, and a Settling fed each of its transactions. */

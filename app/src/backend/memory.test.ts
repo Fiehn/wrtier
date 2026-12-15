@@ -83,6 +83,16 @@ describe("the in-memory backend", () => {
     expect(memory.calls("edit")[0].ops.map((op) => op.op)).toEqual(["type", "delete"]);
   });
 
+  it("drops an Inclusion whose character an op deletes, as Rust does, and keeps the others", async () => {
+    memory.vault.texts.Rain = "Wet.";
+    memory.vault.texts.Sun = "Dry.";
+    memory.vault.texts.Book = "A\n￼\nB\n￼";
+    memory.vault.included.Book = [{ work: "Rain", chapter: null }, { work: "Sun", chapter: null }];
+    await backend.edit({ id: "Book", ops: [{ op: "delete", from: 1, to: 3 }] });
+    const shown = await backend.get_inclusions({ id: "Book", held: [] });
+    expect(shown.map((v) => [v.at, v.kind === "shown" ? v.text : null])).toEqual([[4, "Dry."]]);
+  });
+
   it("sends an event to every handler listening, with what it carries, and none to a handler that stopped", () => {
     const seen: string[] = [];
     const stop = backend.on("update-progress", ({ done, total }) => seen.push(`a ${done}/${total}`));

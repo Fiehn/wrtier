@@ -28,9 +28,9 @@ import type { Prose } from "./prose";
 import { sessionTints, setTints } from "./sessiontints";
 import { makesMarks, type ModAtWork } from "./mods";
 import { dismissKey, marks, openCardAt, openCardAtCursor, setDismissed, stepMark, type Mark, type MarkCounts } from "./marks";
-import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion, rawInclusions, setInclusions, workDrops } from "./inclusions";
+import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion, rawInclusions, workDrops } from "./inclusions";
+import { pollInclusions } from "./inclusionspoll";
 import { readerProse, readerProseOf, type ReaderProse } from "./readerprose";
-import type { InclusionView } from "./bindings/InclusionView";
 import { findExtension } from "./find";
 import { Settling } from "./settling";
 
@@ -177,26 +177,16 @@ class Tab {
     this.fetchingInclusions = true;
     try {
       await this.sync.idle();
-      const asked = this.view.state.doc;
-      const views = await backend.get_inclusions({ id: this.sync.id });
-      this.hasInclusions = views.length > 0 || this.view.state.doc.toString().includes(INCLUSION);
       // Typed meanwhile (or patched from Rust): they're asked for again next time rather than
       // put in the wrong place. (The answer can come after a later edit's: it runs off the main thread.)
-      if (this.sync.isIdle() && this.view.state.doc === asked) {
-        const before = inclusionsOf(this.view.state);
-        const comments = (list: InclusionView[]) => JSON.stringify(list.map((v) => v.comments));
-        const commentsChanged = comments(before) !== comments(views);
-        const changed = JSON.stringify(before) !== JSON.stringify(views);
-        // Only when something changed (this is asked every 2 s): the Page preview follows, and the
-        // counts, Chapter list and the rest once the Work settles.
-        if (changed) {
-          this.view.dispatch({ effects: setInclusions.of(views) });
-          events.edited(this.sync.id);
-        }
-        // The Comments panel lists their Comments (redrawn only when they change: a redraw
-        // would take the focus from a Reply being written).
-        if (commentsChanged) events.highlights(this.sync.id, this.highlights);
-      }
+      const polled = await pollInclusions(this.sync.id, this.view, () => this.sync.isIdle());
+      this.hasInclusions = polled.count > 0 || this.view.state.doc.toString().includes(INCLUSION);
+      // Set only when something changed (this is asked every 2 s): the Page preview follows, and
+      // the counts, Chapter list and the rest once the Work settles.
+      if (polled.changed) events.edited(this.sync.id);
+      // The Comments panel lists their Comments (redrawn only when they change: a redraw
+      // would take the focus from a Reply being written).
+      if (polled.commentsChanged) events.highlights(this.sync.id, this.highlights);
     } catch (e) {
       events.error(String(e));
     } finally {

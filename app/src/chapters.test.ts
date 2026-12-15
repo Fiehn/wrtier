@@ -126,7 +126,7 @@ describe("Inclusions as a Work's editor counts them for the Chapter list", () =>
     id, owner: mine ? "me" : "truant", ownerLabel: mine ? "Book" : "Truant", mine, at, ranges: [[at - 4, at]], body, quote: "word", notes: [],
   });
   const view = (at: number, over: Partial<InclusionView>): InclusionView => ({
-    at, work: "Zampanò", label: "Zampanò", chapter: null, text: "", missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [], ...over,
+    at, work: "Zampanò", label: "Zampanò", chapter: null, text: "", missing: null, language: "en", paragraphs: "blank", whole: true, starts: 0, comments: [], split: null, styles: [], annotations: [], stamp: 1, ...over,
   });
   const doc = `= Mine\n\nTwo words.\n${INCLUSION}\nAfter it.\n${INCLUSION}\n${INCLUSION}\n`;
   const record = view(19, {

@@ -3,14 +3,16 @@
 // names it, with "Go to" to open that Work; each one folds to just its bar. The character is
 // one unit: the cursor goes before or after it, never inside, and deleting it removes it whole.
 
-import { Facet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
+import { Facet, MapMode, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { readerProseOf } from "./readerprose";
 import { atEveryLine } from "./paragraphview";
 import { asParagraphs, continues, type Paragraphs } from "./paragraphs";
 import type { CommentHighlight } from "./bindings/CommentHighlight";
 import { isCommand } from "./keys";
-import { footnotesInText, includedNoteCount, includedNotes, type IncludedNote } from "./footnotes";
+import { footnoteSpans, includedNoteCount, includedNotes, type IncludedNote } from "./footnotes";
+import { markupSpans } from "./formatted";
+import type { Span } from "./markup";
 import type { InclusionView } from "./bindings/InclusionView";
 import type { NoteShown } from "./bindings/NoteShown";
 
@@ -36,7 +38,7 @@ export type IncludedFind = {
 /** Find and replace's matches in each Inclusion, by its character (find.ts provides them). */
 export const includedFinds = Facet.define<Map<number, IncludedFind>, Map<number, IncludedFind>>({
   combine: (values) => values[0] ?? new Map(),
-  compare: (a, b) => a.size === b.size && [...a].every(([at, f]) => JSON.stringify(f) === JSON.stringify(b.get(at))),
+  compare: (a, b) => a.size === b.size && [...a].every(([at, f]) => sameFinds(f, b.get(at))),
 });
 
 /**
@@ -45,52 +47,76 @@ export const includedFinds = Facet.define<Map<number, IncludedFind>, Map<number,
  */
 export const readOnlyInclusions = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
 
-type Shown = { views: InclusionView[]; folded: number[] };
+/**
+ * The Inclusions shown: each as Rust last gave it (`views`), kept as it is while typing only moves
+ * it, and where its character is now (`at`, one for each). `folded`: where the folded ones' are.
+ */
+type Shown = { views: InclusionView[]; at: number[]; folded: number[] };
 
-/** Only Inclusions whose character is still where they say. */
-function fitting(doc: Text, views: InclusionView[]): InclusionView[] {
-  return views.filter((v) => v.at < doc.length && doc.sliceString(v.at, v.at + 1) === INCLUSION);
-}
+/** Is an Inclusion's character at `at`? */
+const fits = (doc: Text, at: number | null): at is number => at !== null && at < doc.length && doc.sliceString(at, at + 1) === INCLUSION;
 
 const shownField = StateField.define<Shown>({
-  create: () => ({ views: [], folded: [] }),
+  create: () => ({ views: [], at: [], folded: [] }),
   update(value, tr) {
-    let { views, folded } = value;
+    let { views, at, folded } = value;
     if (tr.docChanged) {
       // Typing elsewhere moves them along; one whose character was deleted goes.
-      views = fitting(tr.newDoc, views.map((v) => ({ ...v, at: tr.changes.mapPos(v.at, 1) })));
-      folded = folded.map((at) => tr.changes.mapPos(at, 1));
+      const moved = at.map((p) => tr.changes.mapPos(p, 1, MapMode.TrackAfter));
+      if (!moved.every((p) => fits(tr.newDoc, p))) {
+        views = views.filter((_, i) => fits(tr.newDoc, moved[i]));
+        at = moved.filter((p) => fits(tr.newDoc, p));
+      } else if (moved.some((p, i) => p !== at[i])) at = moved as number[];
+      const foldedNow = folded.map((p) => tr.changes.mapPos(p, 1));
+      if (foldedNow.some((p, i) => p !== folded[i])) folded = foldedNow;
     }
     for (const e of tr.effects) {
-      if (e.is(setInclusions)) views = fitting(tr.newDoc, e.value);
-      if (e.is(toggleFold)) folded = folded.includes(e.value) ? folded.filter((at) => at !== e.value) : [...folded, e.value];
-      if (e.is(unfoldInclusion) && folded.includes(e.value)) folded = folded.filter((at) => at !== e.value);
+      if (e.is(setInclusions)) {
+        views = e.value.filter((v) => fits(tr.newDoc, v.at));
+        at = views.map((v) => v.at);
+      }
+      if (e.is(toggleFold)) folded = folded.includes(e.value) ? folded.filter((p) => p !== e.value) : [...folded, e.value];
+      if (e.is(unfoldInclusion) && folded.includes(e.value)) folded = folded.filter((p) => p !== e.value);
     }
-    return views === value.views && folded === value.folded ? value : { views, folded };
+    return views === value.views && at === value.at && folded === value.folded ? value : { views, at, folded };
   },
 });
 
+/** Two Find states in one Inclusion: the same? */
+function sameFinds(a: IncludedFind | null | undefined, b: IncludedFind | null | undefined): boolean {
+  if (!a || !b) return !a === !b;
+  const pairs = (x: [number, number][], y: [number, number][]) => x.length === y.length && x.every((r, i) => r[0] === y[i][0] && r[1] === y[i][1]);
+  const notes = (x: string[] = [], y: string[] = []) => x.length === y.length && x.every((n, i) => n === y[i]);
+  return pairs(a.ranges, b.ranges) && pairs(a.current ? [a.current] : [], b.current ? [b.current] : [])
+    && notes(a.notes, b.notes) && (a.currentNote ?? null) === (b.currentNote ?? null);
+}
+
+/**
+ * An Inclusion's block. Typing moves it along rather than drawing it again, so it never keeps
+ * where its character is (`v.at` is where it was when Rust gave it): its DOM asks the editor.
+ */
 class IncludedText extends WidgetType {
-  /** `base`: how many notes print before this Inclusion's (its first is numbered `base + 1`). */
-  constructor(readonly v: InclusionView, readonly folded: boolean, readonly finds: IncludedFind | null, readonly base: number) {
+  /**
+   * `base`: how many notes print before this Inclusion's (its first is numbered `base + 1`).
+   * `atLine`: the Work's Paragraph setting, which its Words are counted with.
+   */
+  constructor(readonly v: InclusionView, readonly folded: boolean, readonly finds: IncludedFind | null, readonly base: number, readonly atLine: boolean) {
     super();
   }
 
+  /** The same stamp, the same Inclusion shown (inclusionspoll.ts). */
   eq(other: IncludedText) {
-    const a = this.v;
-    const b = other.v;
-    return this.folded === other.folded && this.base === other.base && JSON.stringify(this.finds) === JSON.stringify(other.finds) && a.label === b.label && a.text === b.text && a.missing === b.missing && a.work === b.work && a.at === b.at
-      && JSON.stringify(a.comments) === JSON.stringify(b.comments) && JSON.stringify(a.split) === JSON.stringify(b.split) && JSON.stringify(a.styles) === JSON.stringify(b.styles)
-      && JSON.stringify(a.annotations) === JSON.stringify(b.annotations);
+    return this.v.stamp === other.v.stamp && this.folded === other.folded && this.base === other.base && this.atLine === other.atLine && sameFinds(this.finds, other.finds);
   }
 
   toDOM(view: EditorView) {
     const v = this.v;
     const readOnly = view.state.facet(readOnlyInclusions);
     const box = document.createElement("div");
+    // Where its character is now.
+    const here = () => view.posAtDOM(box);
     box.className = "cm-inclusion" + (v.missing ? " missing" : "") + (this.folded ? " folded" : "");
     box.contentEditable = "false";
-    box.dataset.at = String(v.at);
     // Focusable, so pressing the mouse in it moves the focus here rather than into the editor:
     // the editor then leaves the selection alone, and the included text can be selected (to
     // copy it, or comment on it).
@@ -111,7 +137,7 @@ class IncludedText extends WidgetType {
     fold.textContent = this.folded ? "▸" : "▾";
     fold.title = this.folded ? "Show the included text" : "Fold to this line";
     fold.addEventListener("mousedown", (e) => e.preventDefault());
-    fold.addEventListener("click", () => view.dispatch({ effects: toggleFold.of(v.at) }));
+    fold.addEventListener("click", () => view.dispatch({ effects: toggleFold.of(here()) }));
     const label = document.createElement("span");
     label.className = "cm-inclusion-label";
     label.textContent = v.label;
@@ -121,7 +147,8 @@ class IncludedText extends WidgetType {
       const words = document.createElement("span");
       words.className = "cm-inclusion-words";
       // Its own text's Words, as the Work reads it (readerprose.ts), not the Annotations printed on it.
-      const reading = readerProseOf(view.state).of(v.at);
+      const at = placeOf(view.state, this);
+      const reading = at === null ? null : readerProseOf(view.state).of(at);
       const n = reading ? reading.prose.counts(0, reading.end).words : 0;
       words.textContent = `${n.toLocaleString()} ${n === 1 ? "word" : "words"}`;
       bar.append(words);
@@ -134,7 +161,7 @@ class IncludedText extends WidgetType {
     styles.title = v.styles.length ? `Its own Styles: ${v.styles.join(", ")}` : "Give it Styles of its own, on top of the Work's Look";
     styles.addEventListener("mousedown", (e) => e.preventDefault());
     styles.addEventListener("click", (e) => {
-      box.dispatchEvent(new CustomEvent("wrtier-inclusion-styles", { bubbles: true, detail: { at: v.at, styles: v.styles, x: e.clientX, y: e.clientY } }));
+      box.dispatchEvent(new CustomEvent("wrtier-inclusion-styles", { bubbles: true, detail: { at: here(), styles: v.styles, x: e.clientX, y: e.clientY } }));
     });
     if (!readOnly) bar.append(styles);
     if (v.work) {
@@ -150,7 +177,7 @@ class IncludedText extends WidgetType {
       bar.append(go);
     }
     box.append(bar);
-    if (v.split && !readOnly) box.append(this.splitNote(v, v.split));
+    if (v.split && !readOnly) box.append(this.splitNote(view, v, v.split));
     if (v.missing) {
       const why = document.createElement("p");
       why.className = "cm-inclusion-missing";
@@ -166,7 +193,7 @@ class IncludedText extends WidgetType {
       text.addEventListener("click", (e) => {
         const mark = (e.target as Element).closest<HTMLElement>("[data-annotation]");
         if (mark) {
-          box.dispatchEvent(new CustomEvent("wrtier-annotation", { bubbles: true, detail: { at: v.at, id: mark.dataset.annotation, owner: mark.dataset.owner } }));
+          box.dispatchEvent(new CustomEvent("wrtier-annotation", { bubbles: true, detail: { at: here(), id: mark.dataset.annotation, owner: mark.dataset.owner } }));
           return;
         }
         const ids: string[] = [];
@@ -188,7 +215,7 @@ class IncludedText extends WidgetType {
   }
 
   /** "Zampanò has a new Chapter after this one, not included", with what to do about it. */
-  private splitNote(v: InclusionView, split: { title: string; at: number }): HTMLElement {
+  private splitNote(view: EditorView, v: InclusionView, split: { title: string; at: number }): HTMLElement {
     const note = document.createElement("div");
     note.className = "cm-inclusion-split";
     const text = document.createElement("span");
@@ -200,7 +227,7 @@ class IncludedText extends WidgetType {
       b.textContent = label;
       b.addEventListener("mousedown", (e) => e.preventDefault());
       b.addEventListener("click", () => {
-        note.dispatchEvent(new CustomEvent("wrtier-split", { bubbles: true, detail: { at: v.at, work: v.work, chapter: include ? split.at : null } }));
+        note.dispatchEvent(new CustomEvent("wrtier-split", { bubbles: true, detail: { at: view.posAtDOM(note), work: v.work, chapter: include ? split.at : null } }));
       });
       note.append(b);
     };
@@ -241,7 +268,7 @@ class RawInclusion extends WidgetType {
   }
 
   eq(other: RawInclusion) {
-    return rawLine(this.v) === rawLine(other.v) && this.v.at === other.v.at && JSON.stringify(this.finds) === JSON.stringify(other.finds);
+    return this.v.stamp === other.v.stamp && sameFinds(this.finds, other.finds);
   }
 
   toDOM() {
@@ -442,41 +469,98 @@ export function includedSelection(view: EditorView): { at: number; from: number;
   const start = place(range.startContainer, range.startOffset);
   const end = place(range.endContainer, range.endOffset);
   if (!start || !end || start.box !== end.box || start.pos >= end.pos) return null;
-  return { at: Number(start.box.dataset.at), from: start.pos, to: end.pos, quote: range.toString() };
+  return { at: view.posAtDOM(start.box), from: start.pos, to: end.pos, quote: range.toString() };
 }
 
-function decorations(state: EditorState): DecorationSet {
-  const { views, folded } = state.field(shownField);
+/** Where the Work's own Footnotes start, in order: from the markup the Formatted view keeps (none without it). */
+const footnoteStarts = new WeakMap<Span[], number[]>();
+function ownFootnotes(state: EditorState): number[] {
+  const spans = markupSpans(state);
+  if (!spans) return [];
+  let starts = footnoteStarts.get(spans);
+  if (!starts) footnoteStarts.set(spans, (starts = footnoteSpans(spans).map((f) => f.from)));
+  return starts;
+}
+
+/**
+ * How the Inclusions are laid out, three numbers each, in the order of their characters: on a line
+ * of its own (1) or not, folded (1) or not, and the number its notes start after. None in the Raw
+ * view, where each is just its line.
+ */
+function layoutOf(state: EditorState, order: number[]): number[] {
+  if (order.length === 0 || state.facet(rawInclusions)) return [];
+  const { views, at, folded } = state.field(shownField);
   const doc = state.doc;
+  // The notes' numbers run on through the Work: its own Footnotes and earlier Inclusions' notes.
+  const own = ownFootnotes(state);
+  const layout: number[] = [];
+  let before = 0;
+  let k = 0;
+  for (const i of order) {
+    const p = at[i];
+    while (k < own.length && own[k] < p) k++;
+    const line = doc.lineAt(p);
+    layout.push(line.from === p && line.to === p + 1 ? 1 : 0, folded.includes(p) ? 1 : 0, before + k);
+    before += includedNoteCount(views[i]);
+  }
+  return layout;
+}
+
+/** The Inclusions' decorations, and how they're laid out (`layoutOf`). */
+type Drawn = { deco: DecorationSet; layout: number[] };
+
+function draw(state: EditorState, order: number[], layout: number[]): Drawn {
+  const { views, at } = state.field(shownField);
   const raw = state.facet(rawInclusions);
   const finds = state.facet(includedFinds);
-  // The notes' numbers run on through the Work: its own Footnotes and earlier Inclusions' notes.
-  const sorted = [...views].sort((a, b) => a.at - b.at);
-  const own = !raw && sorted.length ? footnotesInText(doc.toString()).map((f) => f.from) : [];
-  let before = 0;
-  const ranges = sorted.map((v) => {
-    if (raw) return Decoration.replace({ widget: new RawInclusion(v, finds.get(v.at) ?? null) }).range(v.at, v.at + 1);
-    const base = before + own.filter((f) => f < v.at).length;
-    before += includedNoteCount(v);
-    const line = doc.lineAt(v.at);
+  const atLine = atEveryLine(state);
+  const ranges = order.map((i, j) => {
+    const [v, p] = [views[i], at[i]];
+    if (raw) return Decoration.replace({ widget: new RawInclusion(v, finds.get(p) ?? null) }).range(p, p + 1);
+    const [alone, folded, base] = layout.slice(3 * j, 3 * j + 3);
     // On a line of its own (as Rust puts it): a block. Anywhere else (typed oddly in another
     // editor): inline, so the rest of the line still shows.
-    const alone = line.from === v.at && line.to === v.at + 1;
-    return Decoration.replace({ widget: new IncludedText(v, folded.includes(v.at), finds.get(v.at) ?? null, base), block: alone }).range(v.at, v.at + 1);
+    return Decoration.replace({ widget: new IncludedText(v, folded === 1, finds.get(p) ?? null, base, atLine), block: alone === 1 }).range(p, p + 1);
   });
-  return Decoration.set(ranges);
+  return { deco: Decoration.set(ranges), layout };
 }
 
-const decorationField = StateField.define<DecorationSet>({
-  create: (state) => decorations(state),
-  update(deco, tr) {
-    const same = tr.startState.field(shownField) === tr.state.field(shownField)
-      && tr.startState.facet(rawInclusions) === tr.state.facet(rawInclusions)
-      && tr.startState.facet(includedFinds) === tr.state.facet(includedFinds);
-    return same ? deco.map(tr.changes) : decorations(tr.state);
+/** The Inclusions in the order of their characters (indexes into the field's lists). */
+function inOrder(state: EditorState): number[] {
+  const { views, at } = state.field(shownField);
+  return views.map((_, i) => i).sort((a, b) => at[a] - at[b]);
+}
+
+const decorationField = StateField.define<Drawn>({
+  create(state) {
+    const order = inOrder(state);
+    return draw(state, order, layoutOf(state, order));
   },
-  provide: (field) => [EditorView.decorations.from(field), EditorView.atomicRanges.of((view) => view.state.field(field))],
+  update(drawn, tr) {
+    const [before, now] = [tr.startState, tr.state];
+    const shown = now.field(shownField);
+    const same = shown.views === before.field(shownField).views && !tr.reconfigured && now.facet(includedFinds) === before.facet(includedFinds);
+    if (same && !tr.docChanged && shown.folded === before.field(shownField).folded) return drawn;
+    const order = inOrder(now);
+    const layout = layoutOf(now, order);
+    // Only moved along by typing (the same Inclusions, laid out the same): the decorations are
+    // mapped, and no widget is made again. Otherwise new ones are compared with those drawn
+    // (`eq`), and only those that changed are drawn again.
+    if (same && layout.length === drawn.layout.length && layout.every((n, i) => n === drawn.layout[i])) {
+      return { deco: drawn.deco.map(tr.changes), layout };
+    }
+    return draw(now, order, layout);
+  },
+  provide: (field) => [EditorView.decorations.from(field, (drawn) => drawn.deco), EditorView.atomicRanges.of((view) => view.state.field(field).deco)],
 });
+
+/** Where the Inclusion `widget` is drawn now. */
+function placeOf(state: EditorState, widget: WidgetType): number | null {
+  for (const iter = state.field(decorationField).deco.iter(); iter.value; iter.next()) {
+    if (iter.value.spec.widget === widget) return iter.from;
+  }
+  return null;
+}
 
 /** Shows a Work's Inclusions in its editor. */
 export function inclusions(): Extension {
@@ -544,9 +628,19 @@ export function workDrops(dropped: (work: string, pos: number) => void): Extensi
   });
 }
 
-/** The Inclusions the editor shows now. */
+/** The Inclusions shown, each where its character is now, for each value of the field: made when first asked. */
+const placed = new WeakMap<Shown, InclusionView[]>();
+
+/** The Inclusions the editor shows now, each where its character is now. */
 export function inclusionsOf(state: EditorState): InclusionView[] {
-  return state.field(shownField, false)?.views ?? [];
+  const shown = state.field(shownField, false);
+  if (!shown) return [];
+  let views = placed.get(shown);
+  if (!views) {
+    views = shown.views.every((v, i) => v.at === shown.at[i]) ? shown.views : shown.views.map((v, i) => (v.at === shown.at[i] ? v : { ...v, at: shown.at[i] }));
+    placed.set(shown, views);
+  }
+  return views;
 }
 
 /**

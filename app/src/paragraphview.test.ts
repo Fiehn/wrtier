@@ -208,7 +208,7 @@ describe("a generated novel", () => {
     const written = novel({ words, wordsPerChapter: 2_000, seed: at });
     return {
       at, work, label: work, chapter: null, text: setting === "line" ? written : written.replace(/\n+/g, "\n\n"),
-      missing: null, language: "en", paragraphs: setting, whole: true, starts: 0, comments: [], split: null, styles: [], annotations,
+      missing: null, language: "en", paragraphs: setting, whole: true, starts: 0, comments: [], split: null, styles: [], annotations, stamp: 1,
     };
   };
   const views = [...text.matchAll(new RegExp(INCLUSION, "g"))].map((m, i) => i === 0
