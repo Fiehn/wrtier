@@ -4110,6 +4110,8 @@ name = "spike_harper"
 version = "0.0.0"
 dependencies = [
  "harper-core",
+ "serde",
+ "serde_json",
  "spellbook",
 ]
 

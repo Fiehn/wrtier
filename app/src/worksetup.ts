@@ -3,7 +3,9 @@
 // this Device, and the Mods' settings. The one holder of these: every trigger (opening the Work,
 // its Preamble count going up in a Work State, the Preamble and Mods dialogs, the Style library
 // changing, the 10-second poll and window focus) calls `refresh`, which fetches, compares with
-// what it held, and pushes only what changed to the Work's editor and the Reading panel.
+// what it held, and pushes only what changed to the Work's editor and the Reading panel. It keeps
+// what each Mod adds to the Work's editor, and makes that again only when the Mod's own inputs
+// change (the Work's language, the settings under the Mod's ID), so the others keep their state.
 // The Mod views (the Chapter list, the count line, the Prose and Marks panels) show what the
 // Mods of the Work in front make available: told when another Work comes to the front, and
 // when its Mods are set up again.
@@ -12,12 +14,13 @@
 // panel shows without a tab has no editor and no Mods at work: only its Preamble's facts are
 // held, and only the Reading panel is told them.
 
+import type { Extension } from "@codemirror/state";
 import { backend } from "./backend";
 import type { LibraryItem } from "./bindings/LibraryItem";
 import type { ModSettings } from "./bindings/ModSettings";
 import type { Mods } from "./bindings/Mods";
 import type { ElementInfo } from "./elements";
-import { inUse, noSettings, viewsOf, type Mod, type ModContext, type View } from "./mods";
+import { inUse, noSettings, viewsOf, type Mod, type ModAtWork, type ModContext, type View } from "./mods";
 import type { Tabs } from "./tabs";
 
 /** How a Work is set up from its Preamble: all the Reading panel needs of it. */
@@ -75,14 +78,25 @@ const sameElements = (a: ElementInfo[], b: ElementInfo[]) => JSON.stringify(a) =
 /** What a Work's Mods are made with: which are in use, its language and the settings (not its Dismissed Marks' counts). */
 const modsKey = (s: Setup) => JSON.stringify([inUse(s.mods).map((m) => m.id), s.language, s.settings.vault, s.settings.work]);
 
+/** The settings under a Mod's own ID ("grammar." for the Grammar checker's), in a fixed order. */
+const ownSettings = (mod: Mod, settings: Record<string, string>) =>
+  Object.entries(settings).filter(([key]) => key.startsWith(`${mod.id}.`)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+/** What a Mod's editor part is made with: the Work's language, and the Vault's and the Work's settings under its own ID. */
+const inputsOf = (mod: Mod, s: Setup) => JSON.stringify([s.language, ownSettings(mod, s.settings.vault), ownSettings(mod, s.settings.work)]);
+
+/** A Mod's editor part as made for a Work, and what it was made with. */
+type Made = { inputs: string; extension: Extension };
+
 /**
  * A held Work: whether its tab is open (else only the Reading panel shows it), its setup as last
- * fetched (null until a fetch succeeds; its Mods only while its tab is open), which fetch has the
- * say, and whether its last fetch failed (and was said).
+ * fetched (null until a fetch succeeds; its Mods only while its tab is open), its Mods' editor
+ * parts as last made (by Mod ID; only while its tab is open), which fetch has the say, and
+ * whether its last fetch failed (and was said).
  */
-type Held = { tab: boolean; preamble: PreambleSetup | null; mods: ModSetup | null; asked: number; failing: boolean };
+type Held = { tab: boolean; preamble: PreambleSetup | null; mods: ModSetup | null; made: Map<string, Made>; asked: number; failing: boolean };
 
-const holding = (tab: boolean): Held => ({ tab, preamble: null, mods: null, asked: 0, failing: false });
+const holding = (tab: boolean): Held => ({ tab, preamble: null, mods: null, made: new Map(), asked: 0, failing: false });
 
 export class WorkSetup {
   private held = new Map<string, Held>();
@@ -120,6 +134,7 @@ export class WorkSetup {
     }
     held.tab = false;
     held.mods = null;
+    held.made = new Map();
   }
 
   /**
@@ -185,11 +200,15 @@ export class WorkSetup {
     };
   }
 
-  /** Every open Work's Mods are made again with what's held, though nothing changed: what they were made with (a Dictionary) did. */
+  /**
+   * A Dictionary was downloaded, updated or removed: the Mods that read the Dictionaries are made
+   * again in every open Work that has them, with what's held, though nothing held changed.
+   */
   remakeMods(): void {
+    const reads = (mod: Mod) => !!mod.editor && !!mod.dictionaries;
     for (const id of this.held.keys()) {
       const setup = this.of(id);
-      if (setup) this.pushMods(id, setup);
+      if (setup && inUse(setup.mods).some(reads)) this.pushMods(id, setup, reads);
     }
   }
 
@@ -206,8 +225,24 @@ export class WorkSetup {
     this.deps.views.show(id, viewsOf(id === null ? [] : this.modsInUse(id)), now);
   }
 
-  private pushMods(id: string, setup: Setup) {
-    this.deps.editors.setMods(id, inUse(setup.mods), this.modContext(id));
+  /**
+   * Tells the Work's editor its Mods in use. A Mod's editor part is made again only if what it's
+   * made with changed, or `remake` says so; the others are handed over as the very same ones.
+   */
+  private pushMods(id: string, setup: Setup, remake: (mod: Mod) => boolean = () => false) {
+    const held = this.held.get(id)!;
+    const ctx = this.modContext(id);
+    const made = new Map<string, Made>();
+    const atWork = inUse(setup.mods).map((mod): ModAtWork => {
+      if (!mod.editor) return { mod };
+      const inputs = inputsOf(mod, setup);
+      let one = held.made.get(mod.id);
+      if (!one || one.inputs !== inputs || remake(mod)) one = { inputs, extension: mod.editor(ctx) };
+      made.set(mod.id, one);
+      return { mod, extension: one.extension };
+    });
+    held.made = made; // a Mod no longer in use lets go of its part
+    this.deps.editors.setMods(id, atWork);
     if (id === this.inFront) this.showViews(false);
     this.deps.modsChanged(id);
   }

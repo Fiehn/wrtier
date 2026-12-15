@@ -1,11 +1,11 @@
-import { describe, expect, it, vi, type Mock } from "vitest";
-import { EditorState, type TransactionSpec } from "@codemirror/state";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { backend } from "./backend";
 import { memory } from "./backend/memory";
 import type { LibraryItem } from "./bindings/LibraryItem";
 import type { Preamble } from "./bindings/Preamble";
-import { MODS, type Mod, type ModContext } from "./mods";
+import { MODS, type Mod, type ModAtWork, type ModContext } from "./mods";
 import { changingParagraphs, paragraphSettingEffects, proseOf } from "./paragraphview";
 import { WorkSync } from "./sync";
 import { WorkSetup } from "./worksetup";
@@ -45,13 +45,42 @@ function setup() {
   return { workSetup, editors, reader, error, modsChanged, views };
 }
 
-/** The Mods a Work's editor was last told it has in use, by ID. */
-const lastMods = (editors: { setMods: Mock }, id: string) =>
-  (editors.setMods.mock.calls.filter(([to]) => to === id).slice(-1)[0]?.[1] as Mod[] | undefined)?.map((m) => m.id);
+/** The Mods a Work's editor was last told it has at work, each with what it adds to the editor. */
+const lastAtWork = (editors: { setMods: Mock }, id: string) =>
+  editors.setMods.mock.calls.filter(([to]) => to === id).slice(-1)[0]?.[1] as ModAtWork[] | undefined;
 
-/** What a Work's Mods were last told (its language, the settings). */
-const lastContext = (editors: { setMods: Mock }, id: string) =>
-  editors.setMods.mock.calls.filter(([to]) => to === id).slice(-1)[0]?.[2] as ModContext | undefined;
+/** The Mods a Work's editor was last told it has in use, by ID. */
+const lastMods = (editors: { setMods: Mock }, id: string) => lastAtWork(editors, id)?.map(({ mod }) => mod.id);
+
+/** What each Mod in use last added to a Work's editor, by the Mod's ID. */
+const lastExtensions = (editors: { setMods: Mock }, id: string) =>
+  new Map((lastAtWork(editors, id) ?? []).flatMap(({ mod, extension }) => (extension ? [[mod.id, extension] as const] : [])));
+
+/** What each editor part a Mod made was made with (the Work's language, the settings): noted as the Mods make them. */
+const madeWith = new Map<Extension, ModContext>();
+
+beforeEach(() => {
+  madeWith.clear();
+  for (const mod of MODS) {
+    const make = mod.editor;
+    if (!make) continue;
+    vi.spyOn(mod, "editor").mockImplementation((ctx) => {
+      const made = make(ctx);
+      madeWith.set(made, ctx);
+      return made;
+    });
+  }
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** What one Mod in a Work's editor was made with (its language, the settings), as the editor last has it. */
+const lastContext = (editors: { setMods: Mock }, id: string, mod: string) => {
+  const made = lastExtensions(editors, id).get(mod);
+  return made === undefined ? undefined : madeWith.get(made);
+};
 
 /** The Preamble as another Device's Sync would bring it in: the open Work's Preamble count goes up. */
 function anotherDeviceSets(preamble: Partial<Preamble>) {
@@ -104,7 +133,7 @@ describe("WorkSetup", () => {
     ]]]);
     expect(editors.setMods).toHaveBeenCalledTimes(1);
     expect(lastMods(editors, "Rain")).toEqual(["chapters", "spellcheck"]); // in the Mods list's order
-    expect(lastContext(editors, "Rain")).toMatchObject({ language: "da", settings: { work: { "spellcheck.names": "off" } } });
+    expect(lastContext(editors, "Rain", "spellcheck")).toMatchObject({ language: "da", settings: { work: { "spellcheck.names": "off" } } });
     expect(modsChanged.mock.calls).toEqual([["Rain"]]);
     expect(workSetup.of("Rain")).toEqual({
       atEveryLine: true,
@@ -248,7 +277,7 @@ describe("a Work's Mods", () => {
     memory.vault.mods.Rain = ["counts", "spellcheck"]; // synced in from another Device
     await workSetup.refresh(); // the 10-second poll
     expect(lastMods(editors, "Rain")).toEqual(["counts", "spellcheck"]);
-    expect(lastContext(editors, "Rain")?.language).toBe("en");
+    expect(lastContext(editors, "Rain", "spellcheck")?.language).toBe("en");
     expect(workSetup.modsInUse("Rain").map((m) => m.id)).toEqual(["counts", "spellcheck"]);
     expect(modsChanged.mock.calls).toEqual([["Rain"], ["Rain"]]);
   });
@@ -260,16 +289,16 @@ describe("a Work's Mods", () => {
     const { workSetup, editors } = setup();
     await workSetup.open("Rain");
     await workSetup.open("Snow");
-    lastContext(editors, "Rain")!.setSetting("vault", "dialogue.verbs", "said,asked");
+    lastContext(editors, "Rain", "dialogue")!.setSetting("vault", "dialogue.verbs", "said,asked");
     await vi.waitFor(() => expect(editors.setMods).toHaveBeenCalledTimes(4));
-    expect(lastContext(editors, "Rain")?.settings.vault).toEqual({ "dialogue.verbs": "said,asked" });
-    expect(lastContext(editors, "Snow")?.settings.vault).toEqual({ "dialogue.verbs": "said,asked" });
+    expect(lastContext(editors, "Rain", "dialogue")?.settings.vault).toEqual({ "dialogue.verbs": "said,asked" });
+    expect(lastContext(editors, "Snow", "dialogue")?.settings.vault).toEqual({ "dialogue.verbs": "said,asked" });
     expect(workSetup.of("Snow")?.settings.vault).toEqual({ "dialogue.verbs": "said,asked" });
 
     // One for this Work alone reaches only it.
-    lastContext(editors, "Snow")!.setSetting("work", "dialogue.rule.x", "off");
+    lastContext(editors, "Snow", "dialogue")!.setSetting("work", "dialogue.rule.x", "off");
     await vi.waitFor(() => expect(editors.setMods).toHaveBeenCalledTimes(5));
-    expect(lastContext(editors, "Snow")?.settings.work).toEqual({ "dialogue.rule.x": "off" });
+    expect(lastContext(editors, "Snow", "dialogue")?.settings.work).toEqual({ "dialogue.rule.x": "off" });
     expect(memory.calls("get_mods").filter(({ id }) => id === "Rain")).toHaveLength(2);
   });
 
@@ -287,16 +316,123 @@ describe("a Work's Mods", () => {
     expect(workSetup.of("Rain")?.mods.work).toEqual(["spellcheck", "counts"]); // the Work still has it
   });
 
-  it("a Dictionary changing makes every open Work's Mods again, though nothing held changed", async () => {
+  it("a Dictionary changing makes the Mods that read the Dictionaries again in every open Work, though nothing held changed", async () => {
     rain();
-    memory.vault.mods.Rain = ["spellcheck"];
+    memory.vault.texts.Snow = "It snowed.";
+    memory.vault.mods = { Rain: ["spellcheck", "prose", "grammar", "dialogue", "syntax"], Snow: ["chapters", "grammar"] };
     const { workSetup, editors, modsChanged } = setup();
     await workSetup.open("Rain");
+    await workSetup.open("Snow");
+    const before = lastExtensions(editors, "Rain");
     workSetup.remakeMods();
+    expect(lastMods(editors, "Rain")).toEqual(["spellcheck", "dialogue", "grammar", "syntax", "prose"]);
+    const after = lastExtensions(editors, "Rain");
+    // The Spellchecker's words, and the Prose stats' common words outside English, come from the Dictionaries.
+    expect(after.get("spellcheck")).not.toBe(before.get("spellcheck"));
+    expect(after.get("prose")).not.toBe(before.get("prose"));
+    for (const mod of ["grammar", "dialogue", "syntax"]) expect(after.get(mod), mod).toBe(before.get(mod));
+    // Snow's Mods read no Dictionary: its editor isn't set up again.
+    expect(editors.setMods.mock.calls.map(([id]) => id)).toEqual(["Rain", "Snow", "Rain"]);
+    expect(modsChanged.mock.calls).toEqual([["Rain"], ["Snow"], ["Rain"]]);
+    expect(memory.calls("get_mods")).toHaveLength(2); // nothing fetched
+  });
+});
+
+describe("only the Mods whose own inputs changed are made again", () => {
+  it("a Prose stats setting changed for the Work makes only the Prose stats again: the other Mods' editor parts are the very same", async () => {
+    rain();
+    memory.vault.mods.Rain = ["grammar", "spellcheck", "prose"];
+    const { workSetup, editors } = setup();
+    await workSetup.open("Rain");
+    const before = lastExtensions(editors, "Rain");
+
+    workSetup.modContext("Rain").setSetting("work", "prose.echo-marks", "on"); // the Prose stats' part of the Mods dialog
+    await vi.waitFor(() => expect(editors.setMods).toHaveBeenCalledTimes(2));
+    const after = lastExtensions(editors, "Rain");
+    expect(after.get("grammar")).toBe(before.get("grammar"));
+    expect(after.get("spellcheck")).toBe(before.get("spellcheck"));
+    expect(after.get("prose")).not.toBe(before.get("prose"));
+    expect(lastContext(editors, "Rain", "prose")?.settings.work).toEqual({ "prose.echo-marks": "on" });
+  });
+
+  it("a Vault setting of the Dialogue checker makes the Dialogue checker again in every open Work, and nothing else", async () => {
+    rain();
+    memory.vault.texts.Snow = "It snowed.";
+    memory.vault.mods = { Rain: ["dialogue", "grammar", "syntax"], Snow: ["dialogue", "spellcheck", "prose"] };
+    const { workSetup, editors } = setup();
+    await workSetup.open("Rain");
+    await workSetup.open("Snow");
+    const rainBefore = lastExtensions(editors, "Rain");
+    const snowBefore = lastExtensions(editors, "Snow");
+
+    workSetup.modContext("Rain").setSetting("vault", "dialogue.verb.hissed", "add"); // a Speech verb added from a Mark's card
+    await vi.waitFor(() => expect(editors.setMods).toHaveBeenCalledTimes(4));
+    const rainAfter = lastExtensions(editors, "Rain");
+    const snowAfter = lastExtensions(editors, "Snow");
+    expect(rainAfter.get("dialogue")).not.toBe(rainBefore.get("dialogue"));
+    expect(snowAfter.get("dialogue")).not.toBe(snowBefore.get("dialogue"));
+    expect(lastContext(editors, "Snow", "dialogue")?.settings.vault).toEqual({ "dialogue.verb.hissed": "add" });
+    expect(rainAfter.get("grammar")).toBe(rainBefore.get("grammar"));
+    expect(rainAfter.get("syntax")).toBe(rainBefore.get("syntax"));
+    expect(snowAfter.get("spellcheck")).toBe(snowBefore.get("spellcheck"));
+    expect(snowAfter.get("prose")).toBe(snowBefore.get("prose"));
+  });
+
+  it("a Work's language changed makes every one of its Mods again, and no other Work's", async () => {
+    rain({ language: "en" });
+    memory.vault.texts.Snow = "It snowed.";
+    const all = ["spellcheck", "dialogue", "grammar", "syntax", "prose"];
+    memory.vault.mods = { Rain: all, Snow: all };
+    const { workSetup, editors } = setup();
+    await workSetup.open("Rain");
+    await workSetup.open("Snow");
+    const rainBefore = lastExtensions(editors, "Rain");
+    const snowBefore = lastExtensions(editors, "Snow");
+
+    anotherDeviceSets({ language: "en-GB" });
+    await workSetup.refresh();
+    const rainAfter = lastExtensions(editors, "Rain");
+    for (const mod of all) {
+      expect(rainAfter.get(mod), mod).not.toBe(rainBefore.get(mod));
+      expect(lastContext(editors, "Rain", mod)?.language, mod).toBe("en-GB");
+    }
+    expect(lastExtensions(editors, "Snow")).toEqual(snowBefore); // Snow's wasn't told anything
+    expect(editors.setMods.mock.calls.filter(([id]) => id === "Snow")).toHaveLength(1);
+  });
+
+  it("a Mod switched on or off adds or takes away only its own editor part", async () => {
+    rain();
+    memory.vault.mods.Rain = ["grammar", "spellcheck"];
+    const { workSetup, editors } = setup();
+    await workSetup.open("Rain");
+    const before = lastExtensions(editors, "Rain");
+
+    await backend.set_mod({ id: "Rain", name: "dialogue", on: true }); // the Mods dialog
+    await workSetup.refresh("Rain");
+    const on = lastExtensions(editors, "Rain");
+    expect([...on.keys()]).toEqual(["spellcheck", "dialogue", "grammar"]);
+    expect(on.get("grammar")).toBe(before.get("grammar"));
+    expect(on.get("spellcheck")).toBe(before.get("spellcheck"));
+
+    await backend.set_mod({ id: "Rain", name: "grammar", on: false });
+    await workSetup.refresh("Rain");
+    const off = lastExtensions(editors, "Rain");
+    expect([...off.keys()]).toEqual(["spellcheck", "dialogue"]);
+    expect(off.get("spellcheck")).toBe(before.get("spellcheck"));
+    expect(off.get("dialogue")).toBe(on.get("dialogue"));
+  });
+
+  it("a Work's tab closed lets go of its Mods' editor parts: opened again, they're made afresh", async () => {
+    rain();
+    memory.vault.mods.Rain = ["grammar"];
+    const { workSetup, editors } = setup();
+    await workSetup.read("Rain"); // the Reading panel keeps the Work held while its tab is closed
+    await workSetup.open("Rain");
+    const first = lastExtensions(editors, "Rain").get("grammar");
+    workSetup.forget("Rain");
+    await workSetup.open("Rain");
     expect(editors.setMods).toHaveBeenCalledTimes(2);
-    expect(lastMods(editors, "Rain")).toEqual(["spellcheck"]);
-    expect(modsChanged).toHaveBeenCalledTimes(2);
-    expect(memory.calls("get_mods")).toHaveLength(1); // nothing fetched
+    expect(lastExtensions(editors, "Rain").get("grammar")).not.toBe(first);
   });
 });
 
@@ -332,14 +468,14 @@ describe("a Preamble changed by any route reaches the open Work's editor", () =>
     const editor = editorOf("Rain", () => workSetup);
     workSetup = new WorkSetup({ editors: editor.editors, reader: noReader(), library, error: vi.fn(), modsChanged: vi.fn(), views: noViews() });
     await workSetup.open("Rain");
-    expect(lastContext(editor.editors, "Rain")?.language).toBe("en");
+    expect(lastContext(editor.editors, "Rain", "dialogue")?.language).toBe("en");
 
     anotherDeviceSets({ language: "da" }); // taken in by a Sync
     editor.type(0, "Then ");
     await editor.sync.idle();
     await settle();
     expect(editor.editors.setMods).toHaveBeenCalledTimes(2);
-    expect(lastContext(editor.editors, "Rain")?.language).toBe("da");
+    expect(lastContext(editor.editors, "Rain", "dialogue")?.language).toBe("da");
     expect(lastMods(editor.editors, "Rain")).toEqual(["dialogue"]);
     expect(editor.editors.setParagraphs).toHaveBeenCalledTimes(1); // only what changed
   });

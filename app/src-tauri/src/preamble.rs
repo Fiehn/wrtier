@@ -205,6 +205,8 @@ pub struct ShelfCache {
     kept: std::sync::Arc<std::sync::Mutex<Option<(std::sync::Arc<library::Library>, std::sync::Arc<Shelf>)>>>,
     /// How many times the library was read, for tests that check it isn't read again for nothing.
     reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Counts `forget`s: what was worked out from the library as of an older count may be out of date.
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ShelfCache {
@@ -235,6 +237,12 @@ impl ShelfCache {
     /// The library changed: it's read again when next asked for.
     pub fn forget(&self) {
         *self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The library's generation: it goes up whenever the library changed (see `forget`).
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn reads(&self) -> usize {

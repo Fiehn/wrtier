@@ -1,23 +1,31 @@
-import { describe, expect, it } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { describe, expect, it, vi, type Mock } from "vitest";
+import { EditorState, type Extension } from "@codemirror/state";
+import { backend } from "./backend";
 import { memory } from "./backend/memory";
 import type { Found } from "./bindings/Found";
 import type { ModSettings } from "./bindings/ModSettings";
 import { levelOf, marksFrom } from "./grammar";
-import { dialectOf, grammarChecker, OFF_BY_DEFAULT, ruleSetting, rulesOff } from "./grammarmod";
+import { dialectOf, GRAMMAR, GrammarAnswers, grammarChecker, OFF_BY_DEFAULT, ruleSetting, rulesOff } from "./grammarmod";
 import { markSources, type Mark } from "./marks";
-import { noSettings, type ModContext } from "./mods";
+import { noSettings, type Mod, type ModAtWork, type ModContext } from "./mods";
 import { paragraphs } from "./paragraphview";
 import { readProse } from "./prose";
+import { WorkSetup } from "./worksetup";
 
-/** A Harper that finds "a apple" (AnA) and "the the" (RepeatedWords). */
+/**
+ * A Harper with every rule on, SpellCheck aside (grammar.rs): it finds "a apple" (AnA), "the the"
+ * (RepeatedWords) and "very" (BoringWords, which the Grammar checker has off by default).
+ */
 function harper() {
-  memory.handle("grammar_check", ({ language, paragraphs, off }) => {
+  memory.handle("grammar_check", ({ language, paragraphs }) => {
     if (!["", "en"].includes(language.split("-")[0])) return null;
     return paragraphs.map((p) => {
       const found: Found[] = [];
       for (const m of p.matchAll(/\ba apple/g)) {
-        if (!off.includes("AnA")) found.push({ from: m.index, to: m.index + 1, rule: "AnA", kind: "Miscellaneous", message: "Use “an” here.", suggestions: [{ kind: "replace", text: "an" }] });
+        found.push({ from: m.index, to: m.index + 1, rule: "AnA", kind: "Miscellaneous", message: "Use “an” here.", suggestions: [{ kind: "replace", text: "an" }] });
+      }
+      for (const m of p.matchAll(/\bvery\b/g)) {
+        found.push({ from: m.index, to: m.index + 4, rule: "BoringWords", kind: "Enhancement", message: "“very” says little.", suggestions: [] });
       }
       for (const m of p.matchAll(/\bthe the\b/g)) {
         found.push({ from: m.index, to: m.index + 7, rule: "RepeatedWords", kind: "Repetition", message: "The word “the” is repeated.", suggestions: [{ kind: "replace", text: "the" }] });
@@ -30,9 +38,10 @@ function harper() {
 /** What Harper was asked, each time. */
 const asked = () => memory.calls("grammar_check");
 
-async function marksOf(doc: string, settings: Partial<ModSettings> = {}, language = "en-GB", atLine = false) {
+/** The Grammar checker's Marks in `doc`, once Harper has answered (each look with answers of its own, unless given `answers`). */
+async function marksOf(doc: string, settings: Partial<ModSettings> = {}, language = "en-GB", atLine = false, answers = new GrammarAnswers()) {
   const ctx: ModContext = { language, settings: { ...noSettings(), ...settings }, setSetting: () => {} };
-  const state = EditorState.create({ doc, extensions: [paragraphs(atLine), grammarChecker(ctx)] });
+  const state = EditorState.create({ doc, extensions: [paragraphs(atLine), grammarChecker(ctx, answers)] });
   const sources = state.facet(markSources);
   const marks = sources.length ? await sources[0].find(state) : [];
   return { state, marks };
@@ -97,7 +106,7 @@ describe("the Grammar checker", () => {
   it("asks Harper only about passages it hasn't asked about before", async () => {
     harper();
     const ctx: ModContext = { language: "en-GB", settings: noSettings(), setSetting: () => {} };
-    const ext = [paragraphs(false), grammarChecker(ctx)];
+    const ext = [paragraphs(false), grammarChecker(ctx, new GrammarAnswers())];
     const look = (doc: string) => {
       const state = EditorState.create({ doc, extensions: ext });
       return state.facet(markSources)[0].find(state);
@@ -107,14 +116,16 @@ describe("the Grammar checker", () => {
     expect(asked().map((a) => a.paragraphs)).toEqual([["One.", "Two."], ["Three."]]);
   });
 
-  it("sends the rules the Work switched off, and nothing at all for a Work not in English", async () => {
+  it("asks Harper with every rule on, marks none of the rules the Work has off, and asks nothing for a Work not in English", async () => {
     harper();
-    const { marks } = await marksOf("She bought a apple.", { work: { "grammar.rule.AnA": "off" } });
-    expect(marks).toEqual([]);
-    expect(asked()[0].off).toEqual(["AnA", ...OFF_BY_DEFAULT].sort());
-    const danish = await marksOf("She bought a apple.", {}, "da");
-    expect(danish.marks).toEqual([]);
-    expect(asked()).toHaveLength(1);
+    const answers = new GrammarAnswers();
+    const doc = "She bought a apple, very ripe.";
+    const rules = async (work: Record<string, string>, language = "en-GB") => (await marksOf(doc, { work }, language, false, answers)).marks.map((m) => m.rule);
+    expect(await rules({})).toEqual(["AnA"]); // BoringWords is off by default
+    expect(await rules({ "grammar.rule.AnA": "off" })).toEqual([]);
+    expect(await rules({ "grammar.rule.BoringWords": "on" })).toEqual(["AnA", "BoringWords"]);
+    expect(await rules({}, "da")).toEqual([]);
+    expect(asked()).toEqual([{ language: "en-GB", paragraphs: [doc] }]);
   });
 
   it("knows the rules switched off, and which kind of English a Work is checked as", () => {
@@ -131,5 +142,123 @@ describe("the Grammar checker", () => {
     expect(ruleSetting("AnA", true)).toEqual(["grammar.rule.AnA", ""]);
     expect(ruleSetting("LongSentences", true)).toEqual(["grammar.rule.LongSentences", "on"]);
     expect(ruleSetting("LongSentences", false)).toEqual(["grammar.rule.LongSentences", ""]);
+  });
+});
+
+// ---- What Harper found, kept once for every open Work (through WorkSetup, as the app sets the Mods up) ----
+
+/** The Work `id` in the in-memory Vault, with the Grammar checker, in `language`. */
+function work(id: string, text: string, language = "en") {
+  memory.vault.texts[id] = text;
+  memory.vault.preambles[id] = {
+    preamble: { looks: ["Paperback"], styles: [], elements: [], title: id, author: "", language, paragraphs: "blank", raw: "" },
+    rawOther: null,
+  };
+  memory.vault.mods[id] = [GRAMMAR];
+}
+
+/** A WorkSetup whose editors note what they're told. */
+function workSetup() {
+  const editors = { setParagraphs: vi.fn(), setElements: vi.fn(), setMods: vi.fn() };
+  const reader = { setParagraphs: vi.fn(), setElements: vi.fn() };
+  const setup = new WorkSetup({ editors, reader, library: { items: [], builtIn: [] }, error: vi.fn(), modsChanged: vi.fn(), views: { show: vi.fn() } });
+  return { setup, editors };
+}
+
+/** What the Grammar checker last added to the Work `id`'s editor, as WorkSetup handed it over. */
+function grammarOf(editors: { setMods: Mock }, id: string): Extension {
+  const [, mods, ctx] = editors.setMods.mock.calls.filter(([to]) => to === id).slice(-1)[0] as [string, (Mod | ModAtWork)[], ModContext?];
+  for (const m of mods) {
+    if ("mod" in m) {
+      if (m.mod.id === GRAMMAR) return m.extension ?? [];
+    } else if (m.id === GRAMMAR) return m.editor!(ctx!);
+  }
+  throw new Error(`${id} has no Grammar checker`);
+}
+
+/** The Grammar checker's Marks in the Work `id`'s editor, once Harper has answered, as "rule:text". */
+async function grammarMarks(editors: { setMods: Mock }, id: string) {
+  const doc = memory.vault.texts[id];
+  const state = EditorState.create({ doc, extensions: [paragraphs(false), grammarOf(editors, id)] });
+  const source = state.facet(markSources).find((s) => s.mod === GRAMMAR);
+  return source ? (await source.find(state)).map((m) => `${m.rule}:${doc.slice(m.from, m.to)}`) : [];
+}
+
+/** Switches `rule` on or off for the Work `id`, as a Mark's card or the Mods dialog does: saved, then the Work refreshed. */
+async function switchRule(setup: WorkSetup, id: string, rule: string, on: boolean) {
+  const [key, value] = ruleSetting(rule, on);
+  await backend.set_mod_setting({ scope: "work", id, key, value });
+  await setup.refresh(id);
+}
+
+describe("what Harper found, kept once for every open Work", () => {
+  it("switching a rule off or on shows or hides its Marks at once, without asking Harper again", async () => {
+    harper();
+    work("Rain", "The rain fell on a apple. It was very wet.");
+    const { setup, editors } = workSetup();
+    await setup.open("Rain");
+    expect(await grammarMarks(editors, "Rain")).toEqual(["AnA:a"]); // BoringWords is off by default
+    const asks = asked().length;
+    expect(asks).toBe(1);
+
+    await switchRule(setup, "Rain", "AnA", false);
+    expect(await grammarMarks(editors, "Rain")).toEqual([]);
+    await switchRule(setup, "Rain", "BoringWords", true);
+    expect(await grammarMarks(editors, "Rain")).toEqual(["BoringWords:very"]);
+    await switchRule(setup, "Rain", "AnA", true);
+    await switchRule(setup, "Rain", "BoringWords", false);
+    expect(await grammarMarks(editors, "Rain")).toEqual(["AnA:a"]);
+    expect(asked()).toHaveLength(asks);
+  });
+
+  it("two open Works in the same kind of English ask Harper once about the passage they share", async () => {
+    harper();
+    work("Hail", "Hail struck a apple.", "en");
+    work("Sleet", "Hail struck a apple.\n\nSleet followed.", "en-GB");
+    work("Fog", "Hail struck a apple.", "en-US");
+    const { setup, editors } = workSetup();
+    for (const id of ["Hail", "Sleet", "Fog"]) await setup.open(id);
+    const [hail, sleet] = await Promise.all([grammarMarks(editors, "Hail"), grammarMarks(editors, "Sleet")]);
+    expect(hail).toEqual(["AnA:a"]);
+    expect(sleet).toEqual(["AnA:a"]);
+    expect(await grammarMarks(editors, "Hail")).toEqual(["AnA:a"]);
+    expect(asked().flatMap((a) => a.paragraphs).sort()).toEqual(["Hail struck a apple.", "Sleet followed."]);
+    // American English is asked about apart.
+    expect(await grammarMarks(editors, "Fog")).toEqual(["AnA:a"]);
+    expect(asked().map((a) => [a.language, a.paragraphs])).toContainEqual(["en-US", ["Hail struck a apple."]]);
+  });
+});
+
+describe("the Grammar checker's answers", () => {
+  it("once too much is kept, forget the passages no open Work has, and keep every open Work's", async () => {
+    harper();
+    const answers = new GrammarAnswers(2);
+    const [rain, snow] = [{}, {}];
+    for (const [editor, texts] of [[rain, ["One."]], [snow, ["Two."]], [rain, ["One.", "Three."]]] as const) {
+      answers.has(editor, "en", texts);
+      await answers.ask("en", [...texts]);
+    }
+    answers.has(rain, "en", ["One.", "Three."]); // three kept, past the two: both Works' are still open
+    expect(["One.", "Two.", "Three."].map((t) => answers.get("en", t))).toEqual([[], [], []]);
+
+    answers.closed(snow); // its tab closed
+    answers.has(rain, "en", ["One.", "Three."]);
+    expect(["One.", "Two.", "Three."].map((t) => answers.get("en", t))).toEqual([[], undefined, []]);
+    expect(asked().map((a) => a.paragraphs)).toEqual([["One."], ["Two."], ["Three."]]);
+  });
+
+  it("asks again after a failed answer", async () => {
+    let fail = true;
+    memory.handle("grammar_check", ({ paragraphs }) => {
+      if (fail) throw "Harper fell over";
+      return paragraphs.map(() => []);
+    });
+    const answers = new GrammarAnswers();
+    await answers.ask("en", ["She left."]);
+    expect(answers.get("en", "She left.")).toBeUndefined();
+    fail = false;
+    await answers.ask("en", ["She left."]);
+    expect(answers.get("en", "She left.")).toEqual([]);
+    expect(asked()).toHaveLength(2);
   });
 });

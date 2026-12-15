@@ -9,6 +9,7 @@
 // and our own CommaSplice (comma_splice.rs); Harper's SpellCheck is never on, since the Spellchecker spells.
 
 import type { Extension } from "@codemirror/state";
+import { ViewPlugin } from "@codemirror/view";
 import { backend } from "./backend";
 import type { Found } from "./bindings/Found";
 import type { ModSettings } from "./bindings/ModSettings";
@@ -44,45 +45,101 @@ export function ruleSetting(rule: string, on: boolean): [string, string] {
   return [`${RULE}${rule}`, on === byDefault ? "" : on ? "on" : "off"];
 }
 
-/** The Mod's part in a Work's editor: nothing unless the Work is in English. */
-export function grammarChecker(ctx: ModContext): Extension {
+/** How many passages the answers hold before they forget those no open Work has. */
+const KEEP = 4000;
+
+/**
+ * What Harper found in each passage it was asked about, with every rule on but SpellCheck
+ * (grammar.rs), kept by the kind of English it was checked as and the passage's text; and the
+ * answers still awaited. One for every Work and editor, so a passage is checked once however many
+ * Works have it, and an editor part made again (its settings changed) still finds them.
+ */
+export class GrammarAnswers {
+  private known = new Map<string, Found[]>();
+  private asking = new Map<string, Promise<void>>();
+  /** The passages each open Work's editor last looked at. */
+  private open = new Map<object, Set<string>>();
+
+  constructor(private readonly keep = KEEP) {}
+
+  /** What Harper found in `text` of a Work in `language`, if it has answered. */
+  get(language: string, text: string): Found[] | undefined {
+    return this.known.get(keyOf(language, text));
+  }
+
+  /**
+   * Asks about those of `texts` not known or being asked; resolves when all of `texts` not known
+   * are answered (or failed), those already being asked too (WordTypes.ask, syntaxmod.ts).
+   */
+  ask(language: string, texts: string[]): Promise<void> {
+    const waits = new Set<Promise<void>>();
+    const missing: string[] = [];
+    for (const t of new Set(texts)) {
+      const key = keyOf(language, t);
+      if (this.known.has(key)) continue;
+      const answer = this.asking.get(key);
+      if (answer) waits.add(answer);
+      else missing.push(t);
+    }
+    for (let i = 0; i < missing.length; i += BATCH) {
+      const batch = missing.slice(i, i + BATCH);
+      const keys = batch.map((t) => keyOf(language, t));
+      const answer = backend.grammar_check({ language, paragraphs: batch }).then(
+        (found) => keys.forEach((k, n) => this.known.set(k, found?.[n] ?? [])),
+        () => {}, // asked again at the next look
+      ).finally(() => keys.forEach((k) => this.asking.delete(k)));
+      keys.forEach((k) => this.asking.set(k, answer));
+      waits.add(answer);
+    }
+    return Promise.all(waits).then(() => {});
+  }
+
+  /** The editor `editor` of a Work in `language` now has `texts`: once too much is kept, all but the open Works' passages are forgotten. */
+  has(editor: object, language: string, texts: Iterable<string>) {
+    this.open.set(editor, new Set([...texts].map((t) => keyOf(language, t))));
+    if (this.known.size <= this.keep) return;
+    const kept = new Set([...this.open.values()].flatMap((keys) => [...keys]));
+    for (const k of [...this.known.keys()]) if (!kept.has(k)) this.known.delete(k);
+  }
+
+  /** The editor `editor` closed (or its Grammar checker went): its passages are no longer kept for it. */
+  closed(editor: object) {
+    this.open.delete(editor);
+  }
+}
+
+/** The answers' key: Harper checks a passage as a kind of English (grammar.rs `dialect`), so Works in the same kind share it. */
+const keyOf = (language: string, text: string) => `${dialectOf(language)}
+${text}`;
+
+/** Every editor's. */
+const shared = new GrammarAnswers();
+
+/** The Mod's part in a Work's editor: nothing unless the Work is in English. `answers`: for the tests. */
+export function grammarChecker(ctx: ModContext, answers: GrammarAnswers = shared): Extension {
   if (!isEnglish(ctx.language)) return [];
   const language = ctx.language;
-  const off = rulesOff(ctx.settings.work);
-  // Kept for the editor's life (its settings changing makes a new one): what Harper found in each passage, and what's still being asked.
-  const known = new Map<string, Found[]>();
-  const asking = new Map<string, Promise<void>>();
+  // Harper finds every rule's; the page drops those this Work has off.
+  const off = new Set(rulesOff(ctx.settings.work));
+  /** This editor part, while an editor has it: what keeps its passages from being forgotten. */
+  const editor = {};
 
-  const ask = (texts: string[]) => {
-    const answer = backend.grammar_check({ language, paragraphs: texts, off }).then(
-      (found) => texts.forEach((t, i) => {
-        known.set(t, found?.[i] ?? []);
-        asking.delete(t);
-      }),
-      (e) => {
-        texts.forEach((t) => asking.delete(t));
-        throw e;
+  return [
+    markSources.of({
+      mod: GRAMMAR,
+      async find(state) {
+        // Each passage's running read on one line: headings and Story elements' text are never sent.
+        const sent = proseOf(state).passages()
+          .map((passage) => ({ passage, text: passage.read("running").line().text }))
+          .filter((s) => /\p{L}/u.test(s.text));
+        const texts = sent.map((s) => s.text);
+        answers.has(editor, language, texts);
+        await answers.ask(language, texts);
+        return sent.flatMap((s) => marksFrom(s.passage, (answers.get(language, s.text) ?? []).filter((f) => !off.has(f.rule)), GRAMMAR));
       },
-    );
-    for (const t of texts) asking.set(t, answer);
-  };
-
-  return markSources.of({
-    mod: GRAMMAR,
-    async find(state) {
-      // Each passage's running read on one line: headings and Story elements' text are never sent.
-      const sent = proseOf(state).passages()
-        .map((passage) => ({ passage, text: passage.read("running").line().text }))
-        .filter((s) => /\p{L}/u.test(s.text));
-      const texts = new Set(sent.map((s) => s.text));
-      // What the Work no longer has is forgotten; what it has and Harper hasn't seen is asked about.
-      for (const t of [...known.keys()]) if (!texts.has(t)) known.delete(t);
-      const missing = [...texts].filter((t) => !known.has(t) && !asking.has(t));
-      for (let i = 0; i < missing.length; i += BATCH) ask(missing.slice(i, i + BATCH));
-      await Promise.all([...texts].map((t) => asking.get(t)));
-      return sent.flatMap((s) => marksFrom(s.passage, known.get(s.text) ?? [], GRAMMAR));
-    },
-  });
+    }),
+    ViewPlugin.define(() => ({ destroy: () => answers.closed(editor) })),
+  ];
 }
 
 // ---- Its part of the Mods dialog, and of Settings ----

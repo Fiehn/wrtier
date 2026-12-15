@@ -612,6 +612,7 @@ class ProseOfText implements Prose {
   private readonly list: SourcePassage[] = [];
   /** Only what this Prose's passages use, so what's kept never outgrows the Work. */
   readonly kept: Kept = { reads: new Map(), notes: new Map() };
+  /** Every Word and sentence, built on first request (counting builds none). */
   private all: { words: Word[]; sentences: Sentence[] } | null = null;
   private readonly byPassage = new Map<Passage, { words: Word[]; sentences: Sentence[] }>();
   private total: Counts | null = null;
@@ -734,29 +735,30 @@ class ProseOfText implements Prose {
     const b = to ?? Infinity;
     const out: Counts = { words: 0, sentences: 0, characters: 0, charactersNoSpaces: 0, footnoteWords: 0 };
     let spaces = 0;
-    this.allWords();
+    // Each passage's read has its totals: no Word or sentence object is built to count.
     for (const p of this.list) {
       if (!(p.from < b && a < p.to)) continue;
       const r = this.readOf(p.key);
-      const mine = this.byPassage.get(p)!;
       const note = p.kind === "note";
+      const heading = p.kind === "heading"; // a heading has no sentences
       if (a <= p.from && p.to <= b) {
-        out.words += mine.words.length;
-        out.sentences += mine.sentences.length;
+        out.words += r.words.length;
+        if (!heading) out.sentences += r.sentences.length;
         out.characters += r.characters;
         spaces += r.spaces;
-        if (note) out.footnoteWords += mine.words.length;
+        if (note) out.footnoteWords += r.words.length;
         continue;
       }
-      // Only some of it: what starts in the range.
-      const inside = (pos: number) => a <= pos && pos < b;
-      const words = mine.words.filter((w) => inside(w.from)).length;
+      // Only some of it: what starts in the range (positions in the read are relative to the passage).
+      const inside = (pos: number) => a <= p.from + pos && p.from + pos < b;
+      let words = 0;
+      for (const w of r.words) if (inside(w.from)) words++;
       out.words += words;
       if (note) out.footnoteWords += words;
-      out.sentences += mine.sentences.filter((s) => inside(s.from)).length;
+      if (!heading) for (const s of r.sentences) if (inside(s.from)) out.sentences++;
       const { text, starts } = r.text;
       for (let i = 0; i < text.length; i++) {
-        if (!counted(text, i) || !inside(p.from + starts[i])) continue;
+        if (!counted(text, i) || !inside(starts[i])) continue;
         out.characters++;
         if (isSpace(text[i])) spaces++;
       }

@@ -25,8 +25,14 @@ export type Mod = {
   caveat?: string;
   /** Still being tried out: "(beta)" follows its name wherever it's offered. */
   beta?: boolean;
-  /** What it adds to a Work's editor while the Work has it. */
+  /**
+   * What it adds to a Work's editor while the Work has it. Made again only when what it reads
+   * changes: the Work's language, and the Vault's and the Work's settings under its own ID
+   * ("grammar." for the Grammar checker's). So it keeps its settings there, and reads no other.
+   */
   editor?: (ctx: ModContext) => Extension;
+  /** Its editor part reads the Dictionaries: made again when one is downloaded, updated or removed. */
+  dictionaries?: boolean;
   /** It makes Marks (marks.ts): the editor asks the Vault where its Dismissed ones are, and the Marks panel is offered. */
   marks?: boolean;
   /** The view it makes available beside the editor while the Work in front has it. */
@@ -71,6 +77,7 @@ export const MODS: Mod[] = [
     about: "Marks words the Work's Dictionary doesn't know: red for a likely typo, blue for what looks like a name. Hover or click a Mark for suggestions, or to allow the word in this Work or add it to your dictionary.",
     caveat: "It isn't perfect: it can miss a misspelt word or mark one that's right, and its suggestions aren't always the word you meant. It has only been tested on English.",
     editor: (ctx) => spellchecker(ctx),
+    dictionaries: true,
     marks: true,
     settings: spellcheckSettings,
   },
@@ -109,6 +116,7 @@ export const MODS: Mod[] = [
     about: "Shows, in a tab of its own beside the editor, how the Work uses its words: the words it uses most, its Echoes (the same word again within a few words), its Repeated phrases, and how long its sentences run, for the whole Work, the Chapter you're in or the selection. Pick one to see each place in the text. In English a word's forms count together (look, looked, looking), and common words such as “the” and “she” are left out unless you ask for them; hide any other word in a Work from its tab. Echoes can be marked in the editor too.",
     caveat: "It isn't perfect: a word's forms come from Harper's English dictionary, which can lump two words together or keep forms apart, and other languages count each spelling on its own, leaving out the common words on the list that comes with their Dictionary. In an English Work it loads Harper's dictionary the first time (most of the Grammar checker's 80 MB, shared with it and Syntax highlighting), and reading a long Work the first time takes a few seconds. Not on the phone.",
     editor: (ctx) => proseStats(ctx),
+    dictionaries: true, // the common words of a Work not in English come with its Dictionary
     marks: true,
     settings: proseSettings,
   },
@@ -149,6 +157,12 @@ export function unknownVaultMods(list: string[]): string[] {
 export function vaultModInUse(state: Mods, id: string): boolean {
   return state.vault.includes(id) && !state.hidden.includes(id);
 }
+
+/**
+ * A Mod at work in a Work, with what it adds to the Work's editor (none if it adds nothing).
+ * WorkSetup makes that once and hands the editor the same one until the Mod's own inputs change.
+ */
+export type ModAtWork = { mod: Mod; extension?: Extension };
 
 /** What a Work's Mods add to its editor. */
 export function modExtensions(mods: Mod[], ctx: ModContext): Extension {

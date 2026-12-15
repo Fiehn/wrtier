@@ -26,7 +26,7 @@ import { bindings, COMMANDS, withKey, type CommandId } from "./keys";
 import { chaptersIn, wordsWithoutTitles, type IncludedEntry, type MoveOp } from "./chapters";
 import { readProse, type Prose } from "./prose";
 import { sessionTints, setTints } from "./sessiontints";
-import { makesMarks, modExtensions, type Mod, type ModContext } from "./mods";
+import { makesMarks, type ModAtWork } from "./mods";
 import { dismissKey, marks, openCardAt, openCardAtCursor, setDismissed, stepMark, type Mark, type MarkCounts } from "./marks";
 import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion, rawInclusions, readerOf, setInclusions, workDrops, type Reader } from "./inclusions";
 import type { InclusionView } from "./bindings/InclusionView";
@@ -769,12 +769,16 @@ export class Tabs {
     view.focus();
   }
 
-  /** Sets up a Work's editor's Mods again: the Mods in use in it on this Device, told its language and the settings (WorkSetup says when). */
-  setMods(id: string, mods: Mod[], ctx: ModContext) {
+  /**
+   * Sets up a Work's editor's Mods again: the Mods in use in it on this Device, with what each
+   * adds to it (WorkSetup says when, and makes those). A Mod's part handed again as the very same
+   * one keeps its state (its fields, plugins and Mark sources).
+   */
+  setMods(id: string, mods: ModAtWork[]) {
     const tab = this.find(id);
     if (!tab?.isWork) return;
-    tab.view.dispatch({ effects: modsCompartment.reconfigure(modExtensions(mods, ctx)) });
-    tab.sync.setMarking(makesMarks(mods));
+    tab.view.dispatch({ effects: modsCompartment.reconfigure(mods.flatMap(({ extension }) => (extension ? [extension] : []))) });
+    tab.sync.setMarking(makesMarks(mods.map(({ mod }) => mod)));
   }
 
   /** Asks the Vault again where a Work's Dismissed Marks are (some were shown again). */

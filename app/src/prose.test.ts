@@ -2,7 +2,7 @@
 // a Paragraph setting in; passages, Words, where a capital is expected, sentences and counts out.
 // Where Paragraphs end and where Gaps are is the shared case file's (paragraphcases.test.ts).
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BREAK, readProse, type Counts, type Prose } from "./prose";
 import type { Paragraphs } from "./paragraphs";
 
@@ -207,6 +207,27 @@ describe("a Work's text as it reads", () => {
       if (line) as("line", line);
     });
   }
+
+  it("counts the Words and sentences it lists, the whole of it and from or up to any place in it", () => {
+    for (const { text } of Object.values(TABLE)) {
+      for (const paragraphs of ["blank", "line"] as const) {
+        const prose = readProse(text, paragraphs);
+        const listed = (from?: number, to?: number) => {
+          const words = prose.words(from, to);
+          return { words: words.length, sentences: prose.sentences(from, to).length, footnoteWords: words.filter((w) => w.passage.kind === "note").length };
+        };
+        const counted = (from?: number, to?: number) => {
+          const { words, sentences, footnoteWords } = prose.counts(from, to);
+          return { words, sentences, footnoteWords };
+        };
+        expect(counted(), `${paragraphs}: ${JSON.stringify(text)}`).toEqual(listed());
+        for (let at = 0; at <= text.length; at++) {
+          expect(counted(at, text.length), `${paragraphs}: ${JSON.stringify(text)} from ${at}`).toEqual(listed(at, text.length));
+          expect(counted(0, at), `${paragraphs}: ${JSON.stringify(text)} up to ${at}`).toEqual(listed(0, at));
+        }
+      }
+    }
+  });
 });
 
 describe("malformed Typst", () => {
@@ -287,6 +308,22 @@ describe("a range of the source", () => {
     // Ending inside a Footnote: "wo." and "Three ".
     expect(prose.counts(text.indexOf("wo."), text.indexOf("four"))).toEqual({ words: 1, sentences: 1, characters: 9, charactersNoSpaces: 8, footnoteWords: 1 });
     expect(prose.sentences(text.indexOf("wo."), text.indexOf("four")).map((s) => text.slice(s.from, s.to))).toEqual(["Three four."]);
+  });
+
+  it("is counted without building a Word or a sentence: a later words() is the first to build them", () => {
+    const fresh = readProse(text, "blank");
+    // What builds a Prose's Word and sentence objects, once, on first request.
+    const build = vi.spyOn(Object.getPrototypeOf(fresh), "allWords");
+    try {
+      fresh.counts();
+      fresh.counts(text.indexOf("wo."), text.indexOf("four"));
+      fresh.counts(text.indexOf("#footnote") + 3, text.length);
+      expect(build).not.toHaveBeenCalled();
+      expect(fresh.words()).toHaveLength(6);
+      expect(build).toHaveBeenCalledTimes(1);
+    } finally {
+      build.mockRestore();
+    }
   });
 
   it("adds up with the rest: cut anywhere, the two sides count the whole", () => {

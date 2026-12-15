@@ -7,6 +7,8 @@ publish = false
 [dependencies]
 harper-core = { version = "=3.2.0", default-features = false, features = ["concurrent"] }
 spellbook = "=0.4.2"   # the one the app uses, to compare against
+serde = { version = "1", features = ["derive"] }   # offrules: findings as the app's grammar_check sends them
+serde_json = "1"
 
 [features]
 default = ["count-memory", "thesaurus"]

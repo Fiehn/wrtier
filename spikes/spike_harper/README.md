@@ -16,6 +16,12 @@ After an upgrade, `lean <novel> fst` must write an identical `lean-fst.txt`.
 - `cargo run --release -- <novel.txt>`: everything (`results.txt`, with memory counted).
 - `cargo run --release --bin lean -- <novel.txt> fst`: the novel a paragraph at a time, lints per rule
   to `lean-fst.txt`, and memory as it goes (`NO_SPELL=1` turns SpellCheck off).
+- `cargo run --release --no-default-features --bin offrules -- <novel.txt> <today|all|every>`: Harper set
+  up as the app's `grammar.rs` (CommaSplice included), with the five rules off by default switched off
+  (`today`) or on (`all`), or every rule on (`every`), SpellCheck always off. First check of the novel,
+  re-checks of 100 changed passages, lints per rule to `offrules-<run>.txt`, and findings sized as
+  `grammar_check` sends them. Add `--features count-memory` for heap figures
+  (`.scratch/read-once/issues/01`).
 - `cargo run --release --bin dictsize`: where the dictionary's memory goes.
 - `cargo run --release --bin automaton`: the repro for SpellCheck's per-thread distance-4 builder.
 - `cargo run --release --no-default-features --features thesaurus -- <novel.txt>`: the same timings

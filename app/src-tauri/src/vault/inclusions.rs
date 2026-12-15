@@ -72,7 +72,7 @@ impl Target {
 }
 
 /// Where a Work is, found by its ID.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Located {
     pub db: PathBuf,
     /// Its ID in the Vault ("Short stories/Rain"), or in the trash.
@@ -200,7 +200,13 @@ pub struct Shown {
     /// The Images the included text can show (ADR 0021): the included Work's, as of the version
     /// shown, and its own Inclusions'. Its text names them under `images::INCLUDED`.
     pub images: Vec<IncludedImage>,
+    /// Which working out this is: every one gets a new number, so the same number means the
+    /// same Inclusion as kept (see `ShownCache`), whatever its position.
+    pub generation: u64,
 }
+
+/// Numbers the workings out (`Shown::generation`).
+static WORKED_OUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// An Image of an included Work, as `typst` names it.
 #[derive(Clone, Debug)]
@@ -223,6 +229,41 @@ pub(super) struct Ctx<'a> {
     /// Show the versions the including Works recorded (a Milestone, an Export, the Text
     /// file), not the latest.
     pub recorded: bool,
+    /// What was read while working out (see `Read`).
+    pub read: Read,
+}
+
+/// What working out an Inclusion read, besides the including Work: if none of it changed, nor
+/// did the Inclusion (see `ShownCache`).
+#[derive(Default)]
+pub(super) struct Read {
+    /// Every Work looked up by its ID (nested ones too), and where it was found.
+    found: Vec<(String, Option<Located>)>,
+    /// Every Work read as it is now (nested ones too): an open Work's version, or a `.db`'s
+    /// stamp. (A version it recorded never changes, once the file has all of it.)
+    docs: Vec<(PathBuf, Source)>,
+    /// Some Inclusion in it has Styles of its own, from the Style library.
+    styled: bool,
+    /// Something read can't be kept: a version the file hasn't caught up with yet, or a
+    /// Work that couldn't be read.
+    passing: bool,
+}
+
+/// Where a Work was read as it is now.
+#[derive(Clone, Debug, PartialEq)]
+enum Source {
+    Open(VersionOf),
+    File(Stamp),
+}
+
+impl Source {
+    /// How the Work in `db` would be read now.
+    fn now(works: &HashMap<String, OpenWork>, db: &Path) -> Source {
+        match works.values().find(|w| w.db == db) {
+            Some(open) => Source::Open(open.doc.version()),
+            None => Source::File(file_stamp(db)),
+        }
+    }
 }
 
 /// An included Work: the open one, or one read from disk.
@@ -244,14 +285,26 @@ impl std::ops::Deref for DocRef<'_> {
 impl<'a> Ctx<'a> {
     /// An included Work, as it is now or at `version`.
     pub(super) fn doc(&mut self, located: &Located, version: Option<&[(DeviceId, u32)]>) -> Result<DocRef<'a>, String> {
+        let read = self.read_doc(located, version);
+        if read.is_err() {
+            self.read.passing = true;
+        }
+        read
+    }
+
+    fn read_doc(&mut self, located: &Located, version: Option<&[(DeviceId, u32)]>) -> Result<DocRef<'a>, String> {
         let works = self.works;
         if version.is_none() {
             if let Some(open) = works.values().find(|w| w.db == located.db) {
+                self.read.docs.push((located.db.clone(), Source::Open(open.doc.version())));
                 return Ok(DocRef::Open(&open.doc));
             }
         }
         let key = (located.db.clone(), version.map(version_text).unwrap_or_default());
         let stamp = file_stamp(&located.db);
+        if version.is_none() {
+            self.read.docs.push((located.db.clone(), Source::File(stamp)));
+        }
         if let Some((seen, doc)) = self.cache.get(&key) {
             // A version never changes once the file has all of it; the latest does.
             if version.is_some() || seen == stamp {
@@ -269,6 +322,7 @@ impl<'a> Ctx<'a> {
                 if version.iter().any(|(d, n)| have.get(d).is_none_or(|h| h < n)) {
                     // The file hasn't caught up with the version yet: show what's here, but
                     // don't keep it, so the rest shows once it arrives.
+                    self.read.passing = true;
                     return Ok(DocRef::Read(Arc::new(doc)));
                 }
                 doc
@@ -304,11 +358,14 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
         at, index, target: Target::of(including, at), name: None, label: "An Inclusion".into(), chapter: None,
         missing: None, plain: String::new(), included: None, version: None, language: String::new(), paragraphs: preamble::Paragraphs::Blank, elements: Vec::new(), title: None, starts: 0, runs: Vec::new(), comments: Vec::new(), runs_utf16: Vec::new(), author: String::new(), split: None,
         all_runs: Vec::new(), notes: Vec::new(), images: Vec::new(),
+        generation: WORKED_OUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     };
     let result = (|| {
         let target = s.target.clone().ok_or("This Inclusion has lost what it includes.")?;
-        let located = ctx.index.get(&target.work).cloned()
-            .ok_or("The Work it includes isn't in this Vault (yet). It may still be syncing.")?;
+        let located = ctx.index.get(&target.work).cloned();
+        ctx.read.found.push((target.work.clone(), located.clone()));
+        ctx.read.styled |= !target.styles.is_empty();
+        let located = located.ok_or("The Work it includes isn't in this Vault (yet). It may still be syncing.")?;
         let name = located.id.rsplit('/').next().unwrap_or(&located.id).to_string();
         s.label = name.clone();
         s.name = Some(located.id.clone());
@@ -371,7 +428,9 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
                 ends.entry(last).or_default().push((ann, covered));
             }
         }
-        // Where each of this Work's characters is in `plain` (UTF-16), to say what they cover.
+        // Where each of this Work's characters an Annotation covers is in `plain` (UTF-16), to
+        // say what they cover.
+        let annotated: std::collections::HashSet<usize> = ends.values().flatten().flat_map(|(_, c)| c.iter().copied()).collect();
         let mut placed_at: HashMap<usize, (usize, usize)> = HashMap::new();
         let mut placed: Vec<(&Ann, Vec<usize>, usize)> = Vec::new();
         let nested: Vec<&Shown> = all_nested.iter().filter(|n| n.index >= from && n.index < to).collect();
@@ -411,7 +470,9 @@ fn shown(ctx: &mut Ctx, including: &Doc, at: CharId, index: usize, stack: &mut V
                         Some((p, t, len)) if *p + *len == plain_u16 && *t + *len == text_u16 => *len += c.len_utf16(),
                         _ => runs_utf16.push((plain_u16, text_u16, c.len_utf16())),
                     }
-                    placed_at.insert(i, (plain_u16, plain_u16 + c.len_utf16()));
+                    if annotated.contains(&i) {
+                        placed_at.insert(i, (plain_u16, plain_u16 + c.len_utf16()));
+                    }
                     plain_u16 += c.len_utf16();
                     plain.push(c);
                     // Annotations ending here: their footnotes, right after it.
@@ -1271,6 +1332,22 @@ mod tests {
         v.inclusions("Collected").unwrap();
         v.inclusions("Collected").unwrap();
         assert_eq!(v.shelves.reads(), reads + 1);
+    }
+
+    /// Which of `after` are the very same Inclusions as in `before` (kept, not worked out again).
+    fn kept(before: &[Arc<Shown>], after: &[Arc<Shown>]) -> Vec<bool> {
+        before.iter().zip(after).map(|(b, a)| Arc::ptr_eq(b, a)).collect()
+    }
+
+    #[test]
+    fn asking_again_with_nothing_changed_gives_the_very_same_inclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        for recorded in [false, true] {
+            let first = v.shown_in("Collected", recorded).unwrap();
+            let again = v.shown_in("Collected", recorded).unwrap();
+            assert_eq!(kept(&first, &again), [true], "recorded: {recorded}");
+        }
     }
 
     #[test]
