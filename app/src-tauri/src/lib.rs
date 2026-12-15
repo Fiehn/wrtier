@@ -119,11 +119,12 @@ fn remove_dictionary(handle: AppHandle, code: String) -> Result<(), String> {
 /// Dictionaries: loading takes half a second, and checking a long Work for the first time much longer.
 struct HarperState(harper::HarperThread);
 
-/// What Harper finds in each of `paragraphs`, as the text reads, with the rules in `off` switched
-/// off (ADR 0023); None if the Work isn't in English. After any word types asked for.
+/// What Harper finds in each of `paragraphs`, as the text reads, with every rule on but SpellCheck
+/// (ADR 0023): the interface drops the Marks of the rules a Work has off. None if the Work isn't
+/// in English. After any word types asked for.
 #[tauri::command]
-async fn grammar_check(handle: AppHandle, language: String, paragraphs: Vec<String>, off: Vec<String>) -> Result<Option<Vec<Vec<grammar::Found>>>, String> {
-    let answer = handle.state::<HarperState>().0.run(harper::Queue::Later, move |g| g.check(&language, &paragraphs, &off));
+async fn grammar_check(handle: AppHandle, language: String, paragraphs: Vec<String>) -> Result<Option<Vec<Vec<grammar::Found>>>, String> {
+    let answer = handle.state::<HarperState>().0.run(harper::Queue::Later, move |g| g.check(&language, &paragraphs));
     answer.await
 }
 

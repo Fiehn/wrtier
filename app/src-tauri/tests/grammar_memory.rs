@@ -38,7 +38,7 @@ fn heap() -> usize {
 fn harper_stays_within_its_memory_budget() {
     let start = heap();
     let mut grammar = Grammar::default();
-    grammar.check("en-GB", &["The first check loads everything.".to_string()], &[]).unwrap();
+    grammar.check("en-GB", &["The first check loads everything.".to_string()]).unwrap();
     let loaded = heap() - start;
     // A long Work, every sentence different, checked a paragraph at a time through the same rules.
     // Patched, the caches hold 64 entries each; published, 1,000.
@@ -46,7 +46,7 @@ fn harper_stays_within_its_memory_budget() {
         .map(|i| format!("On day {i} the {} ships left the harbour, and {} sailors, tired and cold, watched them go.", i * 7 + 3, i * 13 + 5))
         .collect();
     for batch in paragraphs.chunks(40) {
-        grammar.check("en-GB", batch, &[]).unwrap();
+        grammar.check("en-GB", batch).unwrap();
     }
     let grown = heap().saturating_sub(start + loaded);
     eprintln!("Harper: {} MB to load, {} MB more after 1,500 paragraphs", loaded / MB, grown / MB);

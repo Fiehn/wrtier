@@ -10,7 +10,9 @@
 //! records on the same rule as Styles: just before a Device's first edit in a sitting, and before
 //! any Export.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use serde::Serialize;
@@ -556,11 +558,17 @@ impl Shown {
         let shown = self.included.ok_or_else(|| self.missing.unwrap_or_default());
         Inclusion { label: self.label, shown }
     }
+
+    /// `into_inclusion`, copying only what it needs.
+    fn inclusion(&self) -> Inclusion {
+        let shown = self.included.clone().ok_or_else(|| self.missing.clone().unwrap_or_default());
+        Inclusion { label: self.label.clone(), shown }
+    }
 }
 
 /// What `TypstBody` writes for each Inclusion, by its character.
-pub fn inclusions(shown: &[Shown]) -> Inclusions {
-    shown.iter().map(|s| (s.at, s.clone().into_inclusion())).collect()
+pub fn inclusions<S: Borrow<Shown>>(shown: &[S]) -> Inclusions {
+    shown.iter().map(Borrow::borrow).map(|s: &Shown| (s.at, s.inclusion())).collect()
 }
 
 /// `inclusions`, taking them.
@@ -651,14 +659,14 @@ pub fn chapter_range(chars: &[char], start: usize) -> Option<(usize, usize)> {
 }
 
 /// The Inclusion whose character is at `at` (UTF-16) in `doc`'s text as the editor shows it.
-pub(super) fn inclusion_at<'a>(doc: &Doc, at: usize, shown: &'a [Shown]) -> Option<&'a Shown> {
+pub(super) fn inclusion_at<'a, S: Borrow<Shown>>(doc: &Doc, at: usize, shown: &'a [S]) -> Option<&'a Shown> {
     let mut ids = doc.text_inclusions().into_iter();
     let mut utf16 = 0;
     for c in doc.text().chars() {
         if c == INCLUSION {
             let id = ids.next().flatten();
             if utf16 == at {
-                return shown.iter().find(|s| Some(s.at) == id);
+                return shown.iter().map(Borrow::borrow).find(|s: &&Shown| Some(s.at) == id);
             }
         }
         utf16 += c.len_utf16();
@@ -677,29 +685,30 @@ fn shifted(note: &NoteShown, by: usize) -> NoteShown {
 }
 
 /// Where Comments are in the Work's Typst body, as byte ranges: `own`, the Work's own, with
-/// ranges in its text (UTF-16), and each Inclusion's Comments on its included text
-/// (`Shown::comments`), wherever that text came out. A Work comment has no ranges; a Comment on
-/// text that isn't in the body (a missing Inclusion's) has none either, and is left out. Each
-/// lands on its words only, never on what's written after them (see `TypstBody::to_body_range`).
-pub fn comments_in_body(body: &TypstBody, shown: &[Shown], own: Vec<CommentHighlight>) -> Vec<(CommentHighlight, Vec<std::ops::Range<usize>>)> {
+/// ranges in its text (UTF-16), and each Inclusion's Comments on its included text (`included`:
+/// each Inclusion with the ones to place, from its `Shown::comments`), wherever that text came
+/// out. A Work comment has no ranges; a Comment on text that isn't in the body (a missing
+/// Inclusion's) has none either, and is left out. Each lands on its words only, never on what's
+/// written after them (see `TypstBody::to_body_range`).
+pub fn comments_in_body(body: &TypstBody, included: Vec<(&Shown, Vec<CommentHighlight>)>, own: Vec<CommentHighlight>) -> Vec<(CommentHighlight, Vec<std::ops::Range<usize>>)> {
     let mut out = Vec::new();
     for highlight in own {
         let ranges = highlight.ranges.iter().map(|&(from, to)| body.to_body_range(from..to)).collect();
         out.push((highlight, ranges));
     }
-    for s in shown {
+    for (s, comments) in included {
         let Some(nested) = body.included(s.at) else { continue };
         // A range in the included text as shown (`plain`) lies in one run of its Work's own
         // text: as a range in that Work's text.
         let in_text = |from: usize, to: usize| s.runs_utf16.iter()
             .find(|&&(start, _, len)| from >= start && to <= start + len)
             .map(|&(start, at, _)| at + from - start..at + to - start);
-        for highlight in &s.comments {
+        for highlight in comments {
             let ranges: Vec<_> = highlight.ranges.iter()
                 .filter_map(|&(from, to)| Some(nested.to_body_range(in_text(from, to)?)))
                 .collect();
             if !ranges.is_empty() {
-                out.push((highlight.clone(), ranges));
+                out.push((highlight, ranges));
             }
         }
     }
@@ -759,15 +768,20 @@ pub struct ChapterChoice {
 
 /// The Inclusions as the editor shows them, at the Inclusion characters in `text` (whose IDs
 /// are `ids`, in order; None for one only in the open burst, which shows nothing yet).
-pub fn views(text: &str, ids: &[Option<CharId>], shown: &[Shown]) -> Vec<InclusionView> {
+pub fn views<S: Borrow<Shown>>(text: &str, ids: &[Option<CharId>], shown: &[S]) -> Vec<InclusionView> {
+    views_of(text, ids, shown).into_iter().map(|(view, _)| view).collect()
+}
+
+/// `views`, each with the Inclusion it shows.
+fn views_of<'a, S: Borrow<Shown>>(text: &str, ids: &[Option<CharId>], shown: &'a [S]) -> Vec<(InclusionView, &'a Shown)> {
     let mut out = Vec::new();
     let mut ids = ids.iter();
     let mut at = 0;
     for c in text.chars() {
         if c == INCLUSION {
             let id = ids.next().copied().flatten();
-            if let Some(s) = shown.iter().find(|s| Some(s.at) == id) {
-                out.push(InclusionView {
+            if let Some(s) = shown.iter().map(Borrow::borrow).find(|s: &&Shown| Some(s.at) == id) {
+                out.push((InclusionView {
                     at, work: s.name.clone(), label: s.label.clone(), chapter: s.chapter.clone(), text: s.plain.clone(),
                     missing: s.missing.clone(), language: s.language.clone(), paragraphs: s.paragraphs,
                     whole: s.target.as_ref().is_some_and(|t| t.chapter.is_none()),
@@ -776,7 +790,7 @@ pub fn views(text: &str, ids: &[Option<CharId>], shown: &[Shown]) -> Vec<Inclusi
                     split: s.split.clone(),
                     styles: s.target.as_ref().map(|t| t.styles.clone()).unwrap_or_default(),
                     annotations: s.notes.clone(),
-                });
+                }, s));
             }
         }
         at += c.len_utf16();

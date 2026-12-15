@@ -323,8 +323,8 @@ export const commands = {
   /** Harper's word types for each paragraph (null: not for the language). */
   word_types: cmd<{ language: string; paragraphs: string[] }, Word[][] | null>(),
   common_words: cmd<{ language: string }, string[] | null>(),
-  /** What Harper's rules find in each paragraph, less the rules `off` (null: not English). */
-  grammar_check: cmd<{ language: string; paragraphs: string[]; off: string[] }, Found[][] | null>(),
+  /** What Harper's rules find in each paragraph, every rule on but SpellCheck (null: not English): the page drops the rules a Work has off. */
+  grammar_check: cmd<{ language: string; paragraphs: string[] }, Found[][] | null>(),
 } as const;
 
 export type Commands = typeof commands;

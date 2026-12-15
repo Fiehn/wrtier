@@ -425,6 +425,9 @@ pub struct OpenWork {
     /// The included Works' Images whose copies go beside the Text file, kept up to date by the
     /// Vault with `inclusions`.
     pub included_images: Vec<crate::images::IncludedCopy>,
+    /// Its Inclusions as the Vault worked them out, kept while the tab is open (see
+    /// `ShownCache`).
+    pub shown: crate::vault::ShownCache,
     /// The text "History of this text" is about, held by identity (see `Op::Stretch`).
     pub stretch: Option<Stretch>,
     /// The answer to an `Op::Stretch` in the batch being applied.
@@ -486,6 +489,7 @@ impl OpenWork {
             shelves: crate::preamble::ShelfCache::default(),
             inclusions: wrtier::typst_body::Inclusions::new(),
             included_images: Vec::new(),
+            shown: Default::default(),
             images_stamp: crate::images::folder_stamp(&db),
             stretch: None,
             stretch_answer: None,

@@ -7,7 +7,7 @@ import type { ModSettings } from "./bindings/ModSettings";
 import { levelOf, marksFrom } from "./grammar";
 import { dialectOf, GRAMMAR, GrammarAnswers, grammarChecker, OFF_BY_DEFAULT, ruleSetting, rulesOff } from "./grammarmod";
 import { markSources, type Mark } from "./marks";
-import { noSettings, type Mod, type ModAtWork, type ModContext } from "./mods";
+import { noSettings, type ModAtWork, type ModContext } from "./mods";
 import { paragraphs } from "./paragraphview";
 import { readProse } from "./prose";
 import { WorkSetup } from "./worksetup";
@@ -167,13 +167,10 @@ function workSetup() {
 
 /** What the Grammar checker last added to the Work `id`'s editor, as WorkSetup handed it over. */
 function grammarOf(editors: { setMods: Mock }, id: string): Extension {
-  const [, mods, ctx] = editors.setMods.mock.calls.filter(([to]) => to === id).slice(-1)[0] as [string, (Mod | ModAtWork)[], ModContext?];
-  for (const m of mods) {
-    if ("mod" in m) {
-      if (m.mod.id === GRAMMAR) return m.extension ?? [];
-    } else if (m.id === GRAMMAR) return m.editor!(ctx!);
-  }
-  throw new Error(`${id} has no Grammar checker`);
+  const [, mods] = editors.setMods.mock.calls.filter(([to]) => to === id).slice(-1)[0] as [string, ModAtWork[]];
+  const grammar = mods.find(({ mod }) => mod.id === GRAMMAR);
+  if (!grammar?.extension) throw new Error(`${id} has no Grammar checker`);
+  return grammar.extension;
 }
 
 /** The Grammar checker's Marks in the Work `id`'s editor, once Harper has answered, as "rule:text". */

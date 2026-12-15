@@ -191,7 +191,7 @@ pub use colours::Colours;
 pub use marks::ModSettings;
 pub use find::TextForFinding;
 pub use reading::{Reading, ReadingSource};
-pub use inclusions::{ChapterChoice, InclusionView, Target};
+pub use inclusions::{ChapterChoice, InclusionView, ShownCache, Target};
 pub use annotations::{note_with_body, DetachedView, NoteShown};
 pub use images::{ImagesView, ImageRow, KeptPicture};
 pub use history::{ComparisonView, HistoryView, RestorePreview, ReturnPreview, RevertPreview, SnippetsView};

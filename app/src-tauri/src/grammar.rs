@@ -11,10 +11,11 @@
 //! rules are kept here, one set per kind of English asked for.
 //!
 //! Harper's `SpellCheck` rule is never on: the Spellchecker spells (ADR 0019). Every other rule
-//! is as Harper ships it, plus our own `CommaSplice` (comma_splice.rs), less those switched off
-//! (the interface sends which: the Work's, and those off by default, grammarmod.ts). Nothing
-//! about a Work is kept between calls: the rules' own caches go by the text, and hold 64 entries
-//! (the patch).
+//! is as Harper ships it, plus our own `CommaSplice` (comma_splice.rs), and the rules the
+//! Grammar checker has off by default switched on (`OFF_BY_DEFAULT`). Rules are never switched
+//! for a Work: the interface drops the Marks of the rules a Work has off (grammarmod.ts), so a
+//! paragraph is checked once, whatever any Work switches. Nothing about a Work is kept between
+//! calls: the rules' own caches go by the text, and hold 64 entries (the patch).
 
 use crate::comma_splice;
 use harper_core::linting::{LintGroup, Suggestion};
@@ -22,11 +23,15 @@ use harper_core::parsers::PlainEnglish;
 use harper_core::spell::FstDictionary;
 use harper_core::{Dialect, Document, TokenKind};
 use serde::Serialize;
-use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Harper's own spelling rule: always off.
 const SPELLING: &str = "SpellCheck";
+
+/// The rules the Grammar checker has off unless a Work switches them on (grammarmod.ts
+/// `OFF_BY_DEFAULT`). Harper checks them all the same, and the page drops their Marks. Harper
+/// ships BoringWords off, so each is switched on by name; the other rules Harper ships off stay off.
+const OFF_BY_DEFAULT: [&str; 5] = ["LongSentences", "OxfordComma", "BoringWords", "Excellent", "SentenceCapitalization"];
 
 /// Something Harper found in a paragraph. `from`..`to` are in UTF-16 units of the paragraph as
 /// sent, as JavaScript counts.
@@ -74,77 +79,57 @@ pub fn dialect(language: &str) -> Option<Dialect> {
     Some(Dialect::try_from_abbr(&region.to_ascii_uppercase()).unwrap_or(Dialect::British))
 }
 
-/// Harper's rules for one kind of English, and which of them a Work switched off last.
-struct Rules {
-    dialect: Dialect,
-    group: LintGroup,
-    /// The rules on as Harper ships them: those to switch back on when a Work stops switching one off.
-    shipped_on: HashSet<String>,
-    off: Vec<String>,
-}
-
-/// Harper's rules, loaded when first asked for.
+/// Harper's rules, one set per kind of English, each set up once, when first asked for.
 #[derive(Default)]
 pub struct Grammar {
-    rules: Vec<Rules>,
+    rules: Vec<(Dialect, LintGroup)>,
 }
 
 impl Grammar {
-    /// What Harper finds in each of `paragraphs` of a Work in `language`, with the rules in `off`
-    /// switched off. None if the Work isn't in English (nothing is checked).
-    pub fn check(&mut self, language: &str, paragraphs: &[String], off: &[String]) -> Option<Vec<Vec<Found>>> {
+    /// What Harper finds in each of `paragraphs` of a Work in `language`, with every rule on but
+    /// SpellCheck. None if the Work isn't in English (nothing is checked).
+    pub fn check(&mut self, language: &str, paragraphs: &[String]) -> Option<Vec<Vec<Found>>> {
         let dialect = dialect(language)?;
         let dictionary = FstDictionary::curated();
         Some(paragraphs.iter().map(|text| {
-            let group = self.rules_for(dialect, off);
+            let group = self.rules_for(dialect);
             match catch_unwind(AssertUnwindSafe(|| lint(group, &dictionary, text))) {
                 Ok(found) => found,
                 // A paragraph Harper can't read gets no Marks; its rules are built afresh next time,
                 // in case the panic left them half-way through something.
                 Err(_) => {
-                    self.rules.retain(|r| r.dialect != dialect);
+                    self.rules.retain(|(d, _)| *d != dialect);
                     Vec::new()
                 }
             }
         }).collect())
     }
 
-    /// The rules for `dialect`, built if they aren't yet, with exactly `off` switched off.
-    fn rules_for(&mut self, dialect: Dialect, off: &[String]) -> &mut LintGroup {
-        let i = match self.rules.iter().position(|r| r.dialect == dialect) {
+    /// The rules for `dialect`, set up if they aren't yet.
+    fn rules_for(&mut self, dialect: Dialect) -> &mut LintGroup {
+        let i = match self.rules.iter().position(|(d, _)| *d == dialect) {
             Some(i) => i,
             None => {
                 let mut group = LintGroup::new_curated(FstDictionary::curated(), dialect);
                 group.config.set_rule_enabled(SPELLING, false);
+                for rule in OFF_BY_DEFAULT {
+                    group.config.set_rule_enabled(rule, true);
+                }
                 // Ours, beside Harper's. If Harper ever ships a rule of the same name, the test below says so.
                 if group.add(comma_splice::NAME, comma_splice::CommaSplice) {
                     group.config.set_rule_enabled(comma_splice::NAME, true);
                 }
-                let shipped_on = group.iter_keys().filter(|k| group.config.is_rule_enabled(k)).map(String::from).collect();
-                self.rules.push(Rules { dialect, group, shipped_on, off: Vec::new() });
+                self.rules.push((dialect, group));
                 self.rules.len() - 1
             }
         };
-        let rules = &mut self.rules[i];
-        if rules.off != off {
-            for rule in &rules.off {
-                if rules.shipped_on.contains(rule) {
-                    rules.group.config.set_rule_enabled(rule, true);
-                }
-            }
-            for rule in off {
-                rules.group.config.set_rule_enabled(rule, false);
-            }
-            rules.group.config.set_rule_enabled(SPELLING, false);
-            rules.off = off.to_vec();
-        }
-        &mut rules.group
+        &mut self.rules[i].1
     }
 
-    /// The names of the rules Harper has, and whether each is on as it ships (SpellCheck never is).
+    /// The names of the rules Harper has, and whether each is on here (SpellCheck never is).
     #[cfg(test)]
     fn rule_names(&mut self) -> Vec<(String, bool)> {
-        let rules: &LintGroup = self.rules_for(Dialect::British, &[]);
+        let rules: &LintGroup = self.rules_for(Dialect::British);
         let mut names: Vec<(String, bool)> = rules.iter_keys().map(|k| (k.to_string(), rules.config.is_rule_enabled(k))).collect();
         names.sort();
         names
@@ -255,9 +240,8 @@ fn plain(message: &str) -> String {
 mod tests {
     use super::*;
 
-    fn check(grammar: &mut Grammar, language: &str, text: &str, off: &[&str]) -> Vec<Found> {
-        let off: Vec<String> = off.iter().map(|s| s.to_string()).collect();
-        grammar.check(language, &[text.to_string()], &off).expect("English").remove(0)
+    fn check(grammar: &mut Grammar, language: &str, text: &str) -> Vec<Found> {
+        grammar.check(language, &[text.to_string()]).expect("English").remove(0)
     }
 
     fn rules(found: &[Found]) -> Vec<&str> {
@@ -276,7 +260,7 @@ mod tests {
         assert_eq!(dialect("de-CH"), None);
         // Not English: nothing is checked, and nothing of Harper is loaded for it.
         let mut grammar = Grammar::default();
-        assert_eq!(grammar.check("da", &["Det regner.".to_string()], &[]), None);
+        assert_eq!(grammar.check("da", &["Det regner.".to_string()]), None);
         assert!(grammar.rules.is_empty());
     }
 
@@ -285,7 +269,7 @@ mod tests {
         let mut grammar = Grammar::default();
         // An emoji is two UTF-16 units but one character: what comes after it is counted as JavaScript counts.
         let text = "😀 She bought a apple.";
-        let found = check(&mut grammar, "en-GB", text, &[]);
+        let found = check(&mut grammar, "en-GB", text);
         let an = found.iter().find(|f| f.rule == "AnA").unwrap_or_else(|| panic!("{found:?}"));
         let utf16: Vec<u16> = text.encode_utf16().collect();
         assert_eq!(String::from_utf16_lossy(&utf16[an.from..an.to]), "a");
@@ -296,46 +280,45 @@ mod tests {
     #[test]
     fn it_never_spells_since_the_spellchecker_does() {
         let mut grammar = Grammar::default();
-        let found = check(&mut grammar, "en-GB", "I will recieve teh letter tomorow.", &[]);
+        let found = check(&mut grammar, "en-GB", "I will recieve teh letter tomorow.");
         assert!(!rules(&found).contains(&SPELLING), "{found:?}");
         assert!(found.iter().all(|f| f.kind != "Spelling"), "{found:?}");
         assert!(grammar.rule_names().iter().any(|(name, on)| name == SPELLING && !on));
     }
 
     #[test]
-    fn a_rule_the_work_switched_off_is_off_until_it_is_switched_on_again() {
+    fn the_rules_off_by_default_find_all_the_same_since_the_page_drops_their_marks_and_spellcheck_finds_nothing() {
+        // grammarmod.ts OFF_BY_DEFAULT: an upgrade that renames one shows up here.
         let mut grammar = Grammar::default();
-        let text = "She bought a apple.";
-        assert!(rules(&check(&mut grammar, "en-US", text, &[])).contains(&"AnA"));
-        assert!(!rules(&check(&mut grammar, "en-US", text, &["AnA"])).contains(&"AnA"));
-        assert!(rules(&check(&mut grammar, "en-US", text, &[])).contains(&"AnA"));
-        // A name Harper hasn't got (from an older or newer version) changes nothing.
-        assert!(rules(&check(&mut grammar, "en-US", text, &["NoSuchRule"])).contains(&"AnA"));
+        let names = grammar.rule_names();
+        for rule in OFF_BY_DEFAULT {
+            assert!(names.iter().any(|(name, on)| name == rule && *on), "{rule}");
+        }
+        let long = format!("She walked {} until the road ran out.", ["down the lane and past the mill and over the bridge"; 6].join(" and "));
+        for (rule, text) in [
+            ("LongSentences", long.as_str()),
+            ("OxfordComma", "She bought apples, pears and plums."),
+            ("BoringWords", "It was a very interesting book."),
+            ("Excellent", "The dinner was very good."),
+            ("SentenceCapitalization", "She left early. he stayed behind."),
+        ] {
+            let found = check(&mut grammar, "en-GB", &format!("{text} I will recieve teh letter tomorow."));
+            assert!(rules(&found).contains(&rule), "{rule} in {text:?}: {found:?}");
+            assert!(!rules(&found).contains(&SPELLING) && found.iter().all(|f| f.kind != "Spelling"), "{found:?}");
+        }
     }
 
     #[test]
-    fn comma_splices_are_found_beside_harpers_rules_and_can_be_switched_off() {
+    fn comma_splices_are_found_beside_harpers_rules() {
         let mut grammar = Grammar::default();
         let text = "She reached the door, it was locked.";
-        let found = check(&mut grammar, "en-GB", text, &[]);
+        let found = check(&mut grammar, "en-GB", text);
         let splice = found.iter().find(|f| f.rule == comma_splice::NAME).unwrap_or_else(|| panic!("{found:?}"));
         assert_eq!(&text[splice.from..splice.to], ", it");
         assert_eq!(splice.kind, "Punctuation");
         assert_eq!(splice.suggestions, [Fix { kind: FixKind::Replace, text: ". It".into() }, Fix { kind: FixKind::Replace, text: "; it".into() }]);
-        assert!(!rules(&check(&mut grammar, "en-GB", text, &[comma_splice::NAME])).contains(&comma_splice::NAME));
-        assert!(rules(&check(&mut grammar, "en-GB", text, &[])).contains(&comma_splice::NAME));
         // Harper has no rule of its own by that name: ours was added, not dropped as a clash.
         assert!(grammar.rule_names().iter().any(|(name, on)| name == comma_splice::NAME && *on));
-    }
-
-    #[test]
-    fn the_rules_off_by_default_are_harpers() {
-        // grammarmod.ts OFF_BY_DEFAULT: an upgrade that renames one shows up here.
-        let mut grammar = Grammar::default();
-        let names = grammar.rule_names();
-        for rule in ["LongSentences", "OxfordComma", "BoringWords", "Excellent", "SentenceCapitalization"] {
-            assert!(names.iter().any(|(name, _)| name == rule), "{rule}");
-        }
     }
 
     /// Each word of `text` with its type, as "word/TAG".
