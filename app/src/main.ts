@@ -615,6 +615,7 @@ const panel = new SidePanel(
     historyPanel.setVisible(inView === "history");
     // (Not while the panel is being made: the Footnotes tab asks it what's offered.)
     queueMicrotask(() => {
+      commentsPanel.setVisible(inView === "comments");
       footnotesPanel.setVisible(inView === "footnotes");
       imagesPanel.setVisible(inView === "images");
       marksPanel.setVisible(inView === "marks");

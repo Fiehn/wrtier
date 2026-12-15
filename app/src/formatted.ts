@@ -69,17 +69,19 @@ const spansField = StateField.define<Span[]>({
     // since mapping each one through a transaction with thousands of changes (a Replace all)
     // would take seconds.
     const delta = tr.changes.newLength - tr.changes.length;
-    const kept: Span[] = [];
+    // Already in order: what ends before `start`, what was read again in start..end, and
+    // what begins after `end` (`spans` and `parseMarkup` are both sorted).
+    const before: Span[] = [];
+    const after: Span[] = [];
     for (const s of spans) {
       if (s.to < firstA) {
-        if (s.to < start) kept.push(s);
+        if (s.to < start) before.push(s);
       } else if (s.from > lastA) {
         const moved = delta === 0 ? s : mapSpan(s, (pos) => pos + delta);
-        if (moved.from > end) kept.push(moved);
+        if (moved.from > end) after.push(moved);
       }
     }
-    const fresh = parseMarkup(doc.sliceString(start, end), start, atLine);
-    return [...kept, ...fresh].sort((a, b) => a.from - b.from || b.to - a.to);
+    return before.concat(parseMarkup(doc.sliceString(start, end), start, atLine), after);
   },
 });
 

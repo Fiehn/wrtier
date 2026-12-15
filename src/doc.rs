@@ -50,6 +50,7 @@ pub struct Doc {
     layout: Layout,
     // Worked out by `refresh` (or a fast path) after every Change, so reading the text doesn't redo it.
     visible: Vec<u32>, // the visible characters' tree nodes, in reading order
+    inclusions_shown: usize, // how many of them are Inclusions: most Works have none, and then nothing looks for them
     burst: Option<Burst>, // the open typing burst, if any
     // Worked out when first asked for, and forgotten when what they come from changes.
     order: OnceLock<Arc<FixedOrder>>, // the tree's fixed order: forgotten when a node is inserted
@@ -248,6 +249,7 @@ impl Doc {
             made: FxHashMap::default(),
             layout: Layout::default(),
             visible: Vec::new(),
+            inclusions_shown: 0,
             burst: None,
             order: OnceLock::new(),
             visible_at: OnceLock::new(),
@@ -451,6 +453,9 @@ impl Doc {
     /// The Inclusions in the History's text (without the open burst's draft), in reading
     /// order: each one's character, and where it is in `committed_text` (in characters).
     pub fn inclusions(&self) -> Vec<(CharId, usize)> {
+        if self.inclusions_shown == 0 {
+            return Vec::new();
+        }
         self.visible.iter().enumerate()
             .filter(|&(_, &node)| self.tree.char_at(node) == Some(crate::change::INCLUSION))
             .map(|(i, &node)| (self.tree.id_of(node), i))
@@ -618,8 +623,14 @@ impl Doc {
         self.refresh_undone();
         self.layout = Layout::compute(&self.tree, self.fixed_order().clone(), &self.in_effect_moves(), &self.typed_into);
         self.visible = self.computed_visible(&self.layout);
+        self.inclusions_shown = self.inclusions_among(&self.visible);
         self.visible_at.take();
         self.place_burst(); // merges don't close a burst; it stays after its character
+    }
+
+    /// How many of these tree nodes are Inclusions.
+    fn inclusions_among(&self, nodes: &[u32]) -> usize {
+        nodes.iter().filter(|&&n| self.tree.char_at(n) == Some(crate::change::INCLUSION)).count()
     }
 
     fn refresh_undone(&mut self) {
@@ -663,6 +674,7 @@ impl Doc {
                 .collect();
             let cached: Vec<(u32, Option<Piece>)> = self.visible.iter().map(|&n| (n, self.layout.level_at(n))).collect();
             assert_eq!(cached, fresh, "a shortcut disagrees with recomputing from scratch");
+            assert_eq!(self.inclusions_shown, self.inclusions_among(&self.visible), "the count of Inclusions shown is stale");
         }
     }
 
@@ -796,11 +808,15 @@ impl Doc {
         // Shortcut instead of `refresh`. A deletion moves nothing: it only hides characters.
         // New text lands right after `left` in the tree, shows right after it on screen, and
         // belongs to the piece it was typed into.
+        if self.inclusions_shown > 0 {
+            self.inclusions_shown -= self.inclusions_among(doomed);
+        }
         let doomed: FxHashSet<u32> = doomed.iter().copied().collect();
         let at = self.shown_index_after(left, &doomed);
         self.visible.retain(|n| !doomed.contains(n));
         self.visible_at.take();
         self.apply_change(&change);
+        self.inclusions_shown += text.chars().filter(|&c| c == crate::change::INCLUSION).count();
         let count = text.chars().count() as u32;
         if count > 0 {
             let first = self.tree.index_of(CharId { change: change.id, offset: 0 }).expect("just inserted");

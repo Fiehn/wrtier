@@ -450,17 +450,14 @@ impl Vault {
         let name = self.device_namer();
         self.with_work(id, now_ms, |w, _| {
             let doc = &w.doc;
-            let mut parts = doc.sessions();
-            if filtered {
+            let touched: Option<std::collections::HashSet<ChangeId>> = if filtered {
                 let stretch = w.stretch.as_ref().ok_or("There's no text to show the History of: select some first.")?;
-                let touched: std::collections::HashSet<ChangeId> = doc.changes_in(stretch).into_iter().collect();
-                for part in &mut parts {
-                    part.changes.retain(|c| touched.contains(c));
-                }
-                parts.retain(|p| !p.changes.is_empty());
-            }
-            let more = parts.len() > limit;
-            let sessions = parts.into_iter().take(limit).map(|p| SessionRow {
+                Some(doc.changes_in(stretch).into_iter().collect())
+            } else {
+                None
+            };
+            let (parts, more) = doc.newest_sessions(limit, |c| touched.as_ref().is_none_or(|t| t.contains(&c)));
+            let sessions = parts.into_iter().map(|p| SessionRow {
                 key: p.changes[0].to_string(),
                 changes: ids(&p.changes),
                 device: name(doc, p.device),

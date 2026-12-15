@@ -2200,6 +2200,7 @@ mod tests {
         vault.set_device_name("Laptop", 500).unwrap();
         vault.create_work("Rain", 1000).unwrap();
         vault.edit("Rain", vec![typing(0, "The rain had stopped.")], 2000).unwrap();
+        vault.tick(2500); // the timer keeps the recovery copy; the burst stays open
         let typed = |root: &Path| storage::read_all(&root.join("Rain.db")).unwrap().iter().any(|c| matches!(c.kind, ChangeKind::Insert(_)));
         assert!(!typed(root), "the burst was still open");
 
@@ -2248,6 +2249,7 @@ mod tests {
         vault.edit("Rain", vec![typing(0, "One. Two.")], 2000).unwrap();
         vault.tick(10_000); // saved
         vault.edit("Rain", vec![Op::Cut { from: 0, to: 5 }], 11_000).unwrap();
+        vault.tick(11_500); // the timer keeps the recovery copy; the cut waits for its paste
         let mut vault = crash_and_reopen(vault, root);
         let opened = vault.open_work("Rain", 60_000).unwrap();
         assert_eq!(opened.text, "One. Two.");
@@ -2261,6 +2263,7 @@ mod tests {
         let mut vault = open(root);
         vault.create_work("Rain", 1000).unwrap();
         vault.edit("Rain", vec![typing(0, "abc")], 2000).unwrap();
+        vault.tick(2500); // the timer keeps the recovery copy
         // Keep a copy of the recovery file, then let the burst be saved normally.
         let files = Recovery::for_work(&root.join(".recovery"), root, "Rain");
         let copy = std::fs::read(&files.json).unwrap();
@@ -2279,6 +2282,7 @@ mod tests {
         let mut vault = open(root);
         vault.create_work("Rain", 1000).unwrap();
         vault.edit("Rain", vec![typing(0, "abc")], 2000).unwrap();
+        vault.tick(2500); // the timer keeps the recovery copy
         std::mem::forget(vault);
         std::fs::rename(root.join("Rain.db"), root.join("Elsewhere.db")).unwrap(); // gone, e.g. renamed on another Device
         let mut vault = open(root);

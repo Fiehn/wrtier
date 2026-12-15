@@ -11,6 +11,7 @@ pub mod grammar;
 pub mod harper;
 pub mod images;
 pub mod library;
+pub mod lock_log;
 pub mod patch;
 pub mod preamble;
 pub mod positions;
@@ -29,11 +30,13 @@ pub mod work;
 mod bindings;
 
 use device::DeviceState;
+use lock_log::Lock;
 use serde::Serialize;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe, Location};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use vault::{Listing, Opened, OpenedWork, Vault};
@@ -58,13 +61,15 @@ struct TypesetState(Mutex<typeset::Typesetter>);
 struct SpellState(Mutex<spelling::Spelling>);
 
 /// The Vault's folder, for the Spellchecker: the app's lock is held only to find it.
+#[track_caller]
 fn vault_root(handle: &AppHandle) -> Result<PathBuf, String> {
     with_app(&handle.state::<AppState>(), |app| Ok(open_vault_of(app)?.root.clone()))
 }
 
+#[track_caller]
 fn with_spelling<T>(handle: &AppHandle, f: impl FnOnce(&mut spelling::Spelling, &std::path::Path) -> Result<T, String>) -> Result<T, String> {
     let root = vault_root(handle)?;
-    guarded(&handle.state::<SpellState>().0, |spelling| f(spelling, &root))
+    guarded(Lock::Spelling, &handle.state::<SpellState>().0, |spelling| f(spelling, &root))
 }
 
 /// Which of `words` the Dictionary for `language` doesn't know (ADR 0019); None if there's no
@@ -170,22 +175,43 @@ pub(crate) fn err(e: impl std::fmt::Display) -> String {
 /// Runs `f` on what `lock` holds. A panic that gets this far becomes an error message instead
 /// of closing the app, and one that poisoned the lock earlier doesn't stop it: the code inside
 /// catches panics where its state could be left half-updated (the Vault, around each Work).
-fn guarded<S, T>(lock: &Mutex<S>, f: impl FnOnce(&mut S) -> Result<T, String>) -> Result<T, String> {
+///
+/// A long wait for the lock or hold of it is recorded if the lock log is on (`lock_log`), at the
+/// command that took the lock: `#[track_caller]` here and on every function between it and the
+/// command passes the command's place down.
+#[track_caller]
+fn guarded<S, T>(which: Lock, lock: &Mutex<S>, f: impl FnOnce(&mut S) -> Result<T, String>) -> Result<T, String> {
+    guarded_at(which, Location::caller(), lock, f)
+}
+
+/// `guarded`, with the place to record given: for `off_main`, whose work runs in a closure on
+/// another thread, where the command's place is lost.
+fn guarded_at<S, T>(which: Lock, at: &'static Location<'static>, lock: &Mutex<S>, f: impl FnOnce(&mut S) -> Result<T, String>) -> Result<T, String> {
+    let log = lock_log::on();
+    let asked = log.map(|_| Instant::now()); // no clock is read while the log is off
     let mut held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match catch_unwind(AssertUnwindSafe(|| f(&mut held))) {
+    let got = asked.map(|_| Instant::now());
+    let result = match catch_unwind(AssertUnwindSafe(|| f(&mut held))) {
         Ok(result) => result,
         Err(panic) => Err(format!("Something went wrong: {}", vault::panic_message(panic.as_ref()))),
+    };
+    drop(held);
+    if let (Some(log), Some(asked), Some(got)) = (log, asked, got) {
+        log.record(which, at, got - asked, got.elapsed());
     }
+    result
 }
 
 /// Runs a command on the app's state (see `guarded`).
+#[track_caller]
 fn with_app<T>(state: &AppState, f: impl FnOnce(&mut App) -> Result<T, String>) -> Result<T, String> {
-    guarded(&state.0, f)
+    guarded(Lock::App, &state.0, f)
 }
 
 /// Runs `f` on the typesetter (see `guarded`).
+#[track_caller]
 fn with_typesetter<T>(handle: &AppHandle, f: impl FnOnce(&mut typeset::Typesetter) -> Result<T, String>) -> Result<T, String> {
-    guarded(&handle.state::<TypesetState>().0, f)
+    guarded(Lock::Typesetter, &handle.state::<TypesetState>().0, f)
 }
 
 /// `with_app` on a worker thread instead of the main one: while a command runs on the main
@@ -193,10 +219,26 @@ fn with_typesetter<T>(handle: &AppHandle, f: impl FnOnce(&mut typeset::Typesette
 /// the Vault. (Typing's `edit` stays on the main thread: it's quick, and its order with the
 /// other editing commands matters. `WorkSync` sends one batch at a time per Work, so moving
 /// other commands off it doesn't reorder typing.)
-async fn off_main<T: Send + 'static>(handle: AppHandle, f: impl FnOnce(&mut App) -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || with_app(&handle.state::<AppState>(), f))
-        .await
-        .map_err(|e| e.to_string())?
+#[track_caller]
+fn off_main<T: Send + 'static>(handle: AppHandle, f: impl FnOnce(&mut App) -> Result<T, String> + Send + 'static) -> impl Future<Output = Result<T, String>> {
+    off_main_from(handle, |handle| &handle.state::<AppState>().inner().0, f)
+}
+
+/// `off_main`, with the app's state found by `state_of` in `holder`: the app's handle, or a
+/// test's own state. Not an `async fn`: the command's place (see `guarded`) is taken here, when
+/// it's called, since an `async fn` and the closure sent to the worker thread both lose it.
+#[track_caller]
+fn off_main_from<H: Send + 'static, T: Send + 'static>(
+    holder: H,
+    state_of: fn(&H) -> &Mutex<App>,
+    f: impl FnOnce(&mut App) -> Result<T, String> + Send + 'static,
+) -> impl Future<Output = Result<T, String>> {
+    let at = Location::caller();
+    async move {
+        tauri::async_runtime::spawn_blocking(move || guarded_at(Lock::App, at, state_of(&holder), f))
+            .await
+            .map_err(|e| e.to_string())?
+    }
 }
 
 fn open_vault_of(app: &mut App) -> Result<&mut Vault, String> {
@@ -955,6 +997,7 @@ fn import_theme(state: State<AppState>, path: String, replace: bool) -> Result<t
 // ---- Syncthing (see `syncthing`): asked without holding the app's lock, so typing never waits ----
 
 /// The Vault's folder and how to reach Syncthing: set by hand on this Device, or found.
+#[track_caller]
 fn syncthing_for(state: &AppState) -> Result<(PathBuf, Option<syncthing::Connection>), String> {
     let (root, manual) = with_app(state, |app| Ok((open_vault_of(app)?.root.clone(), app.device.syncthing.clone())))?;
     Ok((root, manual.or_else(syncthing::find)))
@@ -1917,4 +1960,47 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn app_state(dir: &std::path::Path) -> AppState {
+        let device = DeviceState::load_or_create(dir).unwrap();
+        AppState(Mutex::new(App { device, vault: None, recovery_dir: dir.join("recovery") }))
+    }
+
+    /// What the tests' lock log (which records every hold, see `lock_log`) recorded at `line`
+    /// of this file.
+    fn recorded_at(line: u32) -> Vec<String> {
+        let site = format!("{}:{line}\t", file!().replace('\\', "/"));
+        lock_log::written().lines().filter(|l| l.contains(&site)).map(String::from).collect()
+    }
+
+    #[test]
+    fn a_hold_is_recorded_at_the_command_that_took_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app_state(dir.path());
+        let line = line!() + 1;
+        with_app(&state, |_| Ok(())).unwrap();
+        let recorded = recorded_at(line);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert!(recorded[0].contains("\tapp\t"), "{recorded:?}");
+    }
+
+    #[test]
+    fn work_sent_off_the_main_thread_is_recorded_at_the_command_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(app_state(dir.path()));
+        let line = line!() + 1;
+        let off = off_main_from(state, |state| &state.0, |_| Ok(()));
+        tauri::async_runtime::block_on(off).unwrap();
+        let recorded = recorded_at(line);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        let fields: Vec<&str> = recorded[0].split('\t').collect();
+        assert_eq!(fields[1], "app");
+        assert!(fields[3].starts_with("other:"), "taken on a worker thread: {recorded:?}");
+    }
 }

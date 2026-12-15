@@ -153,6 +153,35 @@ test("right-click on a selection adds a Comment", async ({ app }) => {
   await expect(app.locator(".cm-comment", { hasText: "Morning came slowly." })).toBeVisible();
 });
 
+test("the Comments tab, while hidden, draws nothing as the Work is typed in, and catches up once when shown", async ({ app }) => {
+  await selectLine(app, "Morning came slowly.");
+  await line(app, "Morning came slowly.").click({ button: "right", position: { x: 30, y: 8 } });
+  await app.getByRole("menuitem", { name: /Add Comment/ }).click();
+  await app.locator("#comments-new textarea").fill("Too slow?");
+  await app.locator("#comments-new").getByRole("button", { name: "Save" }).click();
+  await expect(app.locator(".comment-card")).toHaveCount(1);
+  // The Pages in front: the Comments tab is hidden. Each time its list is drawn, it's counted.
+  await app.locator("#panel-tab-pages").click();
+  await app.evaluate(() => {
+    const w = window as unknown as { draws: number };
+    w.draws = 0;
+    new MutationObserver(() => w.draws++).observe(document.getElementById("comments-list")!, { childList: true });
+  });
+  const draws = () => app.evaluate(() => (window as unknown as { draws: number }).draws);
+  const edits = () => onBackend(app, (b) => b.calls("edit").length);
+  const before = await edits();
+  await endOf(app, "Morning came slowly.");
+  await app.keyboard.type(" At last.");
+  await expect.poll(edits).toBeGreaterThan(before);
+  await app.waitForTimeout(1000); // past the highlights that come back with each burst
+  expect(await draws()).toBe(0);
+  // Shown: drawn once, still with its Comment.
+  await app.locator("#panel-tab-comments").click();
+  await expect(app.locator(".comment-card")).toHaveCount(1);
+  await app.waitForTimeout(500);
+  expect(await draws()).toBe(1);
+});
+
 test("the Comments panel adds a Work comment, listed first with no quote", async ({ app }) => {
   // One on the text first, so the Work comment has something to come before.
   await selectLine(app, "Morning came slowly.");

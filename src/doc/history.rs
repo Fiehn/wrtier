@@ -151,9 +151,17 @@ impl Doc {
     /// Every Session with something to list, cut where a Milestone falls inside it, newest
     /// first (by when each part's last Change was made).
     pub fn sessions(&self) -> Vec<SessionPart> {
-        let order = self.fixed_order().clone();
+        self.newest_sessions(usize::MAX, |_| true).0
+    }
+
+    /// The first `limit` of `sessions`, and whether there are more. Only these are counted
+    /// (their words, and how much is reverted), so a long History costs no more than its newest
+    /// rows. `listed`: which of a part's Changes to list. A part with none of them is left out;
+    /// the others keep the times and counts of the whole part.
+    pub fn newest_sessions(&self, limit: usize, listed: impl Fn(ChangeId) -> bool) -> (Vec<SessionPart>, bool) {
         let milestones = self.milestones();
-        let mut parts = Vec::new();
+        // Cut and ordered first, which is cheap: (Session, continued, its Changes).
+        let mut cuts: Vec<(ChangeId, bool, Vec<ChangeId>)> = Vec::new();
         for (&session, ids) in &self.sessions {
             let mut listed: Vec<ChangeId> = ids.iter().copied().filter(|id| self.content_set.contains(id)).collect();
             if listed.is_empty() {
@@ -167,13 +175,29 @@ impl Doc {
                 let cut = i == listed.len()
                     || milestones.iter().any(|m| holds(&m.seen, listed[i - 1]) != holds(&m.seen, listed[i]));
                 if cut {
-                    parts.push(self.part(session, start > 0, &listed[start..i], &milestones, &order));
+                    cuts.push((session, start > 0, listed[start..i].to_vec()));
                     start = i;
                 }
             }
         }
-        parts.sort_by(|a, b| (b.end, b.device).cmp(&(a.end, a.device)));
-        parts
+        // Newest first, by when each part's last Change was made.
+        let end = |changes: &[ChangeId]| self.made[changes.last().expect("a part has Changes")].hlc;
+        cuts.sort_by(|a, b| (end(&b.2), b.0.device).cmp(&(end(&a.2), a.0.device)));
+        let order = self.fixed_order().clone();
+        let mut parts = Vec::new();
+        for (session, continued, changes) in cuts {
+            let shown: Vec<ChangeId> = changes.iter().copied().filter(|&id| listed(id)).collect();
+            if shown.is_empty() {
+                continue;
+            }
+            if parts.len() == limit {
+                return (parts, true);
+            }
+            let mut part = self.part(session, continued, &changes, &milestones, &order);
+            part.changes = shown;
+            parts.push(part);
+        }
+        (parts, false)
     }
 
     fn part(&self, session: ChangeId, continued: bool, changes: &[ChangeId], milestones: &[super::Milestone], order: &FixedOrder) -> SessionPart {
@@ -600,6 +624,31 @@ mod tests {
         assert!(phones.end < draft.hlc, "older than the Milestone, yet not part of it");
         let laptops = parts.iter().find(|p| p.device == DeviceId(1)).expect("the laptop's Session");
         assert!(laptops.not_in.is_empty());
+    }
+
+    #[test]
+    fn the_newest_sessions_are_the_first_of_all_of_them_and_say_if_there_are_more() {
+        let mut doc = Doc::new(DeviceId(1));
+        let mut made = Vec::new();
+        for i in 0..5u64 {
+            made.push(doc.insert_local(0, "Rain. ", 1_000 + 2 * i * LATER).id);
+            made.push(doc.insert_local(0, "Snow. ", 2_000 + 2 * i * LATER).id);
+        }
+        doc.make_milestone_local("Draft 1", 2_500 + 4 * LATER); // cuts nothing: between Sessions
+        let all = doc.sessions();
+        assert_eq!(all.len(), 5);
+        assert_eq!(doc.newest_sessions(2, |_| true), (all[..2].to_vec(), true));
+        assert_eq!(doc.newest_sessions(5, |_| true), (all.clone(), false));
+        // Listing only some Changes: a part keeps its times and counts, with only those listed,
+        // and a part with none of them is left out.
+        let snow: std::collections::HashSet<ChangeId> = made.iter().skip(1).step_by(2).copied().collect();
+        let mut only_snow: Vec<SessionPart> = all.clone();
+        for part in &mut only_snow {
+            part.changes.retain(|c| snow.contains(c));
+        }
+        assert_eq!(doc.newest_sessions(3, |c| snow.contains(&c)), (only_snow[..3].to_vec(), true));
+        let oldest = made[0];
+        assert_eq!(doc.newest_sessions(3, |c| c == oldest), (vec![SessionPart { changes: vec![oldest], ..all[4].clone() }], false));
     }
 
     #[test]

@@ -126,6 +126,12 @@ export class CommentsPanel {
   private adding: { work: string; element: HTMLElement } | null = null;
   /** The sections whose cards are hidden (see `foldedSections`). */
   private folded = foldedSections();
+  /** Is the Comments tab in view? While it isn't, the list isn't drawn, only counted. */
+  private visible = true;
+  /** Something changed while hidden: drawn when shown. */
+  private stale = false;
+  /** `focus` wants its card scrolled to, once the list is drawn. */
+  private scrollToFocused = false;
 
   constructor(
     private readonly list: HTMLElement,
@@ -350,8 +356,14 @@ export class CommentsPanel {
         if (group.highlights.some((m) => this.focused.has(m.id))) this.unfold(`included:${group.work}`);
       }
     }
+    this.scrollToFocused = true;
     this.render();
-    this.list.querySelector(".comment-card.focused")?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** The Comments tab came into view or went out of it. Shown, it catches up if it must. */
+  setVisible(visible: boolean) {
+    this.visible = visible;
+    if (visible && this.stale) this.render();
   }
 
   // ---- Folding ----
@@ -391,7 +403,12 @@ export class CommentsPanel {
     const everyHighlight = [...highlights, ...included.flatMap((g) => g.highlights)];
     if (this.form && !everyHighlight.some((m) => m.id === this.form!.comment)) this.form = null;
     this.hooks.counted(everyHighlight.filter((m) => !m.resolved).length);
-    const shown = highlights.filter((m) => this.hooks.showResolved() || !m.resolved);
+    if (!this.visible) {
+      this.stale = true;
+      return;
+    }
+    this.stale = false;
+    const shown =highlights.filter((m) => this.hooks.showResolved() || !m.resolved);
     const onWork = shown.filter((m) => m.onWork);
     const attached = shown.filter((m) => !m.onWork && m.ranges.length > 0);
     // On an Annotation as a whole: listed together, Detached while it's deleted.
@@ -438,6 +455,10 @@ export class CommentsPanel {
       }
     }
     this.list.replaceChildren(...children);
+    if (this.scrollToFocused) {
+      this.scrollToFocused = false;
+      this.list.querySelector(".comment-card.focused")?.scrollIntoView({ block: "nearest" });
+    }
   }
 
   private card(work: string, highlight: CommentHighlight): HTMLElement {

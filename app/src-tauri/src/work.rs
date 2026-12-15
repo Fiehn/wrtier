@@ -1006,7 +1006,8 @@ impl OpenWork {
             }
         }
         self.save();
-        self.keep_recovery(false);
+        // The recovery copy is kept by the timer, about once a second (`tick`): writing it after
+        // every batch of keystrokes would cost a write and a rename each time.
         #[cfg(debug_assertions)]
         assert_eq!(self.positions, Positions::new(&self.doc.text()), "the position map drifted from the text");
         let took_in = self.took_in.take();
@@ -2105,10 +2106,12 @@ mod tests {
     }
 
     #[test]
-    fn the_open_burst_is_kept_until_it_is_saved() {
+    fn the_open_burst_is_kept_by_the_timer_until_it_is_saved() {
         let (_dir, mut w) = work("abc");
         w.edit(vec![typing(3, "def")], None, None, 1000).unwrap();
-        assert!(w.recovery.json.exists(), "kept from the first keystroke");
+        assert!(!w.recovery.json.exists(), "not written on every keystroke");
+        w.tick_alone(2000); // the burst is still open
+        assert!(w.recovery.json.exists(), "kept by the next tick");
         w.tick_alone(10_000); // closed and saved
         assert!(!w.recovery.json.exists(), "nothing left to keep");
     }

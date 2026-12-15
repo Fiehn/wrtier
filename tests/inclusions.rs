@@ -88,3 +88,18 @@ fn a_block_moved_in_another_editor_keeps_what_it_includes() {
     let (_, loaded) = storage::load(&db, DeviceId(1)).unwrap();
     assert_eq!(loaded.field(&inclusion_record(loaded.inclusions()[0].0), "work"), Some("story-1"));
 }
+
+#[test]
+fn the_inclusions_follow_typing_deleting_and_reverting() {
+    let mut doc = Doc::new(DeviceId(1));
+    doc.insert_local(0, "Before.\nAfter.", 1000);
+    assert!(doc.inclusions().is_empty(), "a Work without Inclusions");
+    doc.insert_local(8, &format!("{INCLUSION}\n"), 2000);
+    assert_eq!(doc.inclusions().iter().map(|&(_, at)| at).collect::<Vec<_>>(), vec![8]);
+    let deleted = doc.delete_local(8, 2, 3000);
+    assert!(doc.inclusions().is_empty(), "its character deleted");
+    doc.revert_local(deleted.id, false, 4000).expect("the delete reverted");
+    assert_eq!(doc.inclusions().iter().map(|&(_, at)| at).collect::<Vec<_>>(), vec![8], "back with the Revert");
+    doc.insert_local(0, &format!("{INCLUSION}\n"), 5000);
+    assert_eq!(doc.inclusions().iter().map(|&(_, at)| at).collect::<Vec<_>>(), vec![0, 10]);
+}
