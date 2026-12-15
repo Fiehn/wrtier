@@ -30,7 +30,7 @@ import type { Found } from "../bindings/Found";
 import type { HistoryView } from "../bindings/HistoryView";
 import type { ImagesView } from "../bindings/ImagesView";
 import type { Imported } from "../bindings/Imported";
-import type { InclusionView } from "../bindings/InclusionView";
+import type { InclusionNow } from "../bindings/InclusionNow";
 import type { Installed } from "../bindings/Installed";
 import type { Keep } from "../bindings/Keep";
 import type { JumpTo } from "../bindings/JumpTo";
@@ -241,7 +241,7 @@ export const commands = {
   colour_typst: cmd<{ text: string }, Colour[]>(),
 
   // ---- Inclusions, Annotations, Comments elsewhere ----
-  get_inclusions: cmd<{ id: string }, InclusionView[]>(),
+  get_inclusions: cmd<{ id: string; held: number[] }, InclusionNow[]>(),
   /** A Work's Chapters, to include one. */
   chapters_of: cmd<{ work: string }, ChapterChoice[]>(),
   /** Rejects with why `work` can't be included in `id` (a loop). */

@@ -27,7 +27,7 @@ fn export(cfg: &Config) -> Result<(), ts_rs::ExportError> {
         typeset::Compiled, typeset::Completions, typeset::JumpTo, typeset::PagePicture, typeset::Spot,
         update::Checked,
         vault::ChapterChoice, vault::ComparisonView, vault::DetachedView, vault::HistoryView, vault::ImagesView,
-        vault::InclusionView, vault::KeptPicture, vault::Listing, vault::MilestoneInfo,
+        vault::InclusionNow, vault::InclusionView, vault::KeptPicture, vault::Listing, vault::MilestoneInfo,
         vault::ModSettings, vault::Mods, vault::OpenedWork, vault::PreambleView, vault::Reading,
         vault::RestorePreview, vault::ReturnPreview, vault::RevertPreview, vault::SnippetsView,
         vault::Reviewer, vault::Settings, vault::TextForFinding, vault::TrashedWork,

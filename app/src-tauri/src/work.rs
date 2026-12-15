@@ -419,12 +419,6 @@ pub struct OpenWork {
     /// The Vault's Style library: the Text file's header falls back to it for anything the
     /// Work hasn't recorded yet.
     pub shelves: crate::preamble::ShelfCache,
-    /// What the Text file writes out for each Inclusion (ADR 0015), kept up to date by the Vault,
-    /// which can find the included Works.
-    pub inclusions: wrtier::typst_body::Inclusions,
-    /// The included Works' Images whose copies go beside the Text file, kept up to date by the
-    /// Vault with `inclusions`.
-    pub included_images: Vec<crate::images::IncludedCopy>,
     /// Its Inclusions as the Vault worked them out, kept while the tab is open (see
     /// `ShownCache`).
     pub shown: crate::vault::ShownCache,
@@ -487,8 +481,6 @@ impl OpenWork {
             styles_checked: None,
             style_notice: None,
             shelves: crate::preamble::ShelfCache::default(),
-            inclusions: wrtier::typst_body::Inclusions::new(),
-            included_images: Vec::new(),
             shown: Default::default(),
             images_stamp: crate::images::folder_stamp(&db),
             stretch: None,
@@ -1389,29 +1381,23 @@ impl OpenWork {
         }
     }
 
-    /// The timer: closes a burst after a pause, retries saving, and writes the Text file when due.
+    /// The timer: closes a burst after a pause and retries saving. Then the Vault writes the
+    /// Text file if it's due (`text_file_due`), and only then looks outside (`look_outside`), so
+    /// a Text file edited in another program is never written over.
     pub fn tick(&mut self, now_ms: u64) {
-        self.tick_in(now_ms, &mut Folders::default());
-    }
-
-    /// `tick`, with the folders already read this tick (shared by the open Works).
-    pub fn tick_in(&mut self, now_ms: u64, folders: &mut Folders) {
         if self.cut.is_none() { // a cut waits for its paste, however long that takes
             let change = self.doc.tick(now_ms);
             self.recorded(change);
         }
         self.save();
         self.keep_recovery(true);
-        if now_ms.saturating_sub(self.text_file_written_ms) >= TEXT_FILE_EVERY_MS {
-            self.write_text_file(now_ms);
-        }
-        self.look_outside(folders);
     }
 
     /// Has anything changed outside the app: the `.db` or Text file written by someone else
     /// (Syncthing, another editor), or a new Conflict copy? Then `outside` goes up, and the
-    /// editor sends a `Sync` to take it in.
-    fn look_outside(&mut self, folders: &mut Folders) {
+    /// editor sends a `Sync` to take it in. (`folders`: the folders already read this tick,
+    /// shared by the open Works.)
+    pub fn look_outside(&mut self, folders: &mut Folders) {
         let copies: Vec<PathBuf> = folders.copies_of(&self.db).into_iter().chain(folders.copies_of(&self.typ)).collect();
         let new_copy = copies.iter().any(|copy| !self.copies_tried.contains(copy));
         let typ_ready = self.typ_waiting && self.doc.burst().is_none();
@@ -1559,24 +1545,24 @@ impl OpenWork {
         Ok(())
     }
 
-    /// The Author left the Work (another Work, the window lost focus): save everything and bring
-    /// the Text file up to date, so it's current for any other program. A waiting cut stays.
+    /// The Author left the Work (another Work, the window lost focus): save everything. A
+    /// waiting cut stays. Then the Vault brings the Text file up to date (`write_text_file`), so
+    /// it's current for any other program.
     pub fn leave(&mut self, now_ms: u64) {
         if self.cut.is_none() {
             self.close_burst(now_ms);
         }
         self.save();
         self.keep_recovery(true);
-        self.write_text_file(now_ms);
     }
 
     /// Closing the Work or quitting: nothing stays open. (If saving fails, the recovery file
-    /// keeps the Changes, and they're saved when the Vault is opened again.)
+    /// keeps the Changes, and they're saved when the Vault is opened again.) Then the Vault
+    /// brings the Text file up to date (`write_text_file`).
     pub fn close(&mut self, now_ms: u64) {
         self.close_burst(now_ms);
         self.save();
         self.keep_recovery(true);
-        self.write_text_file(now_ms);
     }
 
     /// What goes at the top of the Text file: the Work's Preamble, from its recorded copies.
@@ -1584,18 +1570,30 @@ impl OpenWork {
         crate::preamble::text_file_header(&self.doc, &self.shelves.shelf())
     }
 
-    /// Writes the Text file if it lags behind. Never over a file this Work hasn't read yet (an
-    /// edit made in another program, taken in at the next `Sync`), or one written from Changes
-    /// that haven't arrived yet (it's newer).
-    fn write_text_file(&mut self, now_ms: u64) {
-        if !self.text_file_behind || !self.unsaved.is_empty() || self.typ_newer || stamp(&self.typ) != self.typ_stamp || self.is_lost() {
+    /// Does the Text file lag behind, and can it be written now? Never over a file this Work
+    /// hasn't read yet (an edit made in another program, taken in at the next `Sync`), or one
+    /// written from Changes that haven't arrived yet (it's newer).
+    pub fn text_file_lags(&self) -> bool {
+        self.text_file_behind && self.unsaved.is_empty() && !self.typ_newer && stamp(&self.typ) == self.typ_stamp && !self.is_lost()
+    }
+
+    /// Is the Text file due on the timer: it lags behind, and hasn't been written for a while?
+    pub fn text_file_due(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.text_file_written_ms) >= TEXT_FILE_EVERY_MS && self.text_file_lags()
+    }
+
+    /// Writes the Text file if it lags behind, with what it writes for each Inclusion and the
+    /// included Images whose copies go beside it (worked out by the Vault, which can find the
+    /// included Works, at the versions this Work recorded: ADR 0015).
+    pub fn write_text_file(&mut self, now_ms: u64, inclusions: &wrtier::typst_body::Inclusions, images: &[crate::images::IncludedCopy]) {
+        if !self.text_file_lags() {
             return;
         }
-        match storage::write_text_file_with(&self.db, &self.typ, &self.doc, &self.text_file_header(), &self.inclusions, now_ms) {
+        match storage::write_text_file_with(&self.db, &self.typ, &self.doc, &self.text_file_header(), inclusions, now_ms) {
             Ok(()) => {
                 self.text_file_behind = false;
                 self.text_file_written_ms = now_ms;
-                self.text_file_problem = crate::images::write_copies(&self.db, &self.doc, &self.included_images).err()
+                self.text_file_problem = crate::images::write_copies(&self.db, &self.doc, images).err()
                     .map(|e| format!("Couldn't write the copies of its Images beside {}: {e}", file_name(&self.typ)));
                 self.images_stamp = crate::images::folder_stamp(&self.db);
                 // Our own writes (the file, and its record in the `.db`): not changes from outside.
@@ -1616,6 +1614,34 @@ mod tests {
     use super::*;
     use crate::preamble::{Paragraphs, Preamble, Shelf};
     use wrtier::ids::DeviceId;
+
+    /// What the Vault does around a Work that includes nothing: the timer, leaving it and
+    /// closing it, each writing its Text file when it should.
+    trait Alone {
+        fn tick_alone(&mut self, now_ms: u64);
+        fn leave_alone(&mut self, now_ms: u64);
+        fn close_alone(&mut self, now_ms: u64);
+    }
+
+    impl Alone for OpenWork {
+        fn tick_alone(&mut self, now_ms: u64) {
+            self.tick(now_ms);
+            if self.text_file_due(now_ms) {
+                self.write_text_file(now_ms, &Default::default(), &[]);
+            }
+            self.look_outside(&mut Folders::default());
+        }
+
+        fn leave_alone(&mut self, now_ms: u64) {
+            self.leave(now_ms);
+            self.write_text_file(now_ms, &Default::default(), &[]);
+        }
+
+        fn close_alone(&mut self, now_ms: u64) {
+            self.close(now_ms);
+            self.write_text_file(now_ms, &Default::default(), &[]);
+        }
+    }
 
     /// A Work with `text` saved in a temporary folder, as the app opens it.
     fn work(text: &str) -> (tempfile::TempDir, OpenWork) {
@@ -1742,7 +1768,7 @@ mod tests {
     /// The timer noticed something; the editor sends a `Sync`, as it does when `outside` goes up.
     fn notice_and_sync(w: &mut OpenWork, now_ms: u64) -> WorkState {
         let before = w.state(Vec::new()).outside;
-        w.tick(now_ms);
+        w.tick_alone(now_ms);
         assert!(w.state(Vec::new()).outside > before, "the change was noticed");
         w.edit(vec![Op::Sync], None, None, now_ms + 1).unwrap()
     }
@@ -1757,7 +1783,7 @@ mod tests {
         assert_eq!(editor_after("abcX", &state), "PabcX", "the editor gets the phone's text as a patch");
         assert!(state.burst.is_some(), "and the burst stays open");
         assert_eq!(state.took_in.as_deref(), Some("Took in changes from Phone."));
-        w.close(9000);
+        w.close_alone(9000);
         assert_eq!(saved(&w), vec!["insert", "insert", "insert"]);
     }
 
@@ -1769,7 +1795,7 @@ mod tests {
         assert_eq!(w.text(), "The rain had eased.");
         assert_eq!(editor_after("The rain had stopped.", &state), "The rain had eased.");
         assert!(state.took_in.unwrap().contains("another program"));
-        w.leave(2000);
+        w.leave_alone(2000);
         assert_eq!(text_of(&w.typ), "The rain had eased.", "written again, with its marker");
         assert!(std::fs::read_to_string(&w.typ).unwrap().contains("// wrtier version:"));
     }
@@ -1781,7 +1807,7 @@ mod tests {
         std::fs::write(&w.typ, "abc!").unwrap();
         notice_and_sync(&mut w, 2000);
         assert_eq!(w.text(), "abcX", "not yet: the burst is open");
-        w.tick(9000); // the burst closes, and the waiting edit counts as a change again
+        w.tick_alone(9000); // the burst closes, and the waiting edit counts as a change again
         w.edit(vec![Op::Sync], None, None, 9001).unwrap();
         assert!(w.text().contains('X') && w.text().contains('!'), "{}", w.text());
     }
@@ -1792,7 +1818,7 @@ mod tests {
         let older = dir.path().join("older.db");
         std::fs::copy(&w.db, &older).unwrap();
         w.edit(vec![typing(3, "d")], None, None, 1000).unwrap();
-        w.tick(8000); // "d" saved
+        w.tick_alone(8000); // "d" saved
         std::fs::copy(&older, &w.db).unwrap(); // Syncthing puts back a copy from before it
         notice_and_sync(&mut w, 9000);
         assert_eq!(storage::load(&w.db, DeviceId(1)).unwrap().1.text(), "abcd");
@@ -1838,9 +1864,9 @@ mod tests {
         assert_eq!(state.len, 11);
         assert!(state.burst.is_some());
         assert!(saved(&w).is_empty(), "nothing recorded while the burst is open");
-        w.tick(3000);
+        w.tick_alone(3000);
         assert!(saved(&w).is_empty());
-        w.tick(7000); // a pause of more than 5 s
+        w.tick_alone(7000); // a pause of more than 5 s
         assert_eq!(saved(&w), vec!["insert"]);
         let (_, doc) = storage::load(&w.db, DeviceId(1)).unwrap();
         assert_eq!(doc.text(), "Hello world");
@@ -1872,7 +1898,7 @@ mod tests {
         w.edit(vec![Op::Cut { from: 0, to: 5 }], None, None, 1000).unwrap();
         assert_eq!(w.text(), "Two. Three.");
         w.edit(vec![Op::Cursor { pos: 11 }], None, None, 20_000).unwrap(); // look around for a while
-        w.tick(30_000);
+        w.tick_alone(30_000);
         assert_eq!(saved(&w), vec!["insert"], "the cut waits for its paste");
         let state = w.edit(vec![Op::Paste { from: 11, to: 11, text: "One. ".into() }], None, None, 31_000).unwrap();
         assert_eq!(w.text(), "Two. Three.One. ");
@@ -1884,7 +1910,7 @@ mod tests {
     fn a_cut_followed_by_typing_is_a_deletion() {
         let (_dir, mut w) = work("One. Two.");
         w.edit(vec![Op::Cut { from: 0, to: 5 }, typing(0, "X")], None, None, 1000).unwrap();
-        w.close(2000);
+        w.close_alone(2000);
         assert_eq!(w.text(), "XTwo.");
         assert_eq!(saved(&w), vec!["insert", "delete", "insert"]);
     }
@@ -1904,7 +1930,7 @@ mod tests {
         // The editor undoes " world" itself and tells us.
         let state = w.edit(vec![Op::Delete { from: 5, to: 11, origin: Origin::Undo }], None, None, 1100).unwrap();
         assert!(state.patches.is_empty());
-        w.close(2000);
+        w.close_alone(2000);
         assert_eq!(w.text(), "Hello");
         assert_eq!(saved(&w), vec!["insert"], "the undone typing was never recorded");
     }
@@ -1942,7 +1968,7 @@ mod tests {
     fn undo_beyond_the_burst_reverts_the_latest_change_and_redo_restores_it() {
         let (_dir, mut w) = work("The rain.");
         w.edit(vec![typing(8, " had stopped")], None, None, 1000).unwrap();
-        w.tick(10_000); // closed and saved
+        w.tick_alone(10_000); // closed and saved
         assert_eq!(w.text(), "The rain had stopped.");
         let state = w.edit(vec![Op::Undo], None, None, 11_000).unwrap();
         assert_eq!(w.text(), "The rain.");
@@ -1961,7 +1987,7 @@ mod tests {
     fn rain_eased(w: &mut OpenWork) -> String {
         let first = storage::read_all(&w.db).unwrap()[0].id;
         w.edit(vec![Op::Delete { from: 13, to: 20, origin: Origin::Input }, typing(13, "eased")], None, None, 1000).unwrap();
-        w.tick(10_000); // closed and saved
+        w.tick_alone(10_000); // closed and saved
         assert_eq!(w.text(), "The rain had eased.");
         first.to_string()
     }
@@ -2036,7 +2062,7 @@ mod tests {
         let state = w.edit(vec![Op::Type { from: 0, to: 0, text: "One. ".into(), origin: Origin::Undo }], None, None, 1100).unwrap();
         assert_eq!(w.text(), "One. Two.");
         assert!(state.patches.is_empty());
-        w.close(2000);
+        w.close_alone(2000);
         assert_eq!(saved(&w), vec!["insert"], "nothing recorded");
     }
 
@@ -2050,7 +2076,7 @@ mod tests {
         let state = w.edit(vec![Op::Type { from: 3, to: 3, text: "def".into(), origin: Origin::Redo }], None, None, 1200).unwrap();
         assert_eq!(w.text(), "abcdef");
         assert!(state.patches.is_empty(), "the editor already shows it");
-        w.close(2000);
+        w.close_alone(2000);
         assert_eq!(saved(&w), vec!["insert", "insert"], "recorded once, as typing");
     }
 
@@ -2063,7 +2089,7 @@ mod tests {
         let state = w.edit(vec![Op::Delete { from: 3, to: 6, origin: Origin::Redo }], None, None, 1200).unwrap();
         assert_eq!(w.text(), "abc");
         assert!(state.patches.is_empty());
-        w.close(2000);
+        w.close_alone(2000);
         assert_eq!(saved(&w), vec!["insert", "delete"]);
     }
 
@@ -2071,7 +2097,7 @@ mod tests {
     fn the_editors_undo_after_the_burst_closed_becomes_a_revert() {
         let (_dir, mut w) = work("abc");
         w.edit(vec![typing(3, "def")], None, None, 1000).unwrap();
-        w.tick(10_000); // the timer closed it before the editor's undo arrived
+        w.tick_alone(10_000); // the timer closed it before the editor's undo arrived
         let state = w.edit(vec![Op::Delete { from: 3, to: 6, origin: Origin::Undo }], None, None, 10_100).unwrap();
         assert_eq!(w.text(), "abc");
         assert_eq!(editor_after("abc", &state), "abc");
@@ -2083,7 +2109,7 @@ mod tests {
         let (_dir, mut w) = work("abc");
         w.edit(vec![typing(3, "def")], None, None, 1000).unwrap();
         assert!(w.recovery.json.exists(), "kept from the first keystroke");
-        w.tick(10_000); // closed and saved
+        w.tick_alone(10_000); // closed and saved
         assert!(!w.recovery.json.exists(), "nothing left to keep");
     }
 
@@ -2091,12 +2117,12 @@ mod tests {
     fn the_text_file_follows_on_leaving_and_every_30_seconds() {
         let (_dir, mut w) = work("abc");
         w.edit(vec![typing(3, "d")], None, None, 1000).unwrap();
-        w.tick(7000); // saved, but the Text file waits
+        w.tick_alone(7000); // saved, but the Text file waits
         assert_eq!(text_of(&w.typ), "abc");
-        w.tick(31_000);
+        w.tick_alone(31_000);
         assert_eq!(text_of(&w.typ), "abcd");
         w.edit(vec![typing(4, "e")], None, None, 32_000).unwrap();
-        w.leave(33_000);
+        w.leave_alone(33_000);
         assert_eq!(text_of(&w.typ), "abcde");
     }
 
@@ -2105,7 +2131,7 @@ mod tests {
         let (_dir, mut w) = work("abc");
         std::fs::write(&w.typ, "edited in vim").unwrap();
         w.edit(vec![typing(3, "d")], None, None, 1000).unwrap();
-        w.leave(2000);
+        w.leave_alone(2000);
         assert_eq!(std::fs::read_to_string(&w.typ).unwrap(), "edited in vim");
     }
 
@@ -2141,7 +2167,7 @@ mod tests {
         let start = preamble_changes(&w);
         let state = w.edit(vec![typing(21, " Then")], None, None, 1000).unwrap();
         assert_eq!(state.preamble_changes, start);
-        w.tick(10_000); // the burst closed and was saved: a Change to the text
+        w.tick_alone(10_000); // the burst closed and was saved: a Change to the text
         assert!(w.doc.change_count() > 1);
         assert_eq!(preamble_changes(&w), start);
         std::fs::write(&w.typ, "The rain had eased.").unwrap(); // an External edit, in vim

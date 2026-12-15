@@ -690,9 +690,10 @@ fn chapters_of(state: State<AppState>, work: String) -> Result<Vec<vault::Chapte
 }
 
 /// An open Work's Inclusions (ADR 0015), with the included text as it is now, for the editor.
+/// `held`: the stamps of the ones the editor has; one it has as it is comes as where it is only.
 #[tauri::command]
-async fn get_inclusions(handle: AppHandle, id: String) -> Result<Vec<vault::InclusionView>, String> {
-    off_main(handle, move |app| open_vault_of(app)?.inclusions(&id)).await
+async fn get_inclusions(handle: AppHandle, id: String, held: Vec<u64>) -> Result<Vec<vault::InclusionNow>, String> {
+    off_main(handle, move |app| open_vault_of(app)?.changed_inclusions(&id, &held)).await
 }
 
 /// Typesets a Work's text as it is now, the open burst included, for the Page preview. It runs

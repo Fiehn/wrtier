@@ -205,7 +205,6 @@ pub struct Shown {
     /// Which working out this is: every one gets a new number, so the same number means the
     /// same Inclusion as kept (see `ShownCache`), whatever its position: the stamp the editor
     /// will hold for it.
-    #[allow(dead_code)] // (until the editor is sent stamps)
     pub generation: u64,
 }
 
@@ -747,6 +746,19 @@ pub struct InclusionView {
     /// The Annotations printed in the included text (by this Work, and by the Works it
     /// includes), places in `text` (UTF-16), in the order they print.
     pub annotations: Vec<NoteShown>,
+    /// Which version of it this is, whatever its `at`: the same stamp, the same contents. The
+    /// editor holds it, so an Inclusion it holds as it is isn't sent again (`InclusionNow`).
+    pub stamp: u64,
+}
+
+/// An Inclusion as the editor is sent it: in full, unless it holds it as it is.
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InclusionNow {
+    /// The editor holds it as it is (by its stamp): only where its character is now (UTF-16).
+    Held { at: usize, stamp: u64 },
+    /// New to the editor, or changed: all of it.
+    Shown(InclusionView),
 }
 
 /// A new Chapter right after an included one, not included: the included Chapter was split, or
@@ -771,11 +783,13 @@ pub struct ChapterChoice {
 /// The Inclusions as the editor shows them, at the Inclusion characters in `text` (whose IDs
 /// are `ids`, in order; None for one only in the open burst, which shows nothing yet).
 pub fn views<S: Borrow<Shown>>(text: &str, ids: &[Option<CharId>], shown: &[S]) -> Vec<InclusionView> {
-    views_of(text, ids, shown).into_iter().map(|(view, _)| view).collect()
+    placed(text, ids, shown).into_iter()
+        .map(|(at, s)| view(at, s, s.comments.clone(), s.notes.clone(), s.generation))
+        .collect()
 }
 
-/// `views`, each with the Inclusion it shows.
-fn views_of<'a, S: Borrow<Shown>>(text: &str, ids: &[Option<CharId>], shown: &'a [S]) -> Vec<(InclusionView, &'a Shown)> {
+/// Where each Inclusion's character is in `text` (UTF-16), as `views` places them.
+fn placed<'a, S: Borrow<Shown>>(text: &str, ids: &[Option<CharId>], shown: &'a [S]) -> Vec<(usize, &'a Shown)> {
     let mut out = Vec::new();
     let mut ids = ids.iter();
     let mut at = 0;
@@ -783,21 +797,50 @@ fn views_of<'a, S: Borrow<Shown>>(text: &str, ids: &[Option<CharId>], shown: &'a
         if c == INCLUSION {
             let id = ids.next().copied().flatten();
             if let Some(s) = shown.iter().map(Borrow::borrow).find(|s: &&Shown| Some(s.at) == id) {
-                out.push((InclusionView {
-                    at, work: s.name.clone(), label: s.label.clone(), chapter: s.chapter.clone(), text: s.plain.clone(),
-                    missing: s.missing.clone(), language: s.language.clone(), paragraphs: s.paragraphs,
-                    whole: s.target.as_ref().is_some_and(|t| t.chapter.is_none()),
-                    starts: s.starts,
-                    comments: s.comments.clone(),
-                    split: s.split.clone(),
-                    styles: s.target.as_ref().map(|t| t.styles.clone()).unwrap_or_default(),
-                    annotations: s.notes.clone(),
-                }, s));
+                out.push((at, s));
             }
         }
         at += c.len_utf16();
     }
     out
+}
+
+/// The Inclusion `s` as the editor shows it at `at`, with its Comments and Annotations as given
+/// (names filled in, or not).
+fn view(at: usize, s: &Shown, comments: Vec<CommentHighlight>, annotations: Vec<NoteShown>, stamp: u64) -> InclusionView {
+    InclusionView {
+        at, work: s.name.clone(), label: s.label.clone(), chapter: s.chapter.clone(), text: s.plain.clone(),
+        missing: s.missing.clone(), language: s.language.clone(), paragraphs: s.paragraphs,
+        whole: s.target.as_ref().is_some_and(|t| t.chapter.is_none()),
+        starts: s.starts,
+        comments,
+        split: s.split.clone(),
+        styles: s.target.as_ref().map(|t| t.styles.clone()).unwrap_or_default(),
+        annotations,
+        stamp,
+    }
+}
+
+/// The stamp the editor holds an Inclusion by: which working out it is (`Shown::generation`),
+/// and the names filled in for the editor (a Reviewer's, a Work's), which aren't part of it.
+/// Within the 53 bits a JavaScript number holds exactly.
+fn editor_stamp(generation: u64, comments: &[CommentHighlight], annotations: &[NoteShown]) -> u64 {
+    fn owners(notes: &[NoteShown], hasher: &mut std::collections::hash_map::DefaultHasher) {
+        for n in notes {
+            (&n.owner_label, n.mine).hash(hasher);
+            owners(&n.notes, hasher);
+        }
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    generation.hash(&mut hasher);
+    for c in comments {
+        (&c.name, &c.colour).hash(&mut hasher);
+        for r in &c.replies {
+            (&r.name, &r.colour).hash(&mut hasher);
+        }
+    }
+    owners(annotations, &mut hasher);
+    hasher.finish() & ((1 << 53) - 1)
 }
 
 /// What `shown_in` worked out for one open Work, kept while its tab is open (it goes with the
@@ -1043,19 +1086,8 @@ impl Vault {
         let Ok(shown) = self.shown_in(id, false) else { return };
         let Some(work) = self.works.get_mut(&key) else { return };
         let fields = unrecorded(&work.doc, &shown);
-        if !fields.is_empty() && work.record_fields(&fields, now_ms) {
-            self.refresh_text_file_inclusions(id);
-        }
-    }
-
-    /// Works out again what an open Work's Text file writes for its Inclusions: at the versions
-    /// it recorded.
-    pub(super) fn refresh_text_file_inclusions(&mut self, id: &str) {
-        let key = self.current_id(id);
-        let Ok(shown) = self.shown_in(id, true) else { return };
-        if let Some(work) = self.works.get_mut(&key) {
-            work.inclusions = inclusions(&shown);
-            work.included_images = super::images::included_copies(&shown);
+        if !fields.is_empty() {
+            work.record_fields(&fields, now_ms);
         }
     }
 
@@ -1072,23 +1104,43 @@ impl Vault {
         Ok(shown.iter().filter_map(|s| s.missing.as_ref().map(|why| format!("{}: {why}", s.label))).collect())
     }
 
-    /// The Inclusions of an open Work, for the editor.
-    pub fn inclusions(&mut self, id: &str) -> Result<Vec<InclusionView>, String> {
+    /// The Inclusions of an open Work, for the editor, which holds the ones it has by their
+    /// stamps (`held`): one it holds as it is is sent as only where it is now.
+    pub fn changed_inclusions(&mut self, id: &str, held: &[u64]) -> Result<Vec<InclusionNow>, String> {
         let shown = self.shown_in(id, false)?;
         let work = self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?;
         let me = work.identity().unwrap_or_default().to_string();
-        let mut views = views_of(&work.text(), &work.doc.text_inclusions(), &shown);
-        // The names go into the views, which are copies: never into what's kept.
-        for (view, s) in &mut views {
-            for highlight in &mut view.comments {
+        let placed = placed(&work.text(), &work.doc.text_inclusions(), &shown);
+        let held: std::collections::HashSet<u64> = held.iter().copied().collect();
+        let mut out = Vec::with_capacity(placed.len());
+        for (at, s) in placed {
+            // The names go into copies, never into what's kept.
+            let mut comments = s.comments.clone();
+            for highlight in &mut comments {
                 (highlight.name, highlight.colour) = self.included_sender(&s.author, &highlight.sender);
                 for reply in &mut highlight.replies {
                     (reply.name, reply.colour) = self.included_sender(&s.author, &reply.sender);
                 }
             }
-            self.name_owners(&mut view.annotations, &me);
+            let mut annotations = s.notes.clone();
+            self.name_owners(&mut annotations, &me);
+            let stamp = editor_stamp(s.generation, &comments, &annotations);
+            out.push(if held.contains(&stamp) {
+                InclusionNow::Held { at, stamp }
+            } else {
+                InclusionNow::Shown(view(at, s, comments, annotations, stamp))
+            });
         }
-        Ok(views.into_iter().map(|(view, _)| view).collect())
+        Ok(out)
+    }
+
+    /// The Inclusions of an open Work, all in full, as an editor that holds none is sent them.
+    #[cfg(test)]
+    pub fn inclusions(&mut self, id: &str) -> Result<Vec<InclusionView>, String> {
+        Ok(self.changed_inclusions(id, &[])?.into_iter().filter_map(|now| match now {
+            InclusionNow::Shown(view) => Some(view),
+            InclusionNow::Held { .. } => None,
+        }).collect())
     }
 
     /// The name and colour of a Comment's sender in an included Work (`author`: its author name).
@@ -1180,9 +1232,7 @@ impl Vault {
             w.record_library(&shelf, generation, now_ms);
             w.save();
             Ok(())
-        })?;
-        self.refresh_text_file_inclusions(id);
-        Ok(())
+        })
     }
 
     /// Comment ops (by Comment ID: Reply, Resolve, Edit, Delete…) on a Work that may not be
@@ -1551,6 +1601,61 @@ mod tests {
         assert!(after[1].plain.ends_with("The end."), "{}", after[1].plain);
     }
 
+    /// The stamp of an Inclusion as the editor was sent it.
+    fn stamp_of(now: &InclusionNow) -> u64 {
+        match now {
+            InclusionNow::Held { stamp, .. } => *stamp,
+            InclusionNow::Shown(view) => view.stamp,
+        }
+    }
+
+    #[test]
+    fn the_editor_is_sent_in_full_only_the_inclusions_it_does_not_hold_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = two_stories(dir.path());
+        let first = v.changed_inclusions("Collected", &[]).unwrap();
+        let [InclusionNow::Shown(sun), InclusionNow::Shown(rain)] = &first[..] else { panic!("{first:?}") };
+        assert_eq!((sun.text.as_str(), rain.text.as_str()), ("It was sunny.", RAIN));
+        let held: Vec<u64> = first.iter().map(stamp_of).collect();
+        // Asked again with the stamps held: no texts, only where each is and its stamp.
+        let again = v.changed_inclusions("Collected", &held).unwrap();
+        assert_eq!(again, [
+            InclusionNow::Held { at: sun.at, stamp: held[0] },
+            InclusionNow::Held { at: rain.at, stamp: held[1] },
+        ]);
+        // Rain changes in its own tab: only its Inclusion comes back in full, with a new stamp.
+        v.open_work("Rain", 21_000).unwrap();
+        v.edit("Rain", vec![typing(RAIN.len(), " The end.")], 21_100).unwrap();
+        v.tick(30_000);
+        let after = v.changed_inclusions("Collected", &held).unwrap();
+        assert_eq!(after[0], InclusionNow::Held { at: sun.at, stamp: held[0] });
+        let InclusionNow::Shown(changed) = &after[1] else { panic!("{:?}", after[1]) };
+        assert!(changed.text.ends_with("The end."), "{}", changed.text);
+        assert!(!held.contains(&changed.stamp));
+        // Typing in the Collection moves them, and sends no text.
+        v.edit("Collected", vec![typing(sun.at + 1, "\nA line.")], 31_000).unwrap();
+        let held = [held[0], changed.stamp];
+        let moved = v.changed_inclusions("Collected", &held).unwrap();
+        assert_eq!(moved, [
+            InclusionNow::Held { at: sun.at, stamp: held[0] },
+            InclusionNow::Held { at: rain.at + 8, stamp: held[1] },
+        ]);
+    }
+
+    #[test]
+    fn a_reviewer_renamed_sends_again_the_inclusions_their_comments_show_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        let reviewer = v.add_reviewer("Ann", "Editor", 11_500).unwrap();
+        let from = RAIN.find("rain had").unwrap();
+        v.comment_on_inclusion("Collected", 18, from, from + 8, &format!("reviewer/{}", reviewer.id), "Too plain?", 12_000).unwrap();
+        let held: Vec<u64> = v.changed_inclusions("Collected", &[]).unwrap().iter().map(stamp_of).collect();
+        v.update_reviewer(&reviewer.id, "Annie", "Editor", &reviewer.colour, 13_000).unwrap();
+        let after = v.changed_inclusions("Collected", &held).unwrap();
+        let [InclusionNow::Shown(view)] = &after[..] else { panic!("{after:?}") };
+        assert_eq!(view.comments[0].name, "Annie");
+    }
+
     #[test]
     fn an_included_work_changed_in_its_file_works_out_only_its_inclusion_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -1713,6 +1818,39 @@ mod tests {
         assert_eq!(opened.notice, None);
         assert_eq!(storage::read_all(&dir.path().join("Collected.db")).unwrap().len(), before);
         assert_eq!(opened.text.matches(INCLUSION).count(), 1);
+    }
+
+    #[test]
+    fn a_delete_a_paste_and_typing_over_a_selection_in_a_collection_work_out_no_inclusion() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        v.inclusions("Collected").unwrap(); // the editor's poll: what it shows is worked out
+        let built = wrtier::typst_body::built();
+        // "My introduction.": the first edit records the version shown, too.
+        v.edit("Collected", vec![Op::Delete { from: 0, to: 3, origin: Origin::Input }], 12_000).unwrap();
+        v.edit("Collected", vec![Op::Paste { from: 0, to: 0, text: "Our ".into() }], 12_100).unwrap();
+        v.edit("Collected", vec![Op::Type { from: 4, to: 16, text: "foreword".into(), origin: Origin::Input }], 12_200).unwrap();
+        assert_eq!(wrtier::typst_body::built(), built, "no Inclusion was worked out");
+        assert!(v.works["Collected"].text().starts_with("Our foreword."), "{}", v.works["Collected"].text());
+    }
+
+    #[test]
+    fn after_a_newer_version_is_recorded_the_next_text_file_written_uses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        v.edit("Collected", vec![typing(0, "Note. ")], 12_000).unwrap(); // records the version shown
+        v.leave("Collected", 13_000).unwrap();
+        let file = || std::fs::read_to_string(dir.path().join("Collected.typ")).unwrap();
+        assert!(file().contains("She went home."), "{}", file());
+        // The story changes in its own tab: the Collection hasn't recorded that version yet.
+        v.open_work("Rain", 14_000).unwrap();
+        v.edit("Rain", vec![typing(RAIN.len(), " Changed later.")], 14_100).unwrap();
+        v.tick(50_000); // the burst closes
+        assert!(!file().contains("Changed later."), "{}", file());
+        // The next edit in the Collection records it, and the timer's next Text file has it.
+        v.edit("Collected", vec![typing(0, "x")], 51_000).unwrap();
+        v.tick(90_000);
+        assert!(file().contains("She went home. Changed later."), "{}", file());
     }
 
     #[test]

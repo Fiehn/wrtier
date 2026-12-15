@@ -49,4 +49,9 @@ styles: Array<string>,
  * The Annotations printed in the included text (by this Work, and by the Works it
  * includes), places in `text` (UTF-16), in the order they print.
  */
-annotations: Array<NoteShown>, };
+annotations: Array<NoteShown>, 
+/**
+ * Which version of it this is, whatever its `at`: the same stamp, the same contents. The
+ * editor holds it, so an Inclusion it holds as it is isn't sent again (`InclusionNow`).
+ */
+stamp: number, };

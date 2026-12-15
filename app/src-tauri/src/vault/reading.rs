@@ -131,11 +131,16 @@ impl Vault {
             }
             (Found::TextFile(_), _) => return unreadable(format!("{name} can't be read right now.")),
         };
-        let Reading::Text { id, name, identity, text, inclusions, highlights, .. } = reading else { return reading };
+        let Reading::Text { id, name, identity, text, mut inclusions, highlights, .. } = reading else { return reading };
         // The stamp is what's shown, so anything that changes it (the included Works, a
-        // Reviewer's name) is sent again, and nothing else is.
+        // Reviewer's name) is sent again, and nothing else is. (Not the Inclusions' own stamps:
+        // they're worked out afresh for each reading.)
+        let stamps: Vec<u64> = inclusions.iter_mut().map(|v| std::mem::take(&mut v.stamp)).collect();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         serde_json::to_string(&(&id, &text, &inclusions, &highlights)).unwrap_or_default().hash(&mut hasher);
+        for (view, stamp) in inclusions.iter_mut().zip(stamps) {
+            view.stamp = stamp;
+        }
         let stamp = format!("{:016x}", hasher.finish());
         if known == Some(stamp.as_str()) {
             return Reading::Unchanged;
@@ -358,6 +363,27 @@ mod tests {
         assert_eq!((inclusions[0].at, inclusions[0].text.as_str()), (15, "The Navidson Record."));
         assert_eq!(highlights.len(), 1);
         assert_eq!((highlights[0].ranges.clone(), highlights[0].body.as_str(), highlights[0].name.as_str()), (vec![(0, 6)], "Who is he?", "Author"));
+    }
+
+    #[test]
+    fn a_work_with_inclusions_is_sent_again_only_once_what_they_show_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = open(dir.path());
+        written(&mut vault, "Zampano", "The Navidson Record.", 1000);
+        vault.create_work("House", 2000).unwrap();
+        vault.edit("House", vec![
+            Op::Paste { from: 0, to: 0, text: INCLUSION.to_string() },
+            Op::Include { at: 0, work: "Zampano".into(), chapter: None, target: None },
+        ], 2001).unwrap();
+        vault.close_work("House", 2002);
+        let Reading::Text { stamp, identity, .. } = read(&mut vault, "House", None, None) else { panic!("not read") };
+        assert_eq!(read(&mut vault, "House", identity.as_deref(), Some(&stamp)), Reading::Unchanged);
+
+        vault.open_work("Zampano", 3000).unwrap();
+        vault.edit("Zampano", vec![typed(20, " Revised.")], 3001).unwrap();
+        vault.close_work("Zampano", 3002);
+        let Reading::Text { inclusions, .. } = read(&mut vault, "House", identity.as_deref(), Some(&stamp)) else { panic!("not sent again") };
+        assert_eq!(inclusions[0].text, "The Navidson Record. Revised.");
     }
 
     #[test]

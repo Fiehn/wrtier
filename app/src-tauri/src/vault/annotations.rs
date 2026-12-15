@@ -202,9 +202,7 @@ impl Vault {
             w.set_annotation(&annotation_record(ann), ANNOTATION_FIELD, &value, now_ms);
             w.save();
             Ok(())
-        })?;
-        self.refresh_text_file_inclusions(id);
-        Ok(())
+        })
     }
 
     /// A new Annotation by the open Work `id` on text selected in one of its Inclusions: `at`

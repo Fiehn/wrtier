@@ -178,12 +178,31 @@ function inclusions(vault: Vault, id: string): InclusionView[] {
     const annotations = (vault.annotations[id] ?? []).filter((a) => a.at === at).map((a) => ({
       id: a.id, owner: id, ownerLabel: id, mine: true, at: a.to, ranges: [[a.from, a.to]] as [number, number][], body: a.body, quote: a.quote, notes: [],
     }));
-    views.push({
-      at, work: target.work, label, chapter, text: shown.trimEnd(), missing: null, language: "en", paragraphs: preambleOf(vault, target.work).preamble.paragraphs,
+    const view = {
+      work: target.work, label, chapter, text: shown.trimEnd(), missing: null, language: "en", paragraphs: preambleOf(vault, target.work).preamble.paragraphs,
       whole: target.chapter === null, starts: target.chapter ?? 0, comments, split, styles: target.styles ?? [], annotations,
-    });
+    };
+    views.push({ at, ...view, stamp: stampOf(JSON.stringify(view)) });
   }
   return views;
+}
+
+/**
+ * An Inclusion's stamp, from what it shows (not where): the same contents, the same stamp, as
+ * Rust's (there, a new one each time it's worked out again). A 53-bit hash (cyrb53), so a
+ * JavaScript number holds it exactly.
+ */
+function stampOf(contents: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < contents.length; i++) {
+    const c = contents.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
 }
 
 /** The Inclusion at `at` in the Work `id`. */
@@ -408,7 +427,9 @@ export const handlers: Handlers = {
   },
 
   // ---- Inclusions, Annotations, Comments elsewhere ----
-  get_inclusions: ({ id }, vault) => inclusions(vault, id),
+  /** One the editor holds as it is (its stamp in `held`) comes as where it is only. */
+  get_inclusions: ({ id, held }, vault) =>
+    inclusions(vault, id).map((v) => (held.includes(v.stamp) ? { kind: "held", at: v.at, stamp: v.stamp } : { kind: "shown", ...v })),
   chapters_of: ({ work }, vault) => {
     const found = [];
     let at = 0;

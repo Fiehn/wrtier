@@ -191,7 +191,7 @@ pub use colours::Colours;
 pub use marks::ModSettings;
 pub use find::TextForFinding;
 pub use reading::{Reading, ReadingSource};
-pub use inclusions::{ChapterChoice, InclusionView, ShownCache, Target};
+pub use inclusions::{ChapterChoice, InclusionNow, InclusionView, ShownCache, Target};
 pub use annotations::{note_with_body, DetachedView, NoteShown};
 pub use images::{ImagesView, ImageRow, KeptPicture};
 pub use history::{ComparisonView, HistoryView, RestorePreview, ReturnPreview, RevertPreview, SnippetsView};
@@ -854,7 +854,6 @@ impl Vault {
         work.style_notice = preamble::update_notice(&work.doc, &self.shelf());
         work.shelves = self.shelves.clone();
         self.works.insert(id.to_string(), work);
-        self.refresh_text_file_inclusions(id);
         Ok(OpenedWork { id: id.to_string(), name, text, problems, notice })
     }
 
@@ -1050,12 +1049,6 @@ impl Vault {
             }
         }
         let edits = ops.iter().any(|op| !matches!(op, Op::Cursor { .. } | Op::Sync | Op::Highlights | Op::Tints | Op::Dismissed | Op::Dismiss { .. } | Op::Locate { .. } | Op::Stretch { .. }));
-        // What might add or remove an Inclusion (not plain typing).
-        let reshapes = ops.iter().any(|op| match op {
-            Op::Cursor { .. } | Op::Highlights | Op::Tints | Op::Dismissed | Op::Dismiss { .. } | Op::Locate { .. } | Op::Stretch { .. } => false,
-            Op::Type { from, to, .. } => from != to,
-            _ => true,
-        });
         if edits {
             self.record_inclusions(id, now_ms);
         }
@@ -1067,9 +1060,6 @@ impl Vault {
             let shelf = w.styles_due(generation).then(|| shelves.shelf());
             w.edit(ops, name, shelf.as_deref().map(|s| (s, generation)), now_ms)
         })?;
-        if reshapes {
-            self.refresh_text_file_inclusions(id);
-        }
         // Dismissed Marks are kept here, not in the Work's History (ADR 0018).
         let dismissing = std::mem::take(&mut state.dismissing);
         if !dismissing.is_empty() {
@@ -1388,8 +1378,25 @@ impl Vault {
     pub fn leave(&mut self, id: &str, now_ms: u64) -> Result<WorkState, String> {
         self.with_work(id, now_ms, |w, _| {
             w.leave(now_ms);
-            Ok(w.state(Vec::new()))
-        })
+            Ok(())
+        })?;
+        self.write_text_file(id, now_ms);
+        self.with_work(id, now_ms, |w, _| Ok(w.state(Vec::new())))
+    }
+
+    /// Brings an open Work's Text file up to date, if it lags behind. Only now are its
+    /// Inclusions, at the versions it recorded (ADR 0015), and their Images worked out for it.
+    fn write_text_file(&mut self, id: &str, now_ms: u64) {
+        let lags = self.works.get(&self.current_id(id)).is_some_and(|w| w.text_file_lags());
+        if !lags {
+            return;
+        }
+        let shown = self.shown_in(id, true).unwrap_or_default();
+        let (included, copies) = (inclusions::inclusions(&shown), images::included_copies(&shown));
+        let _ = self.with_work(id, now_ms, |w, _| {
+            w.write_text_file(now_ms, &included, &copies);
+            Ok(())
+        });
     }
 
     /// The text as the History has it now, for an editor that fell out of step.
@@ -1405,9 +1412,17 @@ impl Vault {
         // Each folder with open Works in it is read once, for all of them.
         let mut folders = crate::work::Folders::default();
         for id in &ids {
-            let _ = self.with_work(id, now_ms, |w, _| {
+            let due = self.with_work(id, now_ms, |w, _| {
                 before.insert(id.clone(), w.state(Vec::new()));
-                w.tick_in(now_ms, &mut folders);
+                w.tick(now_ms);
+                Ok(w.text_file_due(now_ms))
+            });
+            if due == Ok(true) {
+                self.write_text_file(id, now_ms);
+            }
+            // Only after writing: a Text file edited in another program is never written over.
+            let _ = self.with_work(id, now_ms, |w, _| {
+                w.look_outside(&mut folders);
                 Ok(())
             });
         }
@@ -1447,6 +1462,7 @@ impl Vault {
             w.close(now_ms);
             Ok(())
         });
+        self.write_text_file(id, now_ms);
         self.works.remove(id);
         self.aliases.retain(|_, to| to != id);
     }
@@ -1458,10 +1474,12 @@ impl Vault {
         let ids: Vec<String> = self.works.keys().cloned().collect();
         ids.into_iter()
             .filter_map(|id| {
-                let state = self.with_work(&id, now_ms, |w, _| {
+                self.with_work(&id, now_ms, |w, _| {
                     w.close(now_ms);
-                    Ok(w.state(Vec::new()))
-                });
+                    Ok(())
+                }).ok()?;
+                self.write_text_file(&id, now_ms);
+                let state = self.with_work(&id, now_ms, |w, _| Ok(w.state(Vec::new())));
                 state.ok().map(|state| (id, state))
             })
             .collect()
