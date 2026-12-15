@@ -2,11 +2,12 @@
 // backend, and fails if it asked for a command the in-memory backend has no handler for.
 
 import { afterEach, beforeEach, expect } from "vitest";
-import { useBackend } from "./index";
+import { setWorkOrdering, useBackend } from "./index";
 import { freshMemory, memory } from "./memory";
 
 beforeEach(() => {
   useBackend(freshMemory());
+  setWorkOrdering(null); // no Work's edits to wait for, unless a test gives a way
 });
 
 afterEach(() => {

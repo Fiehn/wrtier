@@ -1,4 +1,4 @@
-import { backend } from "./backend";
+import { backend, setWorkOrdering } from "./backend";
 import { redo, undo } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import { Tabs } from "./tabs";
@@ -174,7 +174,6 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
       return;
     }
     const set = (next: string[]) => act(async () => {
-      await tabs.settled(id);
       await backend.set_inclusion_styles({ id, at, styles: next });
       tabs.refreshInclusionsOf(id);
     });
@@ -191,6 +190,10 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
     await tabs.reveal(id, at, at); // also when it was open already
   }),
 });
+
+// A command that changes a Work, or carries positions in its text, reaches Rust only after
+// everything already typed in it (backend/table.ts, `afterEdits`).
+setWorkOrdering((id) => tabs.settled(id));
 
 // ---- The Reading panel: one Work's text, read beside the one being written ----
 
@@ -324,7 +327,6 @@ const footnotesPanel = new FootnotesPanel($("footnotes-list"), {
   deleteAnnotations: (work, ids) => act(async () => {
     const what = ids.length === 1 ? "this Detached annotation" : `these ${ids.length} Detached annotations`;
     if (!(await confirmAsk(`Delete ${what}? Undo brings each back.`, "Delete"))) return;
-    await tabs.settled(work);
     for (const annotation of ids) await backend.delete_annotation({ id: work, annotation });
     annotationsChanged(work);
   }),
@@ -357,7 +359,6 @@ function annotateIncluded(id: string, included: { at: number; from: number; to: 
   act(async () => {
     const answer = await askAnnotation({ title: `Annotation on “${clipped(included.quote.replace(/\s+/g, " "))}”`, quote: "", body: "", editable: true, existing: false, mods: annotationMods(id) });
     if (answer?.kind !== "save" || !answer.body.trim()) return;
-    await tabs.settled(id);
     await backend.annotate({ id, at: included.at, from: included.from, to: included.to, body: answer.body });
     annotationsChanged(id);
   });
@@ -386,7 +387,6 @@ function openAnnotation(id: string, annotation: string, owner: string) {
       mods: annotationMods(id),
     });
     if (!answer) return;
-    await tabs.settled(id);
     if (answer.kind === "save") {
       if (!answer.body.trim()) {
         if (await confirmAsk("Delete this Annotation? Undo brings it back.", "Delete")) await backend.delete_annotation({ id, annotation });

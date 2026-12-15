@@ -334,6 +334,57 @@ export type Args<K extends Command> = Commands[K] extends Cmd<infer A, unknown> 
 /** What command `K` answers. */
 export type Result<K extends Command> = Commands[K] extends Cmd<never, infer R> ? R : never;
 
+/** The arguments of command `K` that can name a Work (a string, never null). */
+type WorkArg<K extends Command> = { [P in keyof Args<K>]-?: Args<K>[P] extends string ? P : never }[keyof Args<K>];
+
+/**
+ * The commands that reach Rust only after every edit the Author has already made in a Work,
+ * each with the arguments naming the Works whose edits it waits for (`id` for most). The
+ * editor sends its edits one batch at a time (WorkSync, ../sync.ts), so some may still be
+ * waiting when one of these is made; the backend holds it until they've gone (`setWorkOrdering`
+ * in ./index.ts says how). These are the commands that change a Work's History or its place in
+ * the Vault, carry positions in its text, or read it for something the Author keeps (an Export,
+ * a copy). Reads for showing something (the History tab, the Page preview, Find) aren't here:
+ * they follow along by themselves.
+ *
+ * `edit` and `work_text` can't be here: they're how the edits get to Rust, so waiting for them
+ * would wait for themselves.
+ */
+export const afterEdits: { readonly [K in Exclude<Command, "edit" | "work_text">]?: readonly WorkArg<K>[] } = {
+  // An open Work as a whole: renamed, trashed, left, closed, kept as a new Work.
+  rename_work: ["id"],
+  trash_work: ["id"],
+  leave_work: ["id"],
+  close_work: ["id"],
+  discard_work: ["id"],
+  restore_open: ["id"],
+  save_as_new: ["id"],
+  // Its History: the Preamble, Milestones, Merge notices.
+  set_preamble: ["id"],
+  make_milestone: ["id"],
+  rename_milestone: ["id"],
+  set_milestone_deleted: ["id"],
+  dismiss_notice: ["id"],
+  // Inclusions, Annotations and Comments on included text: positions in the Work's text. A loop
+  // check reads both Works' Inclusions, so it waits for both.
+  check_inclusion: ["id", "work"],
+  set_inclusion_styles: ["id"],
+  settle_split: ["id"],
+  comment_on_inclusion: ["id"],
+  comment_in: ["work"],
+  annotate: ["id"],
+  annotate_annotation: ["id"],
+  set_annotation: ["id"],
+  delete_annotation: ["id"],
+  // Past pictures an Image op still waiting may name; Marks a dismissal still waiting hides.
+  delete_past_pictures: ["id"],
+  show_dismissed: ["id"],
+  // The Exports, and what one would leave out.
+  missing_inclusions: ["id"],
+  export_pdf: ["id"],
+  export_docx: ["id"],
+};
+
 declare const carries: unique symbol;
 /** An event carrying `P`. Only a type, as `Cmd` is. */
 export type Ev<P> = { readonly [carries]: P };

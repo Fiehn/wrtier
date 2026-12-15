@@ -428,7 +428,6 @@ class Tab {
       if (work && chapter !== null) this.include(work, chapter, tabs.events, at + 1);
       void (async () => {
         try {
-          await this.sync.idle();
           await backend.settle_split({ id: this.sync.id, at });
           await this.refreshInclusions(tabs.events);
         } catch (err) {

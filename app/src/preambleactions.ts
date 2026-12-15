@@ -126,8 +126,7 @@ export class PreambleActions {
    * the Work as it was then (what the Page preview shows), not as it is now.
    */
   async exportPdf(id: string, milestone: MilestoneRef | null = null) {
-    const { tabs, preview } = this.deps;
-    await tabs.settled(id);
+    const { preview } = this.deps;
     if (!milestone && !(await this.inclusionsReady(id))) return;
     const { preamble } = await backend.get_preamble({ id });
     let look: string | null = preamble.looks[0] ?? null;
@@ -155,8 +154,7 @@ export class PreambleActions {
    * (they're on the text as it is now).
    */
   async exportDocx(id: string, milestone: MilestoneRef | null = null) {
-    const { tabs, preview, library } = this.deps;
-    await tabs.settled(id);
+    const { preview, library } = this.deps;
     if (!milestone && !(await this.inclusionsReady(id))) return;
     const { preamble } = await backend.get_preamble({ id });
     const option = (value: string, text: string) => {
