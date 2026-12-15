@@ -755,7 +755,7 @@ async fn compile_preview(handle: AppHandle, id: String, look: Option<String>, mi
             Ok((body, header, vault.root.join("fonts")))
         })?;
         let key = match &milestone {
-            Some(m) => format!("{id}@{m}"),
+            Some(m) => typeset::milestone_key(&id, m),
             None => id,
         };
         with_typesetter(&handle, |typesetter| Ok(typesetter.compile(&key, &fonts_dir, &header, body)))
@@ -1169,7 +1169,8 @@ async fn preview_locate(handle: AppHandle, id: String, at: usize) -> Result<Opti
         .map_err(|e| e.to_string())?
 }
 
-/// A Work's tab closed, or the preview was: its pages aren't needed any more.
+/// A Work's tab closed, or the preview was: its pages aren't needed any more, nor those of any
+/// of its Milestones.
 #[tauri::command]
 fn forget_preview(handle: AppHandle, id: String) {
     let _ = with_typesetter(&handle, |typesetter| {

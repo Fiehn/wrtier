@@ -406,9 +406,34 @@ pub struct Compiled {
     pub ms: u64,
 }
 
+/// How much of Typst's cache (comemo's, shared by the whole program) is kept after a compile.
+/// `comemo::evict(age)` drops what no compile used in the last `age` evictions: with one after
+/// every compile, `Evict(1)` keeps only what the last compile used. The app uses the default,
+/// `Evict(1)`; the others are there to be measured (examples/preview_cost.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cache {
+    /// `evict(age)` after every compile.
+    Evict(usize),
+    /// `evict(1)` after every compile but an Export's, so an Export doesn't push the Page
+    /// preview's work out.
+    EvictNotAfterExport,
+    /// Never evicted: the cache only grows.
+    Keep,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Cache::Evict(1)
+    }
+}
+
+/// An Export's preview ID: apart from every Work's, and forgotten once the Export is made.
+const EXPORT: &str = "\u{0}export";
+
 /// Every open Work's preview, and the fonts they share.
 pub struct Typesetter {
     previews: HashMap<String, Preview>,
+    cache: Cache,
     fonts: Option<Arc<Fonts>>,
     /// The Vault's `fonts/` folder the fonts were loaded from.
     fonts_dir: PathBuf,
@@ -422,13 +447,31 @@ impl Default for Typesetter {
     }
 }
 
+/// The preview ID of a Work as it was at a Milestone: `<id>@<milestone>`, apart from the Work's own.
+pub fn milestone_key(id: &str, milestone: &str) -> String {
+    format!("{id}@{milestone}")
+}
+
+/// Is `key` the preview of the Work `id` at one of its Milestones? A Work's name may hold an `@`
+/// (`Rain@home` is a Work of its own), but a Milestone's ID is a Change's (`0000002a:17`), and
+/// its `:` is in no Work's ID: so `Rain@home`, and `Rain@home`'s Milestones, aren't `Rain`'s.
+fn is_milestone_of(key: &str, id: &str) -> bool {
+    key.strip_prefix(id).and_then(|rest| rest.strip_prefix('@'))
+        .is_some_and(|milestone| milestone.parse::<wrtier::ids::ChangeId>().is_ok())
+}
+
 fn main_id() -> FileId {
     FileId::unique(RootedPath::new(VirtualRoot::Project, VirtualPath::new("main.typ").expect("a valid path")))
 }
 
 impl Typesetter {
     pub fn new(device_fonts: bool) -> Self {
-        Typesetter { previews: HashMap::new(), fonts: None, fonts_dir: PathBuf::new(), device_fonts }
+        Typesetter { previews: HashMap::new(), cache: Cache::default(), fonts: None, fonts_dir: PathBuf::new(), device_fonts }
+    }
+
+    /// Keeps more or less of Typst's cache after each compile than the app does (for measuring).
+    pub fn set_cache(&mut self, cache: Cache) {
+        self.cache = cache;
     }
 
     /// The fonts for the Vault whose `fonts/` folder this is, loaded again if the folder changed.
@@ -520,10 +563,15 @@ impl Typesetter {
     pub fn compile(&mut self, id: &str, fonts_dir: &Path, header: &Header, body: TypstBody) -> Compiled {
         let start = Instant::now();
         let fonts = self.fonts(fonts_dir);
+        let cache = self.cache;
         let preview = self.preview(id, fonts_dir, header, body);
         let outcome = catch_unwind(AssertUnwindSafe(|| typst::compile::<PagedDocument>(&preview.world)));
         // Forget cached work this compile didn't use, or memory grows with every edit (Phase 0b).
-        comemo::evict(1);
+        match cache {
+            Cache::Evict(age) => comemo::evict(age),
+            Cache::EvictNotAfterExport if id != EXPORT => comemo::evict(1),
+            Cache::EvictNotAfterExport | Cache::Keep => {}
+        }
         let mut compiled = match outcome {
             Ok(warned) => {
                 let mut warnings = problems(preview, &warned.warnings);
@@ -603,14 +651,13 @@ impl Typesetter {
     /// it, never today's), the document's ID comes from `ident` (the Work's own ID), and fonts
     /// come from the Vault or the app (a Device font is flagged in what's returned).
     pub fn export_pdf(&mut self, fonts_dir: &Path, header: &Header, body: TypstBody, date_ms: u64, ident: &str) -> Result<ExportedPdf, String> {
-        const KEY: &str = "\u{0}export"; // apart from every Work's preview
-        let compiled = self.compile(KEY, fonts_dir, header, body);
+        let compiled = self.compile(EXPORT, fonts_dir, header, body);
         let result = (|| {
             if let Some(error) = compiled.errors.first() {
                 let line = error.line.map(|l| format!("line {l}: ")).unwrap_or_default();
                 return Err(format!("It doesn't typeset: {line}{}. Nothing was exported.", error.message));
             }
-            let document = self.previews.get(KEY).and_then(|p| p.last_good.as_ref()).ok_or("Nothing to export.")?;
+            let document = self.previews.get(EXPORT).and_then(|p| p.last_good.as_ref()).ok_or("Nothing to export.")?;
             let options = typst_pdf::PdfOptions {
                 ident: typst::foundations::Smart::Custom(ident.to_string()),
                 creator: typst::foundations::Smart::Custom(Some("wrtier".to_string())),
@@ -621,21 +668,20 @@ impl Typesetter {
                 .map_err(|errors| format!("The PDF couldn't be made: {}", errors.first().map(|e| e.message.as_str()).unwrap_or("unknown")))?;
             Ok(ExportedPdf { bytes, device_fonts: compiled.device_fonts.clone(), pages: compiled.pages.len() })
         })();
-        self.previews.remove(KEY);
+        self.previews.remove(EXPORT);
         result
     }
 
     /// A `.docx` of a Work's text after its Preamble (which must hold `typst_docx`'s probe),
     /// refused if it doesn't compile, as the PDF Export is.
     pub fn export_docx(&mut self, fonts_dir: &Path, header: &Header, body: TypstBody, options: &typst_docx::Options) -> Result<Converted, String> {
-        const KEY: &str = "\u{0}export"; // apart from every Work's preview
-        let compiled = self.compile(KEY, fonts_dir, header, body);
+        let compiled = self.compile(EXPORT, fonts_dir, header, body);
         let result = (|| {
             if let Some(error) = compiled.errors.first() {
                 let line = error.line.map(|l| format!("line {l}: ")).unwrap_or_default();
                 return Err(format!("It doesn't typeset: {line}{}. Nothing was exported.", error.message));
             }
-            let preview = self.previews.get(KEY).ok_or("Nothing to export.")?;
+            let preview = self.previews.get(EXPORT).ok_or("Nothing to export.")?;
             let document = preview.last_good.as_ref().ok_or("Nothing to export.")?;
             let docx = typst_docx::convert(document, &preview.world.main, options).map_err(|e| format!("The .docx couldn't be made: {e}"))?;
             let lines = docx.report.iter().map(|note| match note.what {
@@ -646,13 +692,14 @@ impl Typesetter {
             }).collect();
             Ok(Converted { docx, lines })
         })();
-        self.previews.remove(KEY);
+        self.previews.remove(EXPORT);
         result
     }
 
-    /// The Work's tab closed (or it was renamed): its preview isn't needed.
+    /// The Work's tab closed (or it was renamed): its preview isn't needed, nor any of its
+    /// Milestones' previews, whichever were shown.
     pub fn forget(&mut self, id: &str) {
-        self.previews.remove(id);
+        self.previews.retain(|key, _| key != id && !is_milestone_of(key, id));
     }
 
     /// The text on each of the last pages that compiled, in the order it was laid out (for tests).
@@ -914,6 +961,28 @@ mod tests {
         eprintln!("{} pages: first compile {} ms, recompile {} ms", first.pages.len(), first.ms, edited.ms);
         // Generous, for slow machines: well under the 300 ms pause on desktop.
         assert!(edited.ms < 300, "recompile took {} ms", edited.ms);
+    }
+
+    #[test]
+    fn forgetting_a_work_forgets_its_milestones_and_no_other_works() {
+        let mut t = Typesetter::new(false);
+        let keys = [
+            "Rain".to_string(), milestone_key("Rain", "0000002a:17"), milestone_key("Rain", "0000002a:40"),
+            // Works whose names start the same way, and one of their Milestones each.
+            "Rain Later".to_string(), milestone_key("Rain Later", "0000002a:9"),
+            "Rain@home".to_string(), milestone_key("Rain@home", "0000002a:5"),
+        ];
+        for key in &keys {
+            let c = t.compile(key, Path::new("no-fonts-here"), &Header::default(), TypstBody::plain("The rain."));
+            assert!(c.errors.is_empty(), "{key}: {:?}", c.errors);
+        }
+        t.forget("Rain");
+        let mut left: Vec<&String> = t.previews.keys().collect();
+        left.sort();
+        assert_eq!(left, ["Rain Later", "Rain Later@0000002a:9", "Rain@home", "Rain@home@0000002a:5"]);
+        t.forget("Rain@home");
+        assert!(t.page("Rain Later", 0, None).is_ok() && t.page("Rain Later@0000002a:9", 0, None).is_ok());
+        assert_eq!(t.previews.len(), 2);
     }
 
     /// UTF-16 position of `needle` in `text` (the texts here are ASCII, so bytes will do).

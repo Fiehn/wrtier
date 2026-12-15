@@ -1357,6 +1357,30 @@ test("the PDF of a Milestone shown in the Page preview is of that Milestone", as
   await expect.poll(() => onBackend(app, (b) => b.calls("export_pdf").map((call) => call.milestone))).toEqual(["00000001:90", null]);
 });
 
+test("closing a Work in the background whose Milestone was shown asks Rust to forget that Work once", async ({ page }) => {
+  await seed(page, (vault) => {
+    vault.layout = { tabs: ["Rain", "Zampanò"], active: "Rain", cursors: {}, reading: null };
+    vault.milestones.Rain = [{ id: "00000001:90", name: "Sent", timeMs: 0 }];
+    vault.milestones["Zampanò"] = [{ id: "00000001:91", name: "First draft", timeMs: 0 }, { id: "00000001:92", name: "Second", timeMs: 0 }];
+  });
+  await page.goto("/");
+  await expect(line(page, "She walked home.")).toBeVisible();
+  await page.getByRole("button", { name: "Show the panel" }).click();
+  await page.locator("#panel-tab-pages").click();
+  const version = page.locator("#preview-version");
+  await version.selectOption("00000001:90");
+  await expect.poll(() => onBackend(page, (b) => b.calls("compile_preview").some((call) => call.milestone === "00000001:90"))).toBe(true);
+  // Another Work in front, with Milestones of its own in the picker.
+  const tab = (name: string) => page.locator("#tabbar .tab", { hasText: name });
+  await tab("Zampanò").locator(".tab-name").click();
+  await expect(version.locator("option", { hasText: "First draft" })).toHaveCount(1);
+  await tab("Rain").locator(".tab-close").click();
+  await expect(tab("Rain")).toHaveCount(0);
+  await expect.poll(() => onBackend(page, (b) => b.calls("forget_preview").length)).toBeGreaterThan(0);
+  // Rust forgets Rain's Milestones with it: nothing is sent for them, nor for Zampanò's.
+  expect(await onBackend(page, (b) => b.calls("forget_preview"))).toEqual([{ id: "Rain" }]);
+});
+
 test("a Work dragged from the Vault into the text is included where it's dropped", async ({ app }) => {
   const zampano = app.locator("#works li.work-entry", { hasText: "Zampanò" }).locator(".entry");
   await zampano.dragTo(line(app, "She walked home."));

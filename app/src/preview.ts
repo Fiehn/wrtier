@@ -310,11 +310,11 @@ export class PagePreview {
     this.versionPicker.hidden = list.length === 0;
   }
 
-  /** A Work's tab closed: its pages aren't needed any more. */
+  /** A Work's tab closed: its pages aren't needed any more. Rust forgets its Milestones' pages
+   *  with them, whichever were shown. */
   forget(work: string) {
     if (work === this.work) this.show(null);
     backend.forget_preview({ id: work }).catch(() => {});
-    for (const m of this.milestones) backend.forget_preview({ id: `${work}@${m.id}` }).catch(() => {});
   }
 
   private compileSoon(delay: number) {
