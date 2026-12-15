@@ -203,7 +203,9 @@ pub struct Shown {
     /// shown, and its own Inclusions'. Its text names them under `images::INCLUDED`.
     pub images: Vec<IncludedImage>,
     /// Which working out this is: every one gets a new number, so the same number means the
-    /// same Inclusion as kept (see `ShownCache`), whatever its position.
+    /// same Inclusion as kept (see `ShownCache`), whatever its position: the stamp the editor
+    /// will hold for it.
+    #[allow(dead_code)] // (until the editor is sent stamps)
     pub generation: u64,
 }
 

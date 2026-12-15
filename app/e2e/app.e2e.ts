@@ -802,8 +802,11 @@ test("a Chapter of another Work is included, read-only, and counted", async ({ a
   await expect(block.locator(".cm-inclusion-label")).toHaveText("Zampanò: The Navidson Record");
   await expect(block.locator(".cm-inclusion-text")).toContainText("a quarter inch more inside than out");
   await expect(app.locator("#counts")).toContainText("(12 included)");
-  // In the Chapter list it's a Chapter of its own, between One and Two, marked as included.
+  // Its bar counts its Words, title and all.
+  await expect(block.locator(".cm-inclusion-words")).toHaveText("12 words");
+  // In the Chapter list it's a Chapter of its own, between One and Two, marked as included; its Words don't count its title.
   await expect(app.locator("#chapters-list li.included")).toContainText("The Navidson Record");
+  await expect(app.locator("#chapters-list li.included .chapter-words")).toHaveText("9");
   await expect(app.locator("#chapters-list li[data-index] .chapter-title")).toHaveText(["One", "The Navidson Record", "Two", "Three"]);
   await app.screenshot({ path: process.env.SHOTS ? `${process.env.SHOTS}/inclusion.png` : undefined });
   // Typing before it moves it along; it's still there and still one character.
@@ -949,6 +952,65 @@ test("a Footnote is written at the cursor, folds to its number, and lists in the
   // Clicking it puts the cursor in it: open again.
   await app.locator(".footnote-row").click();
   await expect(app.locator(".cm-tp-footnote")).toHaveText("In the rain.");
+});
+
+test("the Footnotes tab, while hidden, draws nothing as the Work settles, and catches up once when shown", async ({ page }) => {
+  await seed(page, (vault) => {
+    vault.texts.Rain = vault.texts.Rain.replace("She walked home.", "She walked home.#footnote[In the rain.]");
+  });
+  await page.goto("/");
+  await expect(line(page, "The end.")).toBeVisible();
+  await page.locator("#panel-toggle").click();
+  await page.locator("#panel-tab-footnotes").click();
+  await expect(page.locator(".footnote-row")).toHaveCount(1);
+  // Another tab in front: the Footnotes tab is hidden. Each time its list is drawn, it's counted
+  // (a drawing changes the list's children in one go: one call of the observer).
+  await page.locator("#panel-tab-comments").click();
+  await page.evaluate(() => {
+    const w = window as unknown as { draws: number };
+    w.draws = 0;
+    new MutationObserver(() => w.draws++).observe(document.getElementById("footnotes-list")!, { childList: true });
+  });
+  const draws = () => page.evaluate(() => (window as unknown as { draws: number }).draws);
+  // A second Footnote: the count line counts its Words once the Work settles.
+  const counted = await page.locator("#counts").textContent();
+  await endOf(page, "The end.");
+  await page.keyboard.press("Control+Alt+f");
+  await page.keyboard.type("Or was it.");
+  await expect(page.locator("#counts")).not.toHaveText(counted ?? "");
+  await page.waitForTimeout(500); // past any later timer of the tab's own
+  expect(await draws()).toBe(0);
+  // Shown: drawn once, with both.
+  await page.locator("#panel-tab-footnotes").click();
+  await expect(page.locator(".footnote-row")).toHaveCount(2);
+  await page.waitForTimeout(500);
+  expect(await draws()).toBe(1);
+});
+
+test("the Footnotes tab, while hidden, asks Rust nothing as the Work settles, and is still offered", async ({ page }) => {
+  // A Work with an Inclusion may have Detached annotations: the tab, shown, asks Rust for them.
+  await seed(page, (vault) => {
+    vault.texts.Rain = vault.texts.Rain.replace("She walked home.", "She walked home.#footnote[In the rain.]\n\n￼");
+    vault.included.Rain = [{ work: "Zampanò", chapter: null }];
+  });
+  await page.goto("/");
+  await expect(page.locator(".cm-inclusion")).toBeVisible();
+  await page.locator("#panel-toggle").click();
+  await page.locator("#panel-tab-footnotes").click();
+  await expect(page.locator(".footnote-row")).toHaveCount(1);
+  await page.locator("#panel-tab-comments").click();
+  const asked = () => onBackend(page, (b) => b.calls("detached_annotations").length);
+  const before = await asked();
+  const counted = await page.locator("#counts").textContent();
+  await endOf(page, "The end.");
+  await page.keyboard.type(" Or was it.");
+  await expect(page.locator("#counts")).not.toHaveText(counted ?? "");
+  await page.waitForTimeout(500); // past any later timer of the tab's own
+  expect(await asked()).toBe(before);
+  await expect(page.locator("#panel-tab-footnotes")).toBeVisible();
+  // Shown: it catches up, asking once.
+  await page.locator("#panel-tab-footnotes").click();
+  await expect.poll(asked).toBe(before + 1);
 });
 
 test("an Image is inserted on a line of its own, shown as its picture, and listed in the Images tab", async ({ app }) => {

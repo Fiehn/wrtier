@@ -5,7 +5,7 @@
 
 import { Facet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
-import { readProse } from "./prose";
+import { readerProseOf } from "./readerprose";
 import { atEveryLine } from "./paragraphview";
 import { asParagraphs, continues, type Paragraphs } from "./paragraphs";
 import type { CommentHighlight } from "./bindings/CommentHighlight";
@@ -120,7 +120,9 @@ class IncludedText extends WidgetType {
     if (!v.missing) {
       const words = document.createElement("span");
       words.className = "cm-inclusion-words";
-      const n = readProse(v.text, v.paragraphs).counts().words;
+      // Its own text's Words, as the Work reads it (readerprose.ts), not the Annotations printed on it.
+      const reading = readerProseOf(view.state).of(v.at);
+      const n = reading ? reading.prose.counts(0, reading.end).words : 0;
       words.textContent = `${n.toLocaleString()} ${n === 1 ? "word" : "words"}`;
       bar.append(words);
     }

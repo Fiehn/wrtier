@@ -98,13 +98,15 @@ const tabs = new Tabs($("tabbar"), $("panes"), { notice: $("notice"), status: $(
   },
   error: showError,
   askName: (question, initial) => askText(question, initial),
-  edited: (id) => {
-    preview.edited(id);
-    chapterList.edited(id);
-    countLine.edited(id);
-    findInVault.edited(id);
-    footnotesPanel.edited(id);
-    if (id === tabs.active) prosePanel.edited();
+  // The Page preview compiles in Rust, after a pause of its own.
+  edited: (id) => preview.edited(id),
+  // The views beside the editor catch up together, once the Work settles.
+  settled: (id) => {
+    chapterList.settled(id);
+    countLine.settled(id);
+    findInVault.settled(id);
+    footnotesPanel.settled(id);
+    if (id === tabs.active) prosePanel.settled();
   },
   committed: (id) => preview.committed(id),
   cursor: (id, at) => {
@@ -414,7 +416,7 @@ function annotationMods(id: string) {
 /** An Annotation was made, changed or deleted in `id`: its Inclusions and the Footnotes tab follow. */
 function annotationsChanged(id: string) {
   tabs.refreshInclusionsOf(id);
-  footnotesPanel.edited(id);
+  footnotesPanel.annotationsChanged(id);
 }
 
 // ---- Images (ADR 0021) ----

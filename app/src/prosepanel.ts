@@ -7,9 +7,9 @@
 // scrolls there, leaving the cursor where it was, so the selection being looked at stays. "3 of
 // 61" puts the cursor there. A place in an Inclusion's text is on its character, which says so.
 //
-// Drawn again a moment after the text changes, and only while the tab is shown. While something
-// is picked, its list keeps its order (counts change, places don't jump); the list is sorted
-// again when something else is picked. Which stretch it covers, whether common words show and
+// Drawn again a moment after the Work settles (settling.ts), and only while the tab is shown:
+// hidden, it catches up when shown. While something is picked, its list keeps its order (counts
+// change, places don't jump); the list is sorted again when something else is picked. Which stretch it covers, whether common words show and
 // which sections are open are this Device's (local storage).
 
 import type { EditorView } from "@codemirror/view";
@@ -39,7 +39,8 @@ export type ProsePanelHooks = {
 type ListName = "words" | "echoes" | "phrases" | "openings";
 type Picked = { list: ListName; key: string; at: number; form?: string };
 
-const REDRAW_MS = 800;
+/** How long after the Work settles it's worked out again (on top of the settling's own pause). */
+const AFTER_SETTLED_MS = 500;
 const CURSOR_MS = 300;
 const PAGE = 40;
 
@@ -131,11 +132,11 @@ export class ProsePanel {
     if (this.visible) void this.refresh();
   }
 
-  /** The Work in front's text changed: worked out again once the typing pauses. */
-  edited() {
+  /** The Work in front settled after a change: worked out again a moment later. */
+  settled() {
     if (!this.visible) return;
     clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => void this.refresh(), REDRAW_MS);
+    this.timer = window.setTimeout(() => void this.refresh(), AFTER_SETTLED_MS);
   }
 
   /** The cursor or selection moved: the Chapter or the selection may be another one now. */
@@ -222,12 +223,8 @@ export class ProsePanel {
     } finally {
       clearTimeout(slow);
     }
-    // Typed or moved on meanwhile: the next run draws.
-    if (run !== this.runs || this.hooks.view() !== view) return;
-    if (view.state.doc !== doc) {
-      this.edited();
-      return;
-    }
+    // Typed or moved on meanwhile: the next run draws (typing ends in the Work settling again).
+    if (run !== this.runs || this.hooks.view() !== view || view.state.doc !== doc) return;
     this.stats = { ...stats, echoes: undismissed(stats, view) };
     this.covers = target.covers;
     this.note = stats.common === "none"

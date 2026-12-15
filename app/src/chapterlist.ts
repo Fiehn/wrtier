@@ -20,15 +20,11 @@ export type ChapterHooks = {
   move(id: string, moves: MoveOp[], cursor: number): void;
 };
 
-/** How long after typing stops the list catches up (the counts needn't follow every key). */
-const SETTLE_MS = 400;
-
 export class ChapterList {
   /** The Work shown (in front, and with the Mod in use on this Device), or null: hidden. */
   private work: string | null = null;
   private items: Item[] = [];
   private current = -1;
-  private timer: number | undefined;
   /** The Chapter being dragged (its index), while it is. */
   private dragging: number | null = null;
 
@@ -46,11 +42,9 @@ export class ChapterList {
     this.refresh();
   }
 
-  /** A Work's text changed: if it's the one shown, the list catches up after a pause. */
-  edited(id: string) {
-    if (id !== this.work) return;
-    clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => this.refresh(), SETTLE_MS);
+  /** A Work settled after a change (settling.ts): if it's the one shown, the list catches up. */
+  settled(id: string) {
+    if (id === this.work) this.refresh();
   }
 
   /** The cursor moved: the Chapter it's in is marked. */
@@ -65,7 +59,6 @@ export class ChapterList {
   }
 
   private refresh() {
-    clearTimeout(this.timer);
     const text = this.work ? this.hooks.textOf(this.work) : null;
     this.items = text === null || !this.work ? [] : this.itemsOf(this.work, text);
     const at = this.work ? this.hooks.cursorOf(this.work) : null;

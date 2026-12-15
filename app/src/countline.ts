@@ -1,6 +1,6 @@
 // The word count Mod: a line under the editor with the Work's words, sentences and characters,
-// and the selection's while text is selected. It catches up after a short pause, so
-// a novel isn't counted again on every key. Included text (ADR 0015) counts as if it were
+// and the selection's while text is selected. It catches up when the Work settles (settling.ts),
+// so a novel isn't counted again on every key. Included text (ADR 0015) counts as if it were
 // written there, and the line says how many of the words are included. Footnotes' words count
 // too; the line's tooltip says how many there are.
 //
@@ -20,13 +20,10 @@ export type CountHooks = {
   selectionOf(id: string): { from: number; to: number } | null;
 };
 
-const SETTLE_MS = 300;
-
 export class CountLine {
   /** The Work counted (in front, with the Mod in use here), or null: hidden. */
   private work: string | null = null;
   private counted: ReaderProse | null = null;
-  private timer: number | undefined;
   private selectionTimer: number | undefined;
 
   constructor(private readonly el: HTMLElement, private readonly hooks: CountHooks) {}
@@ -37,11 +34,9 @@ export class CountLine {
     this.recount();
   }
 
-  /** A Work's text changed. */
-  edited(id: string) {
-    if (id !== this.work) return;
-    clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => this.recount(), SETTLE_MS);
+  /** A Work settled after a change (its text, its Inclusions, its Paragraph setting). */
+  settled(id: string) {
+    if (id === this.work) this.recount();
   }
 
   /** The cursor or selection moved. */
@@ -52,7 +47,6 @@ export class CountLine {
   }
 
   private recount() {
-    clearTimeout(this.timer);
     this.counted = this.work ? this.hooks.readerProseOf(this.work) : null;
     this.draw();
   }

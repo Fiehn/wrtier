@@ -42,6 +42,8 @@ export interface ReaderProse {
   of(inclusionAt: number): IncludedProse | null;
   /** The reader text, each Inclusion written out in its place: built on first request, for the Prose stats worker. */
   reader(): Reader;
+  /** Which version this is, of any Work's: the Prose stats are sent `reader()` once per version. */
+  readonly version: number;
 }
 
 const COUNTS = ["words", "sentences", "characters", "charactersNoSpaces", "footnoteWords"] as const;
@@ -89,8 +91,12 @@ type Readings = Map<string, Included[]>;
 
 const find = (readings: Readings | null, v: InclusionView, sig: string) => readings?.get(v.text)?.find((r) => r.sig === sig);
 
+/** The versions made so far, of every Work: each has its own number. */
+let versions = 0;
+
 /** One version of a Work as a reader sees it, made when first asked. */
 class WorkAsRead implements ReaderProse {
+  readonly version = ++versions;
   /** The Inclusions shown, by character, each with its reading; once asked for. */
   private list: { at: number; reading: Included }[] | null = null;
   /** The readings this one's Inclusions use, once asked for; until then, the latest of the versions before. */

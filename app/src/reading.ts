@@ -20,6 +20,7 @@ import { commentClasses, commentHighlights, rangesOf, setHighlights, type Commen
 import { inclusions, inclusionsOf, readOnlyInclusions, setInclusions, workBeingDragged } from "./inclusions";
 import type { InclusionView } from "./bindings/InclusionView";
 import { findExtension } from "./find";
+import { readerProse } from "./readerprose";
 import { entriesIn } from "./chapters";
 import { viewExtension } from "./tabs";
 import type { CommentHighlight } from "./bindings/CommentHighlight";
@@ -164,6 +165,8 @@ export class ReadingPanel {
       paragraphsCompartment.of(paragraphs(false)),
       readOnlyInclusions.of(true),
       inclusions(),
+      // The included text's word count is read from the Work as a reader sees it.
+      readerProse(),
       commentHighlights(() => this.options, (ids) => this.showCard(ids)),
       commentsCompartment.of(commentClasses(this.options)),
       findExtension(),

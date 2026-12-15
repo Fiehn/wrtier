@@ -4,8 +4,12 @@ import { ProseEngine, type Answer, type Need, type Request } from "./proseengine
 
 const own = (text: string): Reader => ({ text, pieces: [{ from: 0, to: text.length, at: 0, inclusion: null }], paragraphs: "blank" });
 
+/** Each text a version of its own, the same text the same version, as `ReaderProse.version` would have it for these tests. */
+const versions = new Map<string, number>();
+
 function request(text: string, language = "en-GB", more: Partial<Request> = {}): Request {
-  return { whole: own(text), scope: null, language, hidden: [], window: 50, showCommon: false, ...more };
+  const version = versions.get(text) ?? versions.set(text, versions.size + 1).get(text)!;
+  return { version, whole: own(text), scope: null, language, hidden: [], window: 50, showCommon: false, ...more };
 }
 
 /** Answers like Rust, as far as these tests need, and keeps what it was asked. */
@@ -85,7 +89,7 @@ describe("the Prose stats engine", () => {
     const { ask } = asker();
     const text = "Then Anna left. Anna ran.";
     // Only "Anna ran.": at a sentence's start, but a name of the Work's.
-    const stats = await engine.stats(request(text, "en-GB", { scope: { text: "Anna ran.", pieces: [{ from: 0, to: 9, at: 16, inclusion: null }], paragraphs: "blank" } }), ask);
+    const stats = await engine.stats(request(text, "en-GB", { scope: { from: 16, to: 25, reader: { text: "Anna ran.", pieces: [{ from: 0, to: 9, at: 16, inclusion: null }], paragraphs: "blank" } } }), ask);
     expect(stats.words.find((w) => w.family === "Anna")?.count).toBe(1);
     expect(stats.positions.from[0]).toBe(16);
   });

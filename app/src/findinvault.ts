@@ -197,9 +197,9 @@ export class FindInVault {
     this.hooks.shown(false);
   }
 
-  /** A Work's text changed in its tab: its group catches up. */
-  edited(id: string) {
-    if (this.isOpen && this.input.value && this.hooks.works().some((w) => w.id === id)) this.searchSoon();
+  /** A Work open in a tab settled after a change (settling.ts): its group catches up. */
+  settled(id: string) {
+    if (this.isOpen && this.input.value && this.hooks.works().some((w) => w.id === id)) void this.search();
   }
 
   /**

@@ -19,16 +19,16 @@
 // - "prose.echo-window" for one Work (and for new Works): how many words apart is an Echo.
 // - "prose.echo-marks" for one Work (and for new Works): "on", Echoes are marked in the editor.
 
-import { StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
+import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
 import { backend } from "./backend";
 import type { ModSettings } from "./bindings/ModSettings";
 import { isEnglish } from "./dialoguemod";
-import { inclusionsOf, readerOf, type Reader } from "./inclusions";
-import type { InclusionView } from "./bindings/InclusionView";
+import { readerOf, type Reader } from "./inclusions";
 import { markSources, type Mark } from "./marks";
 import type { ModContext } from "./mods";
-import { ProseEngine, type Answer, type Need, type Request } from "./proseengine";
+import { serve, type Answer, type FromEngine, type Need, type Request, type ToEngine } from "./proseengine";
+import { readerProseOf } from "./readerprose";
 import {
   DEFAULT_WINDOW, ECHO_MARKS, hiddenWords, hideSetting, marksEchoes, placeAt, PROSE, WINDOW, windowOf,
   type Stats,
@@ -59,112 +59,147 @@ export async function askRust(language: string, need: Need): Promise<Answer> {
 
 // ---- Working the stats out ----
 
-type Waiting = { request: Request; resolve: (stats: Stats) => void; reject: (e: unknown) => void };
+/** What's asked, the texts built only if they're sent: one version of a Work, the stretch (null: all of it), and the Work's settings. */
+type Asking = {
+  version: number;
+  whole: () => Reader;
+  scope: { from: number; to: number; reader: () => Reader } | null;
+  settings: Omit<Request, "version" | "whole" | "scope">;
+};
+
+type Waiting = { asking: Asking; resolve: (stats: Stats) => void; reject: (e: unknown) => void };
+
+/** A worker as the page talks to it. */
+export type EnginePort = {
+  postMessage(m: ToEngine): void;
+  onmessage: ((e: { data: FromEngine }) => void) | null;
+  onerror: ((e: unknown) => void) | null;
+  terminate(): void;
+};
+
+function startWorker(): EnginePort {
+  const worker = new Worker(new URL("./prose.worker.ts", import.meta.url), { type: "module" });
+  const port: EnginePort = { onmessage: null, onerror: null, postMessage: (m) => worker.postMessage(m), terminate: () => worker.terminate() };
+  worker.onmessage = (e: MessageEvent<FromEngine>) => port.onmessage?.(e);
+  worker.onerror = (e) => port.onerror?.(e);
+  return port;
+}
 
 /**
  * The stats are worked out in a worker; if it can't start, or fails, by an engine on the page
- * (and the requests it had are worked out there).
+ * (and the requests it had are worked out there). Either way through the same messages (`serve`),
+ * and each holds the latest version of a Work it read, and the latest stretch: a text is sent
+ * only if the engine doesn't hold it yet, so the panel and the Echo Marks asking in one version
+ * send the Work's reader text once.
  */
-class Analyst {
-  private worker: Worker | null | undefined;
-  private local: ProseEngine | null = null;
+export class Analyst {
+  /** Where the requests go: the worker's messages, or the page's engine's. */
+  private send: ((m: ToEngine) => void) | null = null;
+  private worker: EnginePort | null = null;
+  /** What the engine holds, as far as what was sent says: a version, and a stretch of it. */
+  private held: { version: number; scope: string } = { version: -1, scope: "" };
   private waiting = new Map<number, Waiting>();
   private runs = 0;
 
-  private start(): Worker | null {
+  constructor(private readonly start: () => EnginePort = startWorker) {}
+
+  private connect(): (m: ToEngine) => void {
+    if (this.send) return this.send;
     try {
-      const worker = new Worker(new URL("./prose.worker.ts", import.meta.url), { type: "module" });
-      worker.onmessage = (e: MessageEvent) => this.heard(worker, e.data);
+      const worker = this.start();
+      worker.onmessage = (e) => this.heard(e.data);
       worker.onerror = (e) => this.fail(e);
-      return worker;
+      this.worker = worker;
+      return (this.send = (m) => worker.postMessage(m));
     } catch (e) {
       console.error("Prose stats work on the page: their worker couldn't start.", e);
-      return null;
+      return this.onPage();
     }
   }
 
-  private heard(worker: Worker, m: { kind: string; id: number; run?: number; need?: Need; stats?: Stats; error?: string }) {
+  /** From now on, an engine on the page, holding nothing yet. */
+  private onPage(): (m: ToEngine) => void {
+    this.worker = null;
+    this.held = { version: -1, scope: "" };
+    return (this.send = serve((m) => this.heard(m)));
+  }
+
+  private heard(m: FromEngine) {
     if (m.kind === "need") {
-      const language = this.waiting.get(m.run ?? -1)?.request.language ?? "";
-      askRust(language, m.need!).then(
-        (answer) => worker.postMessage({ kind: "answer", id: m.id, answer }),
-        () => worker.postMessage({ kind: "answer", id: m.id, answer: { families: [], tags: [], common: null } }),
+      const language = this.waiting.get(m.run)?.asking.settings.language ?? "";
+      // Answered to the engine that asked, even if the worker has failed meanwhile.
+      const reply = this.send!;
+      askRust(language, m.need).then(
+        (answer) => reply({ kind: "answer", id: m.id, answer }),
+        () => reply({ kind: "answer", id: m.id, answer: { families: [], tags: [], common: null } }),
       );
       return;
     }
     const w = this.waiting.get(m.id);
     this.waiting.delete(m.id);
     if (!w) return;
-    if (m.kind === "stats") w.resolve(m.stats!);
-    else w.reject(new Error(m.error));
+    if (m.kind === "stats") w.resolve(m.stats);
+    else {
+      // What it holds is no longer sure: the next request sends its texts.
+      this.held = { version: -1, scope: "" };
+      w.reject(new Error(m.error));
+    }
   }
 
   /** The worker failed: from now on everything is worked out on the page, the requests it had too. */
   private fail(e: unknown) {
     console.error("Prose stats' worker failed; they're worked out on the page from now on.", e);
     this.worker?.terminate();
-    this.worker = null;
-    const waiting = [...this.waiting.values()];
-    this.waiting.clear();
-    for (const w of waiting) this.onPage(w.request).then(w.resolve, w.reject);
+    const send = this.onPage();
+    for (const [id, w] of this.waiting) send(this.request(id, w.asking));
   }
 
-  private onPage(request: Request): Promise<Stats> {
-    this.local ??= new ProseEngine();
-    return this.local.stats(request, (need) => askRust(request.language, need));
+  /** The message for run `id`: each text only if the engine doesn't hold it. */
+  private request(id: number, asking: Asking): ToEngine {
+    const { version, scope } = asking;
+    const scopeKey = scope ? `${version}:${scope.from}-${scope.to}` : this.held.scope;
+    const request: Request = {
+      version,
+      whole: this.held.version === version ? undefined : asking.whole(),
+      scope: scope && { from: scope.from, to: scope.to, reader: this.held.scope === scopeKey ? undefined : scope.reader() },
+      ...asking.settings,
+    };
+    this.held = { version, scope: scopeKey };
+    return { kind: "stats", id, request };
   }
 
-  stats(request: Request): Promise<Stats> {
-    if (this.worker === undefined) this.worker = this.start();
-    const worker = this.worker;
-    if (!worker) return this.onPage(request);
+  /**
+   * The stats of `from`..`to` of a Work's text (its names from the whole Work), with the Work's
+   * settings; `echoesOnly`: only its Echoes are wanted (the Marks). Needs `readerProse()`.
+   */
+  statsFor(state: EditorState, language: string, work: Record<string, string>, showCommon: boolean, from = 0, to = state.doc.length, echoesOnly = false): Promise<Stats> {
+    const read = readerProseOf(state);
+    const all = from === 0 && to === state.doc.length;
+    const asking: Asking = {
+      version: read.version,
+      whole: () => read.reader(),
+      scope: all ? null : { from, to, reader: () => readerOf(state, from, to) },
+      settings: { language, hidden: hiddenWords(work), window: windowOf(work), showCommon, echoesOnly },
+    };
+    const send = this.connect();
     return new Promise((resolve, reject) => {
       const id = ++this.runs;
-      this.waiting.set(id, { request, resolve, reject });
-      worker.postMessage({ kind: "stats", id, request });
+      this.waiting.set(id, { asking, resolve, reject });
+      send(this.request(id, asking));
     });
   }
 
   /** A Dictionary was downloaded, updated or removed: its language's common words are asked for again. */
   forgetCommon() {
-    this.worker?.postMessage({ kind: "forgetCommon" });
-    this.local?.forgetCommon();
+    this.send?.({ kind: "forgetCommon" });
   }
 }
 
 /** Every editor's and the panel's. Its common words are forgotten when a Dictionary changes (main.ts). */
 export const analyst = new Analyst();
 
-/** The last reader text of each text, so the panel and the Marks don't build it twice. */
-const readers = new WeakMap<Text, { views: InclusionView[]; from: number; to: number; reader: Reader }[]>();
-
-function readerFor(state: EditorState, from: number, to: number): Reader {
-  const views = inclusionsOf(state);
-  const kept = readers.get(state.doc) ?? [];
-  const found = kept.find((k) => k.views === views && k.from === from && k.to === to);
-  if (found) return found.reader;
-  const reader = readerOf(state, from, to);
-  readers.set(state.doc, [...kept.slice(-2), { views, from, to, reader }]);
-  return reader;
-}
-
-/**
- * The stats of `from`..`to` of a Work's text (its names from the whole Work), with the Work's
- * settings; `echoesOnly`: only its Echoes are wanted (the Marks).
- */
-export function statsFor(state: EditorState, language: string, work: Record<string, string>, showCommon: boolean, from = 0, to = state.doc.length, echoesOnly = false): Promise<Stats> {
-  const whole = readerFor(state, 0, state.doc.length);
-  const all = from === 0 && to === state.doc.length;
-  return analyst.stats({
-    whole,
-    scope: all ? null : readerFor(state, from, to),
-    language,
-    hidden: hiddenWords(work),
-    window: windowOf(work),
-    showCommon,
-    echoesOnly,
-  });
-}
+/** `analyst.statsFor`: the stats of `from`..`to` of a Work's text, for the panel and the Echo Marks. */
+export const statsFor: Analyst["statsFor"] = (...args) => analyst.statsFor(...args);
 
 // ---- In the editor ----
 

@@ -3,9 +3,12 @@
 // Work's own Footnotes go to their place in the text, and its own Annotations open to change;
 // what its Inclusions print belongs to the Works it includes, and is listed to read. The tab is
 // offered only while there's something to list.
+//
+// It catches up when the Work settles (settling.ts). While the tab is hidden, it only checks
+// whether there's anything to list (so the tab is offered), and draws the list when shown.
 
 import type { EditorView } from "@codemirror/view";
-import { footnoteSpans, footnoteText, includedNotes, numberFootnotes } from "./footnotes";
+import { footnotesInText, footnoteSpans, footnoteText, includedNoteCount, includedNotes, numberFootnotes } from "./footnotes";
 import { markupSpans } from "./formatted";
 import { parseMarkup } from "./markup";
 import { inclusionsOf } from "./inclusions";
@@ -53,6 +56,14 @@ export function noteRows(state: EditorView["state"]): NoteRow[] {
   return rows.sort((a, b) => a.number - b.number);
 }
 
+/** Does anything print as a note in the Work in an editor: a Footnote of its own, or one or an Annotation in an Inclusion? */
+function printsNotes(state: EditorView["state"]): boolean {
+  const spans = markupSpans(state);
+  const text = spans ? "" : state.doc.toString(); // the Raw view: no spans kept to look in
+  const own = spans ? spans.some((s) => s.kind === "footnote") : text.includes("#footnote[") && footnotesInText(text).length > 0;
+  return own || inclusionsOf(state).some((v) => includedNoteCount(v) > 0);
+}
+
 export type FootnotesHooks = {
   /** The Work in front, if it's a Work. */
   work(): string | null;
@@ -69,8 +80,6 @@ export type FootnotesHooks = {
   available(has: boolean, now: boolean): void;
 };
 
-const SETTLE_MS = 400;
-
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (className) e.className = className;
@@ -80,29 +89,43 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text 
 
 export class FootnotesPanel {
   private visible = false;
-  private timer: number | undefined;
   private shownFor: string | null = null;
+  /** How many Detached annotations Rust last said a Work has. */
+  private detached: { work: string | null; count: number } = { work: null, count: 0 };
   /** Asked of Rust last, so an older answer arriving late is dropped. */
   private asking = 0;
 
   constructor(private readonly list: HTMLElement, private readonly hooks: FootnotesHooks) {}
 
+  /** The tab was shown or hidden: shown, it catches up. */
   setVisible(visible: boolean) {
+    const was = this.visible;
     this.visible = visible;
-    if (visible) this.render();
+    if (visible && !was) this.render();
   }
 
   /** The Work in front changed (or another came to the front). */
   workChanged() {
-    clearTimeout(this.timer);
     this.render();
   }
 
-  /** A Work's text (or its Inclusions, or its Annotations) changed. */
-  edited(id: string) {
+  /** A Work settled after a change (its text, its Inclusions, its Paragraph setting). */
+  settled(id: string) {
     if (id !== this.hooks.work()) return;
-    clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => this.render(), SETTLE_MS);
+    if (this.visible) this.render();
+    else this.offer(id);
+  }
+
+  /** An Annotation of the Work was made, changed or deleted (its Detached ones too). */
+  annotationsChanged(id: string) {
+    if (id === this.hooks.work()) this.render();
+  }
+
+  /** Hidden: only whether there's anything to list, without listing it or asking Rust. */
+  private offer(work: string) {
+    const view = this.hooks.view(work);
+    const has = view !== null && printsNotes(view.state);
+    this.hooks.available(has || (this.detached.work === work && this.detached.count > 0), false);
   }
 
   render() {
@@ -120,6 +143,7 @@ export class FootnotesPanel {
     const asked = ++this.asking;
     void this.hooks.detached(work).then((detached) => {
       if (asked !== this.asking || work !== this.hooks.work()) return;
+      this.detached = { work, count: detached.length };
       if (detached.length > 0) this.hooks.available(true, false);
       this.draw(work, rows, detached);
     }).catch(() => {

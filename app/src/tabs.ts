@@ -23,8 +23,8 @@ import type { CommentOp, HistoryOp, ImageOp } from "./sync";
 import type { CommentHighlight } from "./bindings/CommentHighlight";
 import { imageWidgets, pictureDrops, pictures, type Pictures } from "./images";
 import { bindings, COMMANDS, withKey, type CommandId } from "./keys";
-import { chaptersIn, wordsWithoutTitles, type IncludedEntry, type MoveOp } from "./chapters";
-import { readProse, type Prose } from "./prose";
+import { includedEntries, type IncludedEntry, type MoveOp } from "./chapters";
+import type { Prose } from "./prose";
 import { sessionTints, setTints } from "./sessiontints";
 import { makesMarks, type ModAtWork } from "./mods";
 import { dismissKey, marks, openCardAt, openCardAtCursor, setDismissed, stepMark, type Mark, type MarkCounts } from "./marks";
@@ -32,6 +32,7 @@ import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion,
 import { readerProse, readerProseOf, type ReaderProse } from "./readerprose";
 import type { InclusionView } from "./bindings/InclusionView";
 import { findExtension } from "./find";
+import { Settling } from "./settling";
 
 /** A Style library file to open in a tab. */
 export type OpenedLibraryFile = { path: string; title: string; text: string };
@@ -43,8 +44,13 @@ export type TabEvents = {
   error(message: string): void;
   /** Asks the Author for a name; null if they cancelled. */
   askName(question: string, initial: string): Promise<string | null>;
-  /** A Work's text changed in its editor (typed, or taken in from elsewhere). */
+  /** A Work's text changed in its editor (typed, or taken in from elsewhere), or its Inclusions shown did. */
   edited(id: string): void;
+  /**
+   * A Work's text, its Inclusions shown or its Paragraph setting changed, and then nothing did
+   * for a moment (settling.ts): the views beside the editor catch up, together.
+   */
+  settled(id: string): void;
   /** A typing burst in a Work was recorded as a Change. */
   committed(id: string): void;
   /** The cursor moved, or the text around it changed (UTF-16 position). */
@@ -147,6 +153,8 @@ class Tab {
   /** Does it (maybe) have Inclusions? Then they're asked for again now and then, to stay live. */
   hasInclusions = false;
   private fetchingInclusions = false;
+  /** Fires the Work's settled event (a Work's tab only). */
+  private settling: Settling | null = null;
   /**
    * A passing tab (Find in Vault opened it, its name in italics): the next Work opened that way
    * takes its place. It becomes an ordinary tab once typed in, or its name is double-clicked.
@@ -179,10 +187,12 @@ class Tab {
         const comments = (list: InclusionView[]) => JSON.stringify(list.map((v) => v.comments));
         const commentsChanged = comments(before) !== comments(views);
         const changed = JSON.stringify(before) !== JSON.stringify(views);
-        this.view.dispatch({ effects: setInclusions.of(views) });
-        // Only when something changed (this is asked every 2 s): the counts, Chapter list and
-        // Page preview follow.
-        if (changed) events.edited(this.sync.id);
+        // Only when something changed (this is asked every 2 s): the Page preview follows, and the
+        // counts, Chapter list and the rest once the Work settles.
+        if (changed) {
+          this.view.dispatch({ effects: setInclusions.of(views) });
+          events.edited(this.sync.id);
+        }
         // The Comments panel lists their Comments (redrawn only when they change: a redraw
         // would take the focus from a Reply being written).
         if (commentsChanged) events.highlights(this.sync.id, this.highlights);
@@ -329,11 +339,13 @@ class Tab {
               this.setPassing(false);
             }
             if (update.docChanged) tabs.events.edited(this.sync.id);
+            this.settling?.update(update);
             if (update.docChanged || update.selectionSet) tabs.events.cursor(this.sync.id, update.state.selection.main.head);
           }),
         ],
       }),
     });
+    this.settling = new Settling(() => tabs.events.settled(this.sync.id));
     this.worksSync = new WorkSync(work.id, this.view, {
       state: (state) => {
         this.state = state;
@@ -519,6 +531,7 @@ class Tab {
   }
 
   destroy() {
+    this.settling?.stop();
     this.view.destroy();
     this.pane.remove();
     this.label.remove();
@@ -694,19 +707,12 @@ export class Tabs {
   }
 
   /**
-   * A Work's Inclusions as the Chapter list shows them: an included Chapter under its own title
-   * (its words not counting its title), a whole Work under its name.
+   * A Work's Inclusions as the Chapter list shows them (`includedEntries`, chapters.ts): an
+   * included Chapter under its own title (its words not counting its title), a whole Work under its name.
    */
   includedOf(id: string): IncludedEntry[] {
     const tab = this.find(id);
-    if (!tab?.isWork) return [];
-    return inclusionsOf(tab.view.state).filter((v) => !v.missing).map((v) => {
-      const prose = readProse(v.text, v.paragraphs ?? "blank");
-      const title = v.whole ? v.label : v.label.slice(v.label.indexOf(": ") + 2);
-      // A whole Work's own Chapters go under it, a level down.
-      const chapters = v.whole ? chaptersIn(v.text, prose).filter((i) => i.kind === "chapter").map((i) => ({ title: i.title, words: i.words })) : undefined;
-      return { at: v.at, title, words: wordsWithoutTitles(v.text, prose), ...(chapters?.length ? { chapters } : {}) };
-    });
+    return tab?.isWork ? includedEntries(tab.view.state) : [];
   }
 
   /**

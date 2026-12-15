@@ -48,4 +48,31 @@ describe("the settled event", () => {
     vi.advanceTimersByTime(1000);
     expect(w.settled).toHaveBeenCalledTimes(1);
   });
+
+  it("fires when the Inclusions shown change", () => {
+    const w = work();
+    w.include([view(6, "A storm came.")]);
+    vi.advanceTimersByTime(300);
+    expect(w.settled).toHaveBeenCalledTimes(1);
+    w.include([view(6, "A storm came and went.")]);
+    vi.advanceTimersByTime(300);
+    expect(w.settled).toHaveBeenCalledTimes(2);
+  });
+
+  it("fires when the Paragraph setting changes", () => {
+    const w = work();
+    w.paragraphsAtLine(true);
+    vi.advanceTimersByTime(300);
+    expect(w.settled).toHaveBeenCalledTimes(1);
+    w.paragraphsAtLine(false);
+    vi.advanceTimersByTime(300);
+    expect(w.settled).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't fire when only the cursor moves", () => {
+    const w = work();
+    w.select(2);
+    vi.advanceTimersByTime(1000);
+    expect(w.settled).not.toHaveBeenCalled();
+  });
 });
