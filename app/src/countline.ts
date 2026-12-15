@@ -4,40 +4,18 @@
 // written there, and the line says how many of the words are included. Footnotes' words count
 // too; the line's tooltip says how many there are.
 //
-// The Work is read once (prose.ts), as a reader sees it (`readerOf`: Inclusions written out), and
-// a selection is counted in that reading: the Words, sentences and characters starting in it, so
-// a selection starting inside some markup or a Footnote counts as that stretch reads in place.
+// It counts the Work as a reader sees it (`readerProseOf`, readerprose.ts): the editor's reading
+// of its own text plus each Inclusion's reading, kept while that Inclusion's text is the same. A
+// selection counts the Words, sentences and characters starting in it, so one starting inside some
+// markup or a Footnote counts as that stretch reads in place, and an Inclusion whole when its
+// character is selected.
 
 import { countsLine, wordsPerSentence } from "./counts";
-import { readerAt, type Reader } from "./inclusions";
-import { readProse, type Counts, type Prose } from "./prose";
-
-/** A Work's counts, from one reading of its reader text. */
-export class CountedWork {
-  private readonly prose: Prose;
-  /** All of it. */
-  readonly all: Counts;
-  /** Words in its Inclusions (and the Annotations other Works made on them). */
-  readonly included: number;
-
-  constructor(private readonly reader: Reader) {
-    this.prose = readProse(reader.text, reader.paragraphs);
-    this.all = this.prose.counts();
-    this.included = reader.pieces
-      .filter((p) => p.inclusion && !p.mine)
-      .reduce((n, p) => n + this.prose.counts(p.from, p.to).words, 0);
-  }
-
-  /** What's selected at `from`..`to` in the editor; null if nothing is. */
-  selected(from: number, to: number): Counts | null {
-    if (from === to) return null;
-    return this.prose.counts(readerAt(this.reader, from), readerAt(this.reader, to));
-  }
-}
+import type { ReaderProse } from "./readerprose";
 
 export type CountHooks = {
-  /** The Work's text as a reader sees it now (null if it isn't open). */
-  readerOf(id: string): Reader | null;
+  /** The Work as a reader sees it now (null if it isn't open). */
+  readerProseOf(id: string): ReaderProse | null;
   /** Where its selection is in the editor (null if it isn't open). */
   selectionOf(id: string): { from: number; to: number } | null;
 };
@@ -47,7 +25,7 @@ const SETTLE_MS = 300;
 export class CountLine {
   /** The Work counted (in front, with the Mod in use here), or null: hidden. */
   private work: string | null = null;
-  private counted: CountedWork | null = null;
+  private counted: ReaderProse | null = null;
   private timer: number | undefined;
   private selectionTimer: number | undefined;
 
@@ -75,8 +53,7 @@ export class CountLine {
 
   private recount() {
     clearTimeout(this.timer);
-    const reader = this.work ? this.hooks.readerOf(this.work) : null;
-    this.counted = reader === null ? null : new CountedWork(reader);
+    this.counted = this.work ? this.hooks.readerProseOf(this.work) : null;
     this.draw();
   }
 
@@ -86,9 +63,10 @@ export class CountLine {
       this.el.textContent = "";
       return;
     }
-    const { all, included } = counted;
+    const all = counted.counts();
+    const included = counted.included;
     const selection = this.hooks.selectionOf(this.work);
-    const selected = selection ? counted.selected(selection.from, selection.to) : null;
+    const selected = selection && selection.from !== selection.to ? counted.counts(selection.from, selection.to) : null;
     this.el.textContent = countsLine(all, selected, selected ? 0 : included);
     const without = (selected ?? all).charactersNoSpaces.toLocaleString();
     const includedNote = included > 0 ? " Included text counts as if it were written here." : "";

@@ -107,7 +107,7 @@ pub struct ImagesView {
 }
 
 /// The copies of the included Works' Images an including Work's Text file needs (ADR 0021).
-pub(super) fn included_copies(shown: &[Shown]) -> Vec<IncludedCopy> {
+pub(super) fn included_copies(shown: &[std::sync::Arc<Shown>]) -> Vec<IncludedCopy> {
     let mut seen = BTreeSet::new();
     shown.iter().flat_map(|s| s.images.iter())
         .filter(|i| seen.insert(i.path.clone()))
@@ -280,7 +280,7 @@ impl Vault {
 /// a Milestone): its Images', and those of the Works `shown` includes, at the versions shown.
 /// `current`: the Work as it is now, whose pictures stand in for any that are gone (`doc`
 /// itself if None). A free function, so the caller can lend a Work's `Doc` and the cache at once.
-pub(super) fn image_files(cache: &mut PictureCache, device: wrtier::ids::DeviceId, db: &Path, doc: &Doc, current: Option<&Doc>, shown: &[Shown]) -> Files {
+pub(super) fn image_files(cache: &mut PictureCache, device: wrtier::ids::DeviceId, db: &Path, doc: &Doc, current: Option<&Doc>, shown: &[std::sync::Arc<Shown>]) -> Files {
     let mut files = BTreeMap::new();
     for value in stored::images_of(doc) {
         if let Some(file) = picture_file(cache, db, current.unwrap_or(doc), &value) {

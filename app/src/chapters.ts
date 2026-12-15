@@ -13,8 +13,11 @@
 // title line, up to the next entry. So a Chapter's title isn't counted, and the Chapters, the
 // titles and anything before the first entry add up to the Work's total.
 
+import type { EditorState } from "@codemirror/state";
 import { withoutFootnotes } from "./footnotes";
+import { inclusionsOf } from "./inclusions";
 import type { Prose } from "./prose";
+import { readerProseOf, type IncludedProse } from "./readerprose";
 
 /** A Chapter, a Part or an Inclusion in a text: where it is and what it's called. */
 export type Entry = {
@@ -88,13 +91,51 @@ export function chaptersIn(text: string, prose: Prose, included: IncludedEntry[]
   });
 }
 
-/** The Words of a text (an included Work or Chapter) not counting its Chapters' titles, as the Chapter list counts them. */
+/**
+ * The Words of a text (an included Work or Chapter) not counting its Chapters' titles, as the
+ * Chapter list counts them. `prose` may have read more than `text` after it (an Inclusion's
+ * Annotations): only `text`'s Words count.
+ */
 export function wordsWithoutTitles(text: string, prose: Prose): number {
-  let words = prose.counts().words;
+  let words = prose.counts(0, text.length).words;
   for (const entry of entriesIn(text)) {
     if (entry.kind === "chapter") words -= prose.counts(entry.from, titleEnd(text, entry)).words;
   }
   return words;
+}
+
+type IncludedCounts = { words: number; chapters: { title: string; words: number }[] };
+
+/** What's counted of each Inclusion's reading: kept as long as the reading is (`ReaderProse.of`). */
+const countedOf = new WeakMap<IncludedProse, IncludedCounts>();
+
+/** An Inclusion's Words and its own Chapters, from its reading: its text only, not the Annotations printed on it. */
+function includedCounts(reading: IncludedProse): IncludedCounts {
+  let counted = countedOf.get(reading);
+  if (!counted) {
+    const text = reading.text.slice(0, reading.end);
+    const chapters = chaptersIn(text, reading.prose).filter((i) => i.kind === "chapter").map((i) => ({ title: i.title, words: i.words }));
+    counted = { words: wordsWithoutTitles(text, reading.prose), chapters };
+    countedOf.set(reading, counted);
+  }
+  return counted;
+}
+
+/**
+ * A Work's Inclusions shown in its editor as the Chapter list shows them, from the Work as a
+ * reader sees it (`readerProseOf`, so the editor needs `readerProse()`): an included Chapter under
+ * its own title, its Words not counting its title; a whole Work under its name, with its own
+ * Chapters a level down. One that's missing isn't listed.
+ */
+export function includedEntries(state: EditorState): IncludedEntry[] {
+  const reader = readerProseOf(state);
+  return inclusionsOf(state).flatMap((v) => {
+    const reading = reader.of(v.at);
+    if (!reading) return [];
+    const { words, chapters } = includedCounts(reading);
+    const title = v.whole ? v.label : v.label.slice(v.label.indexOf(": ") + 2);
+    return [{ at: v.at, title, words, ...(v.whole && chapters.length ? { chapters } : {}) }];
+  });
 }
 
 /** The Chapter or Part the position `at` is in (its index), or -1 (before the first). */

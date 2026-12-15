@@ -5,6 +5,10 @@ import { blocksOf } from "./paragraphs";
 import { annotate, cases, END, GAP } from "./paragraphcases";
 import { novel } from "./novel";
 import { readProse } from "./prose";
+import { INCLUSION, inclusions, readerAt, setInclusions } from "./inclusions";
+import { readerProse, readerProseOf } from "./readerprose";
+import type { InclusionView } from "./bindings/InclusionView";
+import type { NoteShown } from "./bindings/NoteShown";
 
 /** The editor's marks over all of `text`, written as the case file writes them: a Paragraph end's on its line ending, a Gap's if the blank lines after it are marked as one. */
 function marksAsCases(text: string): string {
@@ -192,8 +196,24 @@ describe("the Work's text as it reads, for the Mods", () => {
 
 describe("a generated novel", () => {
   // About 130k Words in Chapters, with Gaps and Footnotes (nested too), Paragraphs ending at every
-  // line ending. The timings are only logged, for development: they're never asserted.
-  const text = novel();
+  // line ending, and two Inclusions with Annotations on them: a novella whose Paragraphs end at
+  // every line ending too, and a story whose Paragraphs end at blank lines. The timings are only
+  // logged, for development: they're never asserted.
+  const text = novel({ inclusions: 2 });
+  const note = (id: string, body: string, mine: boolean, notes: NoteShown[] = []): NoteShown => ({
+    id, owner: mine ? "me" : "editors", ownerLabel: mine ? "Novel" : "Editors", mine, at: 0, ranges: [], body, quote: "", notes,
+  });
+  /** An included Work of about `words` Words; at blank lines, its Paragraphs end at blank lines. */
+  const included = (at: number, work: string, words: number, setting: "line" | "blank", annotations: NoteShown[]): InclusionView => {
+    const written = novel({ words, wordsPerChapter: 2_000, seed: at });
+    return {
+      at, work, label: work, chapter: null, text: setting === "line" ? written : written.replace(/\n+/g, "\n\n"),
+      missing: null, language: "en", paragraphs: setting, whole: true, starts: 0, comments: [], split: null, styles: [], annotations,
+    };
+  };
+  const views = [...text.matchAll(new RegExp(INCLUSION, "g"))].map((m, i) => i === 0
+    ? included(m.index, "Novella", 8_000, "line", [note("a", "The novel's own note on it.", true), note("e", "Another Work's note.", false, [note("b", "A note on that note.", true)])])
+    : included(m.index, "Story", 3_000, "blank", [note("c", "Theirs, here.", false)]));
 
   it("reads again, after one typed character, only the passage it touched, and counts as a reading from scratch does", () => {
     const times: string[] = [];
@@ -203,7 +223,9 @@ describe("a generated novel", () => {
       times.push(`${name} ${(performance.now() - t).toFixed(1)} ms`);
       return out;
     };
-    const state = timed("the editor opened", () => EditorState.create({ doc: text, extensions: paragraphs(true) }));
+    const opened = timed("the editor opened", () => EditorState.create({ doc: text, extensions: [paragraphs(true), inclusions(), readerProse()] }));
+    const state = opened.update({ effects: setInclusions.of(views) }).state;
+    expect(views).toHaveLength(2);
     const prose = timed("split into passages", () => proseOf(state));
     const counts = timed("read and counted from scratch", () => prose.counts());
     expect(counts.words).toBeGreaterThan(120_000);
@@ -235,5 +257,41 @@ describe("a generated novel", () => {
     // The Words, built only now that they're asked for.
     expect(timed("the Words built", () => after.words())).toHaveLength(countsAfter.words);
     console.log(`A generated novel of ${countsAfter.words} Words in ${passages.length} passages: ${times.join("; ")}.`);
+  }, 60_000);
+
+  it("as a reader sees it, reads no Inclusion again after one typed character, and counts as a reading of the reader text from scratch does", () => {
+    const times: string[] = [];
+    const timed = <T>(name: string, run: () => T): T => {
+      const t = performance.now();
+      const out = run();
+      times.push(`${name} ${(performance.now() - t).toFixed(1)} ms`);
+      return out;
+    };
+    const opened = EditorState.create({ doc: text, extensions: [paragraphs(true), inclusions(), readerProse()] });
+    const state = opened.update({ effects: setInclusions.of(views) }).state;
+    const reader = readerProseOf(state);
+    const counts = timed("the Work and its Inclusions read and counted from scratch", () => reader.counts());
+    const readings = views.map((v) => reader.of(v.at));
+    expect(readings.every((r) => r !== null)).toBe(true);
+    expect(counts.words).toBeGreaterThan(130_000);
+
+    // Type a character in the Work's own text, between the two Inclusions.
+    const at = text.indexOf("\n", (views[0].at + views[1].at) / 2) + 1;
+    const typed = state.update({ changes: { from: at, insert: "x" } }).state;
+    const after = readerProseOf(typed);
+    const countsAfter = timed("counted after the edit", () => after.counts());
+    const includedAfter = timed("the included Words counted after the edit", () => after.included);
+    expect(after.of(views[0].at)).toBe(readings[0]);
+    expect(after.of(views[1].at + 1)).toBe(readings[1]);
+
+    // The same as a reading of the reader text (each Inclusion written out) from scratch.
+    const spliced = timed("the reader text spliced", () => after.reader());
+    const scratch = timed("the reader text read afresh", () => readProse(spliced.text, "line"));
+    expect(timed("counted afresh", () => scratch.counts())).toEqual(countsAfter);
+    expect(includedAfter).toBe(spliced.pieces.filter((p) => p.inclusion && !p.mine).reduce((n, p) => n + scratch.counts(p.from, p.to).words, 0));
+    // A selection over the first Inclusion's character, starting and ending inside Paragraphs.
+    const [a, b] = [views[0].at - 40, views[0].at + 40];
+    expect(timed("a selection over an Inclusion counted", () => after.counts(a, b))).toEqual(scratch.counts(readerAt(spliced, a), readerAt(spliced, b)));
+    console.log(`A generated novel as a reader sees it, ${countsAfter.words} Words, ${includedAfter} of them included: ${times.join("; ")}.`);
   }, 60_000);
 });

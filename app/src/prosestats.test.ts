@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { CountedWork } from "./countline";
 import { paragraphs } from "./paragraphview";
+import { readerProse, readerProseOf } from "./readerprose";
 import type { Paragraphs } from "./prose";
 import { inclusions, readerOf, setInclusions, type Reader } from "./inclusions";
 import type { InclusionView } from "./bindings/InclusionView";
@@ -50,9 +50,9 @@ describe("reading the text as the word count does", () => {
     ];
     for (const atLine of [false, true]) {
       for (const text of [...samples, ...more]) {
-        const reader = readerOf(EditorState.create({ doc: text, extensions: [paragraphs(atLine), inclusions()] }));
-        const counts = new CountedWork(reader).all;
-        const reading = read(reader);
+        const work = readerProseOf(EditorState.create({ doc: text, extensions: [paragraphs(atLine), inclusions(), readerProse()] }));
+        const counts = work.counts();
+        const reading = read(work.reader());
         expect(reading.tokens, text).toHaveLength(counts.words);
         expect(reading.sentences, text).toHaveLength(counts.sentences);
       }

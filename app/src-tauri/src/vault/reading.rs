@@ -168,7 +168,7 @@ impl Vault {
             Some(doc) => doc,
             None => &self.works.values().find(|w| w.db == located.db).expect("open").doc,
         };
-        let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded: false };
+        let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded: false, read: Default::default() };
         let mut stack: Vec<String> = identity.iter().cloned().collect();
         let mut shown = expand(&mut ctx, doc, &mut stack);
         drop(ctx);

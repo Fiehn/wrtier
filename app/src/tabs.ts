@@ -28,7 +28,8 @@ import { readProse, type Prose } from "./prose";
 import { sessionTints, setTints } from "./sessiontints";
 import { makesMarks, type ModAtWork } from "./mods";
 import { dismissKey, marks, openCardAt, openCardAtCursor, setDismissed, stepMark, type Mark, type MarkCounts } from "./marks";
-import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion, rawInclusions, readerOf, setInclusions, workDrops, type Reader } from "./inclusions";
+import { INCLUSION, includedSelection, inclusions, inclusionsOf, placeInclusion, rawInclusions, setInclusions, workDrops } from "./inclusions";
+import { readerProse, readerProseOf, type ReaderProse } from "./readerprose";
 import type { InclusionView } from "./bindings/InclusionView";
 import { findExtension } from "./find";
 
@@ -311,6 +312,7 @@ class Tab {
           commentsCompartment.of(commentClasses(tabs.commentOptions)),
           sessionTints(),
           inclusions(),
+          readerProse(),
           findExtension(),
           marks({
             dismiss: (mark) => this.sync.dismiss(mark.from, mark.to, dismissKey(mark)),
@@ -671,10 +673,10 @@ export class Tabs {
     return tab.view.state.sliceDoc(from, to);
   }
 
-  /** A Work's text as a reader sees it, with its Inclusions' text in their place: what the counts count. Null if it isn't open. */
-  readerOf(id: string): Reader | null {
+  /** A Work as a reader sees it, with its Inclusions' text in their place: what the counts count. Null if it isn't open. */
+  readerProseOf(id: string): ReaderProse | null {
     const tab = this.find(id);
-    return tab?.isWork ? readerOf(tab.view.state) : null;
+    return tab?.isWork ? readerProseOf(tab.view.state) : null;
   }
 
   /** Where a Work's selection is (null if it isn't open). */

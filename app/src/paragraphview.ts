@@ -65,6 +65,12 @@ const proseField = StateField.define<LazyProse>({
 /** The Work's text in this editor as it reads: the same for every Mod that asks in one version of it. Needs `paragraphs()`. */
 export const proseOf = (state: EditorState): Prose => state.field(proseField).get();
 
+/** `proseOf(state)`, read only when it's called: for a view of the text that may never be asked for (`readerProseOf`). */
+export function proseLater(state: EditorState): () => Prose {
+  const lazy = state.field(proseField);
+  return () => lazy.get();
+}
+
 // ---- The text, line by line ----
 
 /** The text's lines as the editor read them (`readLine`, paragraphs.ts), and which ones the latest edit read again. */

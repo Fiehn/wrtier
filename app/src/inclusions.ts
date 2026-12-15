@@ -547,9 +547,26 @@ export function inclusionsOf(state: EditorState): InclusionView[] {
   return state.field(shownField, false)?.views ?? [];
 }
 
-/** An Inclusion's text written so its Paragraphs end as the including Work's do (`atLine`), for reading it as part of that Work. */
-function readAs(v: InclusionView, atLine: boolean): string {
-  return asParagraphs(v.text, v.paragraphs === "line", atLine);
+/**
+ * An Inclusion as the Work including it reads it: its text written so its Paragraphs end as that
+ * Work's do (`atLine`), then each Annotation printed on it (nested ones after the one they're on)
+ * as the Footnote it prints as. `end`: where its own text ends; `notes`: where each Annotation is,
+ * and whether the including Work made it (`mine`).
+ */
+export function printedInclusion(v: InclusionView, atLine: boolean): { text: string; end: number; notes: { from: number; to: number; mine: boolean }[] } {
+  let text = asParagraphs(v.text, v.paragraphs === "line", atLine);
+  const end = text.length;
+  const notes: { from: number; to: number; mine: boolean }[] = [];
+  const walk = (list: NoteShown[]) => {
+    for (const n of list) {
+      const printed = `\n#footnote[${n.body}]`;
+      notes.push({ from: text.length, to: text.length + printed.length, mine: n.mine });
+      text += printed;
+      walk(n.notes);
+    }
+  };
+  walk(v.annotations);
+  return { text, end, notes };
 }
 
 /**
@@ -568,34 +585,33 @@ export type Reader = { text: string; pieces: ReaderPiece[]; paragraphs: Paragrap
  * it, as the Footnotes they print as.
  */
 export function readerOf(state: EditorState, from = 0, to = state.doc.length): Reader {
-  const views = inclusionsOf(state).filter((v) => v.at >= from && v.at < to && !v.missing).sort((a, b) => a.at - b.at);
-  const atLine = atEveryLine(state);
+  return readerOfText(state.doc, inclusionsOf(state), atEveryLine(state), from, to);
+}
+
+/** `readerOf` for a text with Inclusions `shown`, its Paragraphs ending at every line ending if `atLine`. */
+export function readerOfText(doc: Text, shown: readonly InclusionView[], atLine: boolean, from = 0, to = doc.length): Reader {
+  const views = shown.filter((v) => v.at >= from && v.at < to && !v.missing).sort((a, b) => a.at - b.at);
   let text = "";
   const pieces: ReaderPiece[] = [];
   const own = (a: number, b: number) => {
     // An Inclusion's character not shown (missing, or not yet known) is left out.
     let at = a;
-    for (const part of state.doc.sliceString(a, b).split(INCLUSION)) {
+    for (const part of doc.sliceString(a, b).split(INCLUSION)) {
       if (part) pieces.push({ from: text.length, to: text.length + part.length, at, inclusion: null });
       text += part;
       at += part.length + 1;
     }
   };
-  const shown = (s: string, v: InclusionView, mine = false) => {
+  const put = (s: string, v: InclusionView, mine = false) => {
     if (s) pieces.push({ from: text.length, to: text.length + s.length, at: v.at, inclusion: { work: v.work, label: v.label }, ...(mine ? { mine } : {}) });
     text += s;
   };
   let at = from;
   for (const v of views) {
     own(at, v.at);
-    shown(readAs(v, atLine), v);
-    const walk = (list: NoteShown[]) => {
-      for (const n of list) {
-        shown(`\n#footnote[${n.body}]`, v, n.mine);
-        walk(n.notes);
-      }
-    };
-    walk(v.annotations);
+    const printed = printedInclusion(v, atLine);
+    put(printed.text.slice(0, printed.end), v);
+    for (const n of printed.notes) put(printed.text.slice(n.from, n.to), v, n.mine);
     at = v.at + 1;
   }
   own(at, to);

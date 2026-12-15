@@ -128,9 +128,10 @@ describe("Find and replace", () => {
 
 import { includedNoteCount, includedNotes, findAnnotation } from "./footnotes";
 import type { NoteShown } from "./bindings/NoteShown";
-import { INCLUSION, readerOf, setInclusions } from "./inclusions";
+import { INCLUSION, setInclusions } from "./inclusions";
 import type { InclusionView } from "./bindings/InclusionView";
-import { CountedWork } from "./countline";
+import { paragraphs } from "./paragraphview";
+import { readerProse, readerProseOf } from "./readerprose";
 import { replacedAnnotations } from "./find";
 import { noteRows } from "./footnotespanel";
 
@@ -171,9 +172,9 @@ describe("notes printed in an Inclusion", () => {
 
   it("are counted: the Work's own Annotations as its words, another Work's as included", () => {
     const doc = `Mine.\n${INCLUSION}`;
-    const state = withInclusion(doc, "Their text.", [note("a", 5, "Two words", true), note("t", 11, "Three more words", false)]);
-    const counted = new CountedWork(readerOf(state));
-    expect(counted.all.words).toBe(1 + 2 + 2 + 3);
+    const state = withInclusion(doc, "Their text.", [note("a", 5, "Two words", true), note("t", 11, "Three more words", false)], [paragraphs(false), readerProse()]);
+    const counted = readerProseOf(state);
+    expect(counted.counts().words).toBe(1 + 2 + 2 + 3);
     expect(counted.included).toBe(2 + 3); // "Their text." and the other Work's Annotation
   });
 

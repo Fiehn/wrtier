@@ -1156,12 +1156,12 @@ impl Vault {
         })?;
         let work = self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?;
         header.images = images::image_files(&mut self.pictures, self.device, &work.db, &work.doc, None, &shown);
-        Ok((TypstBody::of(&work.doc, &inclusions::into_inclusions(shown)), header))
+        Ok((TypstBody::of(&work.doc, &inclusions::inclusions(&shown)), header))
     }
 
     /// The pictures a compile of `doc` (the Work `id` at a Milestone, or not open) can use:
     /// those it had, with the Work as it is now standing in for any that are gone.
-    fn image_files_of(&mut self, id: &str, doc: &Doc, shown: &[inclusions::Shown]) -> crate::images::Files {
+    fn image_files_of(&mut self, id: &str, doc: &Doc, shown: &[std::sync::Arc<inclusions::Shown>]) -> crate::images::Files {
         let Ok((db, _)) = self.paths(id) else { return crate::images::Files::default() };
         let key = self.current_id(id);
         match self.works.get(&key) {
@@ -1249,7 +1249,7 @@ impl Vault {
         let shown = self.shown_in_doc(&doc);
         let mut header = preamble::header(&doc, uses, look);
         header.images = self.image_files_of(id, &doc, &shown);
-        let body = TypstBody::build(Text::committed(&doc), &inclusions::into_inclusions(shown), &How::default());
+        let body = TypstBody::build(Text::committed(&doc), &inclusions::inclusions(&shown), &How::default());
         Ok((body, header))
     }
 
@@ -1264,7 +1264,7 @@ impl Vault {
         let shown = self.shown_in_doc(&doc);
         header.images = self.image_files_of(id, &doc, &shown);
         let missing: Vec<String> = shown.iter().filter_map(|s| s.missing.as_ref().map(|m| format!("{}: {m}", s.label))).collect();
-        let body = TypstBody::build(Text::committed(&doc), &inclusions::into_inclusions(shown), &How::default());
+        let body = TypstBody::build(Text::committed(&doc), &inclusions::inclusions(&shown), &How::default());
         let (db, _) = self.paths(id)?;
         let ident = storage::identity(&db).map_err(err)?.unwrap_or_else(|| id.to_string());
         Ok(ExportInput { body, comments: Vec::new(), header, preamble: Preamble::of(&doc), made, date_ms, ident, missing })
@@ -1334,7 +1334,7 @@ impl Vault {
         };
         let missing: Vec<String> = shown.iter().filter_map(|s| s.missing.as_ref().map(|m| format!("{}: {m}", s.label))).collect();
         let body = TypstBody::build(text, &inclusions::inclusions(&shown), &How::default());
-        let comments = if look.comments { self.comments_for_export(&body, shown, own) } else { Vec::new() };
+        let comments = if look.comments { self.comments_for_export(&body, &shown, own) } else { Vec::new() };
         let date_ms = storage::read_all(&db).map_err(err)?.iter().map(|c| c.hlc.0).max().unwrap_or(0);
         let ident = storage::identity(&db).map_err(err)?.unwrap_or_else(|| id.to_string());
         Ok(ExportInput { body, comments, header, preamble, made, date_ms, ident, missing })
@@ -1359,19 +1359,21 @@ impl Vault {
 
     /// The Work's own Comments (`own`, in its text) and the open ones on the text it includes,
     /// placed in its Typst body (see `inclusions::comments_in_body`).
-    fn comments_for_export(&self, body: &TypstBody, mut shown: Vec<inclusions::Shown>, own: Vec<crate::work::CommentHighlight>) -> Vec<(crate::work::CommentHighlight, Vec<std::ops::Range<usize>>)> {
-        for s in &mut shown {
-            let author = s.author.clone();
+    fn comments_for_export(&self, body: &TypstBody, shown: &[std::sync::Arc<inclusions::Shown>], own: Vec<crate::work::CommentHighlight>) -> Vec<(crate::work::CommentHighlight, Vec<std::ops::Range<usize>>)> {
+        // Copies, with names: the Inclusions themselves may be kept (see `ShownCache`).
+        let included = shown.iter().map(|s| {
             // A Work comment belongs to its own Work only.
-            s.comments.retain(|m| !m.resolved && !m.on_work && !m.ranges.is_empty());
-            for highlight in &mut s.comments {
-                (highlight.name, highlight.colour) = self.included_sender(&author, &highlight.sender);
+            let comments = s.comments.iter().filter(|m| !m.resolved && !m.on_work && !m.ranges.is_empty()).map(|m| {
+                let mut highlight = m.clone();
+                (highlight.name, highlight.colour) = self.included_sender(&s.author, &highlight.sender);
                 for reply in &mut highlight.replies {
-                    (reply.name, reply.colour) = self.included_sender(&author, &reply.sender);
+                    (reply.name, reply.colour) = self.included_sender(&s.author, &reply.sender);
                 }
-            }
-        }
-        inclusions::comments_in_body(body, &shown, own)
+                highlight
+            }).collect();
+            (&**s, comments)
+        }).collect();
+        inclusions::comments_in_body(body, included, own)
     }
 
     /// The Style update notice of every open Work, as the library is now.

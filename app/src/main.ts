@@ -1047,7 +1047,7 @@ const chapterList = new ChapterList($("chapters"), $("chapters-list"), $("chapte
 // ---- The word and character count (a Mod) ----
 
 const countLine = new CountLine($("counts"), {
-  readerOf: (id) => tabs.readerOf(id),
+  readerProseOf: (id) => tabs.readerProseOf(id),
   selectionOf: (id) => tabs.selectionOf(id),
 });
 

@@ -2,11 +2,14 @@
 // Marks. English Works only. The interface reads the text (grammar.ts); Rust runs Harper
 // (grammar.rs), which loads the first time a Work with this Mod asks, and never before.
 //
-// Each look sends Rust only the passages it hasn't asked about yet, a few dozen at a time, and
-// keeps the answers for as long as the Work still has those passages. A rule's Marks follow its
-// setting, as "grammar.rule.<rule>" for one Work (and for new Works): "off" (not checked), "on"
-// (checked, though off by default), or unset (as by default). Rules are Harper's own names ("AnA"),
-// and our own CommaSplice (comma_splice.rs); Harper's SpellCheck is never on, since the Spellchecker spells.
+// Each look sends Rust only the passages no Work has asked about yet, a few dozen at a time. The
+// answers are kept once for every Work and editor (`GrammarAnswers`), by the kind of English and
+// the passage's text, for as long as an open Work has the passage. Harper is asked with every rule
+// on, so a passage is checked once whatever the Works switch. A rule's Marks follow its setting,
+// as "grammar.rule.<rule>" for one Work (and for new Works): "off" (its Marks dropped), "on"
+// (shown, though off by default), or unset (as by default), and switching one asks Harper nothing.
+// Rules are Harper's own names ("AnA"), and our own CommaSplice (comma_splice.rs); Harper's
+// SpellCheck is never on, since the Spellchecker spells.
 
 import type { Extension } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
@@ -109,8 +112,7 @@ export class GrammarAnswers {
 }
 
 /** The answers' key: Harper checks a passage as a kind of English (grammar.rs `dialect`), so Works in the same kind share it. */
-const keyOf = (language: string, text: string) => `${dialectOf(language)}
-${text}`;
+const keyOf = (language: string, text: string) => `${dialectOf(language)}\n${text}`;
 
 /** Every editor's. */
 const shared = new GrammarAnswers();
@@ -123,6 +125,7 @@ export function grammarChecker(ctx: ModContext, answers: GrammarAnswers = shared
   const off = new Set(rulesOff(ctx.settings.work));
   /** This editor part, while an editor has it: what keeps its passages from being forgotten. */
   const editor = {};
+  let closed = false;
 
   return [
     markSources.of({
@@ -133,12 +136,18 @@ export function grammarChecker(ctx: ModContext, answers: GrammarAnswers = shared
           .map((passage) => ({ passage, text: passage.read("running").line().text }))
           .filter((s) => /\p{L}/u.test(s.text));
         const texts = sent.map((s) => s.text);
-        answers.has(editor, language, texts);
+        if (!closed) answers.has(editor, language, texts);
         await answers.ask(language, texts);
         return sent.flatMap((s) => marksFrom(s.passage, (answers.get(language, s.text) ?? []).filter((f) => !off.has(f.rule)), GRAMMAR));
       },
     }),
-    ViewPlugin.define(() => ({ destroy: () => answers.closed(editor) })),
+    // Its editor closed, or its part made again (the settings changed): its passages are kept no longer for it.
+    ViewPlugin.define(() => ({
+      destroy: () => {
+        closed = true;
+        answers.closed(editor);
+      },
+    })),
   ];
 }
 

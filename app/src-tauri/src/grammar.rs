@@ -300,7 +300,7 @@ mod tests {
             ("OxfordComma", "She bought apples, pears and plums."),
             ("BoringWords", "It was a very interesting book."),
             ("Excellent", "The dinner was very good."),
-            ("SentenceCapitalization", "She left early. he stayed behind."),
+            ("SentenceCapitalization", "It rained all day. the sun never came out."),
         ] {
             let found = check(&mut grammar, "en-GB", &format!("{text} I will recieve teh letter tomorow."));
             assert!(rules(&found).contains(&rule), "{rule} in {text:?}: {found:?}");

@@ -114,7 +114,7 @@ pub fn on_note(ann: &Ann, all: &[Ann], at: usize, depth: usize) -> Vec<NoteShown
 }
 
 /// Every Annotation shown in some Inclusions (those on Annotations too), flattened.
-pub fn every_note(shown: &[Shown]) -> Vec<&NoteShown> {
+pub fn every_note<S: std::borrow::Borrow<Shown>>(shown: &[S]) -> Vec<&NoteShown> {
     fn walk<'a>(notes: &'a [NoteShown], out: &mut Vec<&'a NoteShown>) {
         for n in notes {
             out.push(n);
@@ -123,7 +123,7 @@ pub fn every_note(shown: &[Shown]) -> Vec<&NoteShown> {
     }
     let mut out = Vec::new();
     for s in shown {
-        walk(&s.notes, &mut out);
+        walk(&s.borrow().notes, &mut out);
     }
     out
 }
@@ -232,7 +232,7 @@ impl Vault {
         let located = index.get(&work).cloned().ok_or("The Work it's on can't be found.")?;
         let shelf = self.shelf();
         let pieces = {
-            let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded: false };
+            let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded: false, read: Default::default() };
             let doc = ctx.doc(&located, None)?;
             doc.pieces_at(b + from - p, to - from)
         };

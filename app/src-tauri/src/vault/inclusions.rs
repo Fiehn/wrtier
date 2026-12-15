@@ -798,6 +798,106 @@ fn views_of<'a, S: Borrow<Shown>>(text: &str, ids: &[Option<CharId>], shown: &'a
     out
 }
 
+/// What `shown_in` worked out for one open Work, kept while its tab is open (it goes with the
+/// `OpenWork`): the editor asks for the Inclusions every few seconds, and the Page preview and
+/// many commands ask too, while what they show rarely changes. Each Inclusion is kept with what
+/// it was worked out from (`Sources`); asking again checks only that, and works out again only
+/// the Inclusions whose sources changed.
+#[derive(Default)]
+pub struct ShownCache {
+    /// As the included Works are now, by Inclusion character.
+    now: HashMap<CharId, Entry>,
+    /// At the versions the Work recorded, by Inclusion character.
+    recorded: HashMap<CharId, Entry>,
+}
+
+impl ShownCache {
+    fn mode(&mut self, recorded: bool) -> &mut HashMap<CharId, Entry> {
+        if recorded { &mut self.recorded } else { &mut self.now }
+    }
+}
+
+/// One Inclusion, worked out, with what it was worked out from.
+struct Entry {
+    shown: Arc<Shown>,
+    sources: Sources,
+}
+
+/// What an Inclusion was worked out from: while none of it changed, nor did the Inclusion.
+struct Sources {
+    including: Including,
+    /// A hash of the including Work's Annotations that can print in it.
+    annotations: u64,
+    /// The Style library's generation, if an Inclusion in it (or in one it includes) has
+    /// Styles of its own.
+    library: Option<u64>,
+    read: Read,
+}
+
+impl Sources {
+    /// Is everything it was worked out from still the same?
+    fn hold(&self, including: &Including, around: &Around, library: u64, index: &Index, works: &HashMap<String, OpenWork>) -> bool {
+        self.including == *including
+            && self.library.is_none_or(|was| was == library)
+            && self.read.found.iter().all(|(work, was)| index.get(work) == was.as_ref())
+            && self.read.docs.iter().all(|(db, was)| Source::now(works, db) == *was)
+            && around.hash_for(&self.read) == self.annotations
+    }
+}
+
+/// What the including Work says about one of its Inclusions.
+#[derive(PartialEq)]
+struct Including {
+    /// Its record: what it includes, and its own Styles.
+    record: Vec<(String, String)>,
+    /// The version of the included Work recorded (shown at the versions recorded only).
+    version: Option<String>,
+    /// Its own Styles, as they'd be used.
+    styles: Vec<Option<String>>,
+    /// The including Work's author (a whole Work's heading names a different one) and ID.
+    author: String,
+    me: Option<String>,
+}
+
+impl Including {
+    fn of(doc: &Doc, at: CharId, recorded: bool, shelf: &Shelf, around: &Around) -> Including {
+        let target = Target::of(doc, at);
+        let version = target.as_ref().filter(|_| recorded)
+            .and_then(|t| doc.field(&included_record(&t.work), "version")).map(str::to_string);
+        let mode = if recorded { Version::Recorded } else { Version::Library };
+        let styles = target.iter().flat_map(|t| &t.styles)
+            .map(|style| preamble::find(doc, shelf, mode, Kind::Style, style).map(|used| used.content))
+            .collect();
+        Including { record: doc.fields_of(&inclusion_record(at)), version, styles, author: around.author.clone(), me: around.me.clone() }
+    }
+}
+
+/// What every Inclusion of an open Work is worked out in, read from it once per asking.
+struct Around {
+    /// Its ID, if it has one yet.
+    me: Option<String>,
+    author: String,
+    /// Its Annotations.
+    notes: Vec<Ann>,
+}
+
+impl Around {
+    fn of(doc: &Doc, me: Option<&str>) -> Around {
+        Around { me: me.map(str::to_string), author: Preamble::of(doc).author, notes: annotations_of(doc, me.unwrap_or_default()) }
+    }
+
+    /// A hash of the Annotations that can print in an Inclusion that read `read`: those on the
+    /// Works it shows (or on their Annotations), and those on this Work's own.
+    fn hash_for(&self, read: &Read) -> u64 {
+        let me = self.me.as_deref().unwrap_or_default();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for ann in self.notes.iter().filter(|a| a.note.work == me || read.found.iter().any(|(work, _)| *work == a.note.work)) {
+            (&ann.id, &ann.note.work, &ann.note.pieces, &ann.note.on, &ann.note.quote, &ann.note.body).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
 impl Vault {
     /// A `.db`'s Work ID (`storage::identity`), read once and kept while the file is unchanged.
     /// A different Work can come to have the same path (one renamed away, another made or moved
@@ -851,37 +951,74 @@ impl Vault {
     }
 
     /// The Inclusions of an open Work, worked out. `recorded`: at the versions it recorded.
-    pub(super) fn shown_in(&mut self, id: &str, recorded: bool) -> Result<Vec<Shown>, String> {
+    /// What was worked out is kept with the Work (see `ShownCache`): asking again works out
+    /// only the Inclusions whose sources changed, and gives the others as they were.
+    pub(super) fn shown_in(&mut self, id: &str, recorded: bool) -> Result<Vec<Arc<Shown>>, String> {
         let id = self.current_id(id);
-        let work = self.works.get(&id).ok_or_else(|| format!("{id} isn't open."))?;
+        let work = self.works.get_mut(&id).ok_or_else(|| format!("{id} isn't open."))?;
+        let inclusions = work.doc.inclusions();
+        let mut kept = std::mem::take(work.shown.mode(recorded));
         // Most Works include nothing: then the Vault isn't looked through at all.
-        if work.doc.inclusions().is_empty() {
+        if inclusions.is_empty() {
             return Ok(Vec::new());
         }
         let index = self.work_index();
         let shelf = self.shelf();
+        let library = self.shelves.generation();
         let work = &self.works[&id];
-        let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded };
-        let mut stack = work.identity().map(|i| vec![i.to_string()]).unwrap_or_default();
-        Ok(expand(&mut ctx, &work.doc, &mut stack))
+        let around = Around::of(&work.doc, work.identity());
+        let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded, read: Read::default() };
+        let mut out = Vec::with_capacity(inclusions.len());
+        let mut keep = HashMap::new();
+        for (at, position) in inclusions {
+            let including = Including::of(&work.doc, at, recorded, &shelf, &around);
+            let still = kept.remove(&at).filter(|e| e.sources.hold(&including, &around, library, &index, &self.works));
+            let entry = match still {
+                Some(mut entry) => {
+                    // Typing in the including Work moves it, and changes nothing else.
+                    if entry.shown.index != position {
+                        Arc::make_mut(&mut entry.shown).index = position;
+                    }
+                    entry
+                }
+                None => {
+                    let mut stack: Vec<String> = around.me.iter().cloned().collect();
+                    let shown = Arc::new(shown(&mut ctx, &work.doc, at, position, &mut stack, &around.notes));
+                    let read = std::mem::take(&mut ctx.read);
+                    let sources = Sources {
+                        annotations: around.hash_for(&read), library: read.styled.then_some(library), including, read,
+                    };
+                    Entry { shown, sources }
+                }
+            };
+            out.push(entry.shown.clone());
+            if !entry.sources.read.passing {
+                keep.insert(at, entry);
+            }
+        }
+        drop(ctx);
+        if let Some(work) = self.works.get_mut(&id) {
+            *work.shown.mode(recorded) = keep;
+        }
+        Ok(out)
     }
 
     /// The Inclusions of a Work that isn't open (or of a Work as it was at a Milestone),
-    /// worked out at the versions it recorded.
-    pub(super) fn shown_in_doc(&mut self, doc: &Doc) -> Vec<Shown> {
+    /// worked out at the versions it recorded. Nothing is kept: each call works them out.
+    pub(super) fn shown_in_doc(&mut self, doc: &Doc) -> Vec<Arc<Shown>> {
         self.shown_in_doc_as(doc, true)
     }
 
     /// `shown_in_doc`, as the included Works are now (`recorded` false) or as recorded.
-    fn shown_in_doc_as(&mut self, doc: &Doc, recorded: bool) -> Vec<Shown> {
+    fn shown_in_doc_as(&mut self, doc: &Doc, recorded: bool) -> Vec<Arc<Shown>> {
         if doc.inclusions().is_empty() {
             return Vec::new();
         }
         let index = self.work_index();
         let shelf = self.shelf();
         let identity = doc.field(storage::WORK_RECORD, storage::WORK_ID_FIELD).map(str::to_string);
-        let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded };
-        expand(&mut ctx, doc, &mut identity.into_iter().collect())
+        let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded, read: Read::default() };
+        expand(&mut ctx, doc, &mut identity.into_iter().collect()).into_iter().map(Arc::new).collect()
     }
 
     /// `record_inclusions`, for a Work that isn't open: the Changes, to be saved by the caller.
@@ -935,22 +1072,21 @@ impl Vault {
 
     /// The Inclusions of an open Work, for the editor.
     pub fn inclusions(&mut self, id: &str) -> Result<Vec<InclusionView>, String> {
-        let mut shown = self.shown_in(id, false)?;
-        for s in &mut shown {
-            let author = &s.author;
-            for highlight in &mut s.comments {
-                (highlight.name, highlight.colour) = self.included_sender(author, &highlight.sender);
+        let shown = self.shown_in(id, false)?;
+        let work = self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?;
+        let me = work.identity().unwrap_or_default().to_string();
+        let mut views = views_of(&work.text(), &work.doc.text_inclusions(), &shown);
+        // The names go into the views, which are copies: never into what's kept.
+        for (view, s) in &mut views {
+            for highlight in &mut view.comments {
+                (highlight.name, highlight.colour) = self.included_sender(&s.author, &highlight.sender);
                 for reply in &mut highlight.replies {
-                    (reply.name, reply.colour) = self.included_sender(author, &reply.sender);
+                    (reply.name, reply.colour) = self.included_sender(&s.author, &reply.sender);
                 }
             }
+            self.name_owners(&mut view.annotations, &me);
         }
-        let me = self.works.get(&self.current_id(id)).and_then(|w| w.identity()).unwrap_or_default().to_string();
-        for s in &mut shown {
-            self.name_owners(&mut s.notes, &me);
-        }
-        let work = self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?;
-        Ok(views(&work.text(), &work.doc.text_inclusions(), &shown))
+        Ok(views.into_iter().map(|(view, _)| view).collect())
     }
 
     /// The name and colour of a Comment's sender in an included Work (`author`: its author name).
@@ -1004,7 +1140,7 @@ impl Vault {
         let located = index.get(&target.work).cloned().ok_or("The Work it includes can't be found.")?;
         let shelf = self.shelf();
         let next = {
-            let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded: false };
+            let mut ctx = Ctx { works: &self.works, index: &index, cache: &mut self.included_docs, shelf: &shelf, device: self.device, recorded: false, read: Default::default() };
             let doc = ctx.doc(&located, None)?;
             let chars: Vec<char> = doc.committed_text().chars().collect();
             let start = target.chapter.and_then(|c| doc.index_of_char(c)).ok_or("The Chapter it includes is gone.")?;
@@ -1210,7 +1346,7 @@ pub(super) fn relative_id(base: &Path, db: &Path) -> String {
 /// What an including Work should record now (ADR 0015), where it differs from what it
 /// recorded: the version shown of each Work it includes directly, and the Story elements its
 /// Inclusions use. Returns (record, field, value).
-pub fn unrecorded(doc: &Doc, shown: &[Shown]) -> Vec<(String, String, String)> {
+pub fn unrecorded(doc: &Doc, shown: &[Arc<Shown>]) -> Vec<(String, String, String)> {
     let mut out: Vec<(String, String, String)> = Vec::new();
     for s in shown {
         let (Some(target), Some(version)) = (&s.target, &s.version) else { continue };
@@ -1235,7 +1371,7 @@ pub fn unrecorded(doc: &Doc, shown: &[Shown]) -> Vec<(String, String, String)> {
 }
 
 /// The Story elements the Inclusions use, for a Page preview that shows them as they are now.
-pub fn elements_of(shown: &[Shown]) -> Vec<String> {
+pub fn elements_of(shown: &[Arc<Shown>]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for name in shown.iter().flat_map(|s| &s.elements) {
         if !out.contains(name) {
@@ -1362,6 +1498,144 @@ mod tests {
             let again = v.shown_in("Collected", recorded).unwrap();
             assert_eq!(kept(&first, &again), [true], "recorded: {recorded}");
         }
+    }
+
+    #[test]
+    fn typing_and_deleting_in_the_including_work_works_out_no_inclusion_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        v.edit("Collected", vec![typing(0, "Note. ")], 12_000).unwrap(); // records the version shown
+        v.tick(20_000); // the burst closes
+        let generations = |shown: &[Arc<Shown>]| shown.iter().map(|s| s.generation).collect::<Vec<_>>();
+        let (now, recorded) = (v.shown_in("Collected", false).unwrap(), v.shown_in("Collected", true).unwrap());
+        let built = wrtier::typst_body::built();
+        // "Note. My introduction.": typed before it, a delete in it, more typing.
+        v.edit("Collected", vec![typing(0, "More. ")], 21_000).unwrap();
+        v.edit("Collected", vec![Op::Delete { from: 15, to: 17, origin: Origin::Input }], 21_100).unwrap();
+        v.edit("Collected", vec![typing(0, "x")], 21_200).unwrap();
+        let (now_after, recorded_after) = (v.shown_in("Collected", false).unwrap(), v.shown_in("Collected", true).unwrap());
+        v.inclusions("Collected").unwrap();
+        assert_eq!(wrtier::typst_body::built(), built, "nothing was worked out again");
+        assert_eq!((generations(&now_after), generations(&recorded_after)), (generations(&now), generations(&recorded)));
+        // Each where its character is now.
+        let position = v.works["Collected"].doc.inclusions()[0].1;
+        assert_ne!(position, now[0].index);
+        assert_eq!((now_after[0].index, recorded_after[0].index), (position, position));
+    }
+
+    /// `collected`, with "Sun" included too, before the introduction: Sun's Inclusion first,
+    /// then Rain's (at 20).
+    fn two_stories(dir: &Path) -> Vault {
+        let mut v = collected(dir);
+        v.create_work("Sun", 12_000).unwrap();
+        v.edit("Sun", vec![typing(0, "It was sunny.")], 12_100).unwrap();
+        v.close_work("Sun", 12_200);
+        include(&mut v, "Collected", 0, "Sun", None, 13_000);
+        v.edit("Collected", vec![typing(1, "\n")], 13_100).unwrap(); // records the versions shown
+        v.tick(20_000);
+        v
+    }
+
+    #[test]
+    fn an_edit_in_an_included_work_open_in_another_tab_works_out_only_its_inclusion_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = two_stories(dir.path());
+        v.open_work("Rain", 21_000).unwrap();
+        let before = v.shown_in("Collected", false).unwrap();
+        v.edit("Rain", vec![typing(RAIN.len(), " The end.")], 21_100).unwrap();
+        v.tick(30_000); // the burst closes
+        let after = v.shown_in("Collected", false).unwrap();
+        assert_eq!(kept(&before, &after), [true, false]);
+        assert!(after[1].plain.ends_with("The end."), "{}", after[1].plain);
+    }
+
+    #[test]
+    fn an_included_work_changed_in_its_file_works_out_only_its_inclusion_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = two_stories(dir.path());
+        let before = v.shown_in("Collected", false).unwrap();
+        // Another Device's edit arrives in Rain's file.
+        let crate::vault::Opened::Vault(mut other) = Vault::open(dir.path(), wrtier::ids::DeviceId(2), false, &dir.path().join(".other")).unwrap() else { panic!() };
+        other.open_work("Rain", 21_000).unwrap();
+        other.edit("Rain", vec![typing(RAIN.len(), " Elsewhere.")], 21_100).unwrap();
+        other.close_work("Rain", 21_200);
+        let after = v.shown_in("Collected", false).unwrap();
+        assert_eq!(kept(&before, &after), [true, false]);
+        assert!(after[1].plain.ends_with("Elsewhere."), "{}", after[1].plain);
+    }
+
+    #[test]
+    fn an_edit_in_a_work_included_two_deep_works_out_only_the_inclusion_it_is_in_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = two_stories(dir.path());
+        v.close_work("Collected", 21_000);
+        // "Book" includes "Sun", and "Collected", which includes "Rain".
+        v.create_work("Book", 22_000).unwrap();
+        v.edit("Book", vec![typing(0, "Editors.\n\n")], 22_100).unwrap();
+        v.tick(30_000);
+        include(&mut v, "Book", 10, "Collected", None, 31_000);
+        include(&mut v, "Book", 0, "Sun", None, 31_100);
+        v.open_work("Rain", 32_000).unwrap();
+        let before = v.shown_in("Book", false).unwrap();
+        v.edit("Rain", vec![typing(RAIN.len(), " The end.")], 32_100).unwrap();
+        v.tick(40_000);
+        let after = v.shown_in("Book", false).unwrap();
+        assert_eq!(kept(&before, &after), [true, false]);
+        assert!(after[1].plain.ends_with("The end."), "{}", after[1].plain);
+    }
+
+    #[test]
+    fn an_annotation_made_or_changed_works_out_only_the_inclusion_it_prints_in_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = two_stories(dir.path());
+        let before = v.shown_in("Collected", false).unwrap();
+        let from = RAIN.find("rain had").unwrap();
+        let ann = v.annotate("Collected", 20, from, from + 8, "New.", 21_000).unwrap();
+        let made = v.shown_in("Collected", false).unwrap();
+        assert_eq!(kept(&before, &made), [true, false]);
+        assert_eq!(made[1].notes[0].body, "New.");
+        v.set_annotation_body("Collected", &ann, "Changed.", 22_000).unwrap();
+        let changed = v.shown_in("Collected", false).unwrap();
+        assert_eq!(kept(&made, &changed), [true, false]);
+        assert_eq!(changed[1].notes[0].body, "Changed.");
+    }
+
+    #[test]
+    fn a_style_library_change_works_out_only_the_inclusions_with_styles_of_their_own_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = two_stories(dir.path());
+        v.set_inclusion_styles("Collected", 20, &["Book text".into()], 21_000).unwrap();
+        let before = v.shown_in("Collected", false).unwrap();
+        std::fs::write(dir.path().join("styles/Mine.typ"), "// Style: Mine\n").unwrap();
+        assert!(v.library_changed());
+        let after = v.shown_in("Collected", false).unwrap();
+        assert_eq!(kept(&before, &after), [true, false]);
+    }
+
+    #[test]
+    fn a_work_trashed_or_renamed_works_out_only_its_inclusion_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = two_stories(dir.path());
+        let before = v.shown_in("Collected", false).unwrap();
+        v.trash_work("Sun", 21_000).unwrap();
+        let trashed = v.shown_in("Collected", false).unwrap();
+        assert_eq!(kept(&before, &trashed), [false, true]);
+        assert_eq!(trashed[0].missing.as_deref(), Some("Sun is in the trash."));
+        v.rename_work("Rain", "Showers").unwrap();
+        let renamed = v.shown_in("Collected", false).unwrap();
+        assert_eq!(kept(&trashed, &renamed), [true, false]);
+        assert_eq!(renamed[1].name.as_deref(), Some("Showers"));
+    }
+
+    #[test]
+    fn closing_the_work_lets_go_of_its_inclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = collected(dir.path());
+        let before = [v.shown_in("Collected", false).unwrap(), v.shown_in("Collected", true).unwrap()];
+        v.close_work("Collected", 12_000);
+        v.open_work("Collected", 13_000).unwrap();
+        let after = [v.shown_in("Collected", false).unwrap(), v.shown_in("Collected", true).unwrap()];
+        assert_eq!((kept(&before[0], &after[0]), kept(&before[1], &after[1])), (vec![false], vec![false]));
     }
 
     #[test]

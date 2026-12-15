@@ -1,7 +1,9 @@
 // A generated novel, for the tests that measure reading a Work of a novel's length: Chapters, each
 // of Paragraphs ending at every line ending (the Vault's default), some with a Gap before them,
-// dialogue, emphasis, and Footnotes, nested ones too. The same options always make the same text,
-// so nothing large is kept in the repository. Only tests import it.
+// dialogue, emphasis, Footnotes, nested ones too, and Inclusions' characters if asked for. The same
+// options always make the same text, so nothing large is kept in the repository. Only tests import it.
+
+import { INCLUSION } from "./inclusions";
 
 /** What a generated novel is like. Every field has a default; the same options make the same text. */
 export type NovelOptions = {
@@ -11,6 +13,8 @@ export type NovelOptions = {
   wordsPerChapter?: number;
   /** Where the random choices start (default 1). */
   seed?: number;
+  /** How many Inclusions' characters, each on a line of its own, spread evenly through it (default none). */
+  inclusions?: number;
 };
 
 /** Random numbers from `seed`, the same ones each time: `random(n)` is a whole number from 0 to n - 1. */
@@ -42,11 +46,11 @@ const VERBS = ["said", "asked", "whispered", "called", "answered"];
 
 /**
  * A novel of about `words` Words: `= Chapter n` headings, Paragraphs ending at every line ending,
- * a blank line now and then that is a Gap, and Footnotes in some Paragraphs (a few with a Footnote
- * of their own inside).
+ * a blank line now and then that is a Gap, Footnotes in some Paragraphs (a few with a Footnote
+ * of their own inside), and `inclusions` Inclusions' characters.
  */
 export function novel(options: NovelOptions = {}): string {
-  const { words = 130_000, wordsPerChapter = 4_000, seed = 1 } = options;
+  const { words = 130_000, wordsPerChapter = 4_000, seed = 1, inclusions = 0 } = options;
   const random = seeded(seed);
   let written = 0;
   const pick = <T>(list: readonly T[]) => list[random(list.length)];
@@ -88,12 +92,19 @@ export function novel(options: NovelOptions = {}): string {
     return out.join(" ");
   };
 
+  /** Every how many Words an Inclusion's character comes, and how many are still to come. */
+  const every = words / (inclusions + 1);
+  let included = 0;
   const chapters: string[] = [];
   while (written < words) {
     const lines = [`= Chapter ${chapters.length + 1}`, ""];
     const until = Math.min(words, written + wordsPerChapter);
     while (written < until) {
       if (lines.length > 2 && random(12) === 0) lines.push(""); // a Gap
+      if (included < inclusions && written >= every * (included + 1)) {
+        lines.push(INCLUSION);
+        included++;
+      }
       lines.push(paragraph());
     }
     chapters.push(lines.join("\n"));
