@@ -89,6 +89,7 @@ export class PageZoom {
     private readonly list: HTMLElement,
     private readonly menu: HTMLSelectElement,
     private readonly pages: () => SizedPage[],
+    private readonly laidOut?: () => void,
   ) {
     try {
       this.zoom = readZoom(localStorage.getItem(STORAGE_KEY));
@@ -170,10 +171,11 @@ export class PageZoom {
     this.list.dataset.zoom = typeof this.zoom === "number" ? "percent" : this.zoom;
     if (this.zoom === "width") {
       for (const page of pages) page.el.style.width = "";
-      return;
+    } else {
+      const space = this.space();
+      for (const page of pages) page.el.style.width = `${page.width * scaleOf(this.zoom, page, space)}px`;
     }
-    const space = this.space();
-    for (const page of pages) page.el.style.width = `${page.width * scaleOf(this.zoom, page, space)}px`;
+    this.laidOut?.();
   }
 
   /** The pages were all taken away (another Work, or a Milestone): the next ones start at the top. */

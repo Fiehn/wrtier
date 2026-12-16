@@ -2,8 +2,9 @@
 //
 // It compiles only while it's in view, about 300 ms after the last edit, from the text as Rust
 // has it (the open typing burst included). Each page comes as its own SVG, and only pages in
-// view whose content changed are drawn again. When the Work doesn't compile, the last pages
-// that did stay, faded, under a bar with the first error.
+// view whose content changed are drawn again. Pages more than about three screens from the
+// view forget their picture (its URL revoked) and draw it again as they come near. When the
+// Work doesn't compile, the last pages that did stay, faded, under a bar with the first error.
 
 import { backend } from "./backend";
 import type { Compiled } from "./bindings/Compiled";
@@ -32,6 +33,8 @@ const PAUSE_MS = 300;
 const FOLLOW_MS = 120;
 /** How close (in pixels) the cursor's spot may come to the preview's edges before it scrolls. */
 const FOLLOW_MARGIN = 60;
+/** How many screens beyond the view a page keeps its picture. */
+const KEEP_SCREENS = 3;
 
 /**
  * A page in the list. After each compile, a page in view asks Rust whether it changed (sending
@@ -92,7 +95,10 @@ export class PagePreview {
     zoomMenu: HTMLSelectElement,
     private readonly hooks: PreviewHooks,
   ) {
-    this.zoom = new PageZoom(list, zoomMenu, () => this.pages);
+    this.zoom = new PageZoom(list, zoomMenu, () => this.pages, () => {
+      this.freeFar();
+      this.drawInView();
+    });
     this.versionPicker.addEventListener("change", () => {
       this.milestone = this.milestones.find((m) => m.id === this.versionPicker.value) ?? null;
       this.clear();
@@ -117,6 +123,8 @@ export class PagePreview {
       }
       this.drawInView();
     }, { root: this.list, rootMargin: "100% 0px" });
+    // Pages far beyond the view free their picture; the observer above draws them when near.
+    this.list.addEventListener("scroll", () => this.freeFar(), { passive: true });
     this.mark = document.createElement("div");
     this.mark.className = "cursor-mark";
     // A click on a page puts the cursor at that place in the text (not on a Milestone's pages:
@@ -363,6 +371,7 @@ export class PagePreview {
     this.list.dataset.empty = compiled.pages.length === 0 ? (compiled.errors.length ? "error" : "blank") : "";
     this.showBar(compiled);
     this.drawInView();
+    this.freeFar();
     // The pages may have moved under the cursor.
     if (!compiled.stale) this.followSoon(0);
   }
@@ -394,6 +403,34 @@ export class PagePreview {
     this.list.dataset.empty = "";
   }
 
+  /** Is `page` within about three screens of the part of the view on show? */
+  private near(page: Page): boolean {
+    const height = this.list.clientHeight;
+    if (height === 0) return true; // hidden: nothing to measure against
+    const top = this.list.scrollTop;
+    const margin = height * KEEP_SCREENS;
+    const pageTop = page.el.offsetTop;
+    const pageBottom = pageTop + page.el.offsetHeight;
+    return pageBottom >= top - margin && pageTop <= top + height + margin;
+  }
+
+  /** Forgets the pictures of pages more than about three screens from the view; their layout stays. */
+  private freeFar() {
+    if (this.list.clientHeight === 0) return;
+    for (const page of this.pages) {
+      if (page.drawn !== null && !this.near(page)) this.free(page);
+    }
+  }
+
+  /** Revokes a page's picture and forgets its hash, so coming near draws it afresh. */
+  private free(page: Page) {
+    if (page.url) URL.revokeObjectURL(page.url);
+    page.url = null;
+    page.drawn = null;
+    page.checked = -1;
+    page.el.querySelector("img")?.remove();
+  }
+
   /** The Work in front has no pages yet: its compile is on its way. */
   private typesetting() {
     this.list.dataset.empty = this.work ? "typesetting" : "";
@@ -415,6 +452,10 @@ export class PagePreview {
     try {
       const picture = await backend.preview_page({ id: key, page: index, known: page.drawn });
       if (key !== this.key || this.pages[index] !== page) return;
+      if (!this.near(page)) {
+        page.checked = -1;
+        return;
+      }
       page.checked = generation;
       if (picture.svg === null) return; // the same as the one shown
       const url = URL.createObjectURL(new Blob([picture.svg], { type: "image/svg+xml" }));
@@ -434,7 +475,7 @@ export class PagePreview {
     } finally {
       page.drawing = false;
       // Another compile finished while this was on its way: check again against that one.
-      if (this.pages[index] === page && page.checked !== this.generation && this.inView.has(index)) void this.draw(page, index);
+      if (this.pages[index] === page && page.checked !== this.generation && this.inView.has(index) && this.near(page)) void this.draw(page, index);
     }
   }
 

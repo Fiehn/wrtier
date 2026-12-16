@@ -468,6 +468,102 @@ test("coming back to a Work's tab shows Typesetting until its pages have compile
   await expect(list.locator(".page img")).not.toHaveCount(0);
 });
 
+test("the Page preview frees pictures of pages far from the view and draws them again on the way back", async ({ page }) => {
+  const total = 60;
+  await seed(page, (vault) => {
+    vault.pages = Array.from({ length: 60 }, () => ({ width: 420, height: 595 }));
+  });
+  await page.goto("/");
+  await expect(line(page, "She walked home.")).toBeVisible();
+  await page.getByRole("button", { name: "Show the panel" }).click();
+  await page.locator("#panel-tab-pages").click();
+  const list = page.locator("#preview-pages");
+  await expect(list.locator(".page")).toHaveCount(total);
+  const first = list.locator(".page").first();
+  await expect(first.locator("img")).toHaveCount(1);
+  const layout = () => list.evaluate((el) => {
+    const page = el.querySelector<HTMLElement>(".page")!;
+    return { scrollHeight: el.scrollHeight, width: page.offsetWidth, height: page.offsetHeight };
+  });
+  const before = await layout();
+  const firstSrc = await first.locator("img").getAttribute("src");
+
+  // Scroll through every page, a screen at a time, letting each be drawn as it comes near.
+  const step = await list.evaluate((el) => Math.max(1, Math.floor(el.clientHeight * 0.75)));
+  for (let top = 0; top < before.scrollHeight; top += step) {
+    await list.evaluate((el, top) => { el.scrollTop = top; }, top);
+    await page.waitForTimeout(40);
+  }
+  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect.poll(() => onBackend(page, (b) => new Set(b.calls("preview_page").map((c) => c.page)).size), { timeout: 15000 }).toBe(total);
+  await expect(list.locator('.page[data-page="59"] img')).toHaveCount(1);
+  const count = () => list.evaluate((el) => {
+    const pages = Array.from(el.querySelectorAll<HTMLElement>(".page"));
+    const hasPicture = (page: HTMLElement) => {
+      const img = page.querySelector("img");
+      return !!img && (img.getAttribute("src") ?? "") !== "";
+    };
+    const top = el.scrollTop;
+    const bottom = top + el.clientHeight;
+    const margin = el.clientHeight * 3;
+    let far = 0;
+    for (const page of pages) {
+      if (!hasPicture(page)) continue;
+      const pageTop = page.offsetTop;
+      const pageBottom = pageTop + page.offsetHeight;
+      if (pageBottom < top - margin || pageTop > bottom + margin) far++;
+    }
+    return { kept: pages.filter(hasPicture).length, far };
+  });
+  const after = await count();
+  console.log(`PICTURES: ${after.kept} of ${total} kept; ${after.far} are more than three screens away`);
+  expect(after.far, `${after.far} of ${after.kept} kept pictures are more than three screens away (${after.kept} of ${total} kept)`).toBe(0);
+  expect(after.kept).toBeGreaterThan(0);
+  await expect(first.locator("img")).toHaveCount(0);
+
+  // Scrolling back draws the first page again, without changing the layout or the scroll position.
+  await list.evaluate((el) => { el.scrollTop = 0; });
+  await expect(first.locator("img")).toHaveCount(1);
+  await expect(first.locator("img")).toHaveAttribute("src", /^blob:/);
+  expect(await first.locator("img").getAttribute("src")).not.toBe(firstSrc);
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
+  expect(await layout()).toEqual(before);
+});
+
+test("a far page the cursor jumps to is drawn, and clicking it leads back to the text", async ({ page }) => {
+  await seed(page, (vault) => {
+    vault.pages = Array.from({ length: 60 }, () => ({ width: 420, height: 595 }));
+  });
+  await page.goto("/");
+  await expect(line(page, "She walked home.")).toBeVisible();
+  await page.getByRole("button", { name: "Show the panel" }).click();
+  await page.locator("#panel-tab-pages").click();
+  const list = page.locator("#preview-pages");
+  await expect(list.locator(".page")).toHaveCount(60);
+  await expect(list.locator(".page").first().locator("img")).toHaveCount(1);
+  await onBackend(page, (b) => {
+    b.handle("preview_locate", () => ({ page: 40, x: 80, y: 100 }));
+    b.handle("preview_jump", () => ({ kind: "text", at: 7, included: null }));
+  });
+  // The cursor moves: the preview scrolls to the far page it is on and draws it.
+  await line(page, "The end.").click();
+  const far = list.locator('.page[data-page="40"]');
+  await expect(far.locator("img")).toHaveCount(1);
+  await expect.poll(() => far.evaluate((el) => {
+    const view = el.parentElement!;
+    const a = el.getBoundingClientRect(), b = view.getBoundingClientRect();
+    return a.top < b.bottom && a.bottom > b.top;
+  })).toBe(true);
+  await far.click({ position: { x: 30, y: 30 } });
+  await expect.poll(() => onBackend(page, (b) => b.calls("preview_jump").length)).toBe(1);
+  expect(await onBackend(page, (b) => b.calls("preview_jump")[0])).toMatchObject({ id: "Rain", page: 40 });
+  await expect.poll(() => page.evaluate(() => {
+    const node = window.getSelection()?.anchorNode;
+    const el = node instanceof Element ? node : node?.parentElement;
+    return el?.closest(".cm-line")?.textContent ?? "";
+  })).toBe("The rain had stopped. The street was wet.");
+});
+
 test("Find in Vault finds in every Work, opens matches in a passing tab, and keeps up", async ({ page }) => {
   await seed(page, (vault) => {
     vault.texts["Zampanò"] += "\n= Ending\n\nA *lighthouse* -- far off.\n";
