@@ -51,6 +51,8 @@ npm run tauri build
 
 The program is written to `target/release/` at the root of the repository, and installers to `target/release/bundle/`. On Windows the program runs on its own without installing. For Debian, see [docs/debian.md](docs/debian.md). For Android, run `npm run tauri android init` once, then `npm run tauri android build` (this needs the Android SDK and NDK from Android Studio).
 
+On Windows, a WebView2 startup failure caused by a Low integrity label on the workspace is described in [docs/windows-webview2-integrity.md](docs/windows-webview2-integrity.md).
+
 # License
 This program is provided under the [Apache 2.0](LICENSE) license and includes a license list of all dependencies.
 
