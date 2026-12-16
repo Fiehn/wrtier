@@ -191,17 +191,15 @@ fn gutenberg(path: &Path) -> String {
         if line.is_empty() {
             continue;
         }
-        let lower = line.to_lowercase();
-        if lower.starts_with("chapter ") && line.len() < 20 {
-            text.push_str(&format!("= {line}\n"));
-            continue;
-        }
         let mut escaped = String::with_capacity(line.len());
         for c in line.chars() {
             if "\\#$*_<>@[]`~/=-+".contains(c) {
                 escaped.push('\\');
             }
             escaped.push(c);
+        }
+        if line.to_lowercase().starts_with("chapter ") && line.len() < 20 {
+            text.push_str("= ");
         }
         text.push_str(&escaped);
         text.push('\n');
@@ -343,6 +341,7 @@ fn emit(step: &str, ms: f64, base: isize, before: isize, extra: Value) {
 fn policy(name: &str) -> Cache {
     match name {
         "evict1" => Cache::Evict(1),
+        "before-switch" => Cache::EvictBeforeSwitch,
         "evict2" => Cache::Evict(2),
         "evict3" => Cache::Evict(3),
         "not-after-export" => Cache::EvictNotAfterExport,
@@ -492,8 +491,9 @@ fn parts(novel: &str) {
 
 // ---- Gathering the runs into tables ----
 
-const POLICIES: [(&str, &str); 5] = [
-    ("evict1", "evict(1) (today)"),
+const POLICIES: [(&str, &str); 6] = [
+    ("evict1", "evict(1) (before)"),
+    ("before-switch", "empty before a switch (now)"),
     ("evict2", "evict(2)"),
     ("evict3", "evict(3)"),
     ("not-after-export", "evict(1), not after an Export"),
@@ -576,18 +576,20 @@ fn main() {
     eprintln!("What one preview keeps, and the page pictures…");
     let parts = with(&["--run", "parts", "evict1", "heap"]).remove(0);
 
-    // Scenario and session runs: `repeats` timing runs and one heap run for each policy.
+    // Scenario and session runs: `repeats` timing runs and one heap run for each policy. The
+    // policies take turns in every repeat, so whatever else the machine does then slows them alike.
     let mut timed: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     let mut counted: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     let mut session_timed: BTreeMap<&str, Vec<Vec<Value>>> = BTreeMap::new();
     let mut session_counted: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-    for (policy, label) in POLICIES {
-        for r in 0..repeats {
-            eprintln!("{label}: scenarios, timing run {} of {repeats}…", r + 1);
+    for r in 0..repeats {
+        for (policy, label) in POLICIES {
+            eprintln!("Timing run {} of {repeats}: {label}…", r + 1);
             timed.entry(policy).or_default().extend(with(&["--run", "scenarios", policy, "time"]));
-            eprintln!("{label}: session, timing run {} of {repeats}…", r + 1);
             session_timed.entry(policy).or_default().push(with(&["--run", "session", policy, "time"]));
         }
+    }
+    for (policy, label) in POLICIES {
         eprintln!("{label}: scenarios and session, counting heap bytes…");
         counted.insert(policy, with(&["--run", "scenarios", policy, "heap"]));
         session_counted.insert(policy, with(&["--run", "session", policy, "heap"]));
@@ -598,7 +600,7 @@ fn main() {
     println!("# What the Page preview costs\n");
     println!("Novel: {} ({words} words, {} pages). Collection: 12 stories of about 4,000 words, included whole ({} pages).",
         if novel_path.is_some() { "the text given" } else { "generated" }, parts["novel_pages"], parts["collection_pages"]);
-    println!("{repeats} timing runs per policy (a fresh process each), and one run counting heap bytes. Times in ms, median [min–max] of every sample; heap in MB above the baseline (Vault open, fonts loaded, Typst's cache empty: {:.1} MB).\n",
+    println!("{repeats} timing runs per policy (a fresh process each, the policies taking turns), and one run counting heap bytes. Times in ms, median [min–max] of every sample; heap in MB above the baseline (Vault open, fonts loaded, Typst's cache empty: {:.1} MB).\n",
         num(&parts, "baseline"));
 
     let steps = ["cold", "warm", "Collection, first", "Collection, after the Novel", "after another Work", "Export (PDF)", "after an Export", "Milestone preview", "after a Milestone preview"];

@@ -406,14 +406,18 @@ pub struct Compiled {
     pub ms: u64,
 }
 
-/// How much of Typst's cache (comemo's, shared by the whole program) is kept after a compile.
+/// How much of Typst's cache (comemo's, shared by the whole program) is kept around a compile.
 /// `comemo::evict(age)` drops what no compile used in the last `age` evictions: with one after
 /// every compile, `Evict(1)` keeps only what the last compile used. The app uses the default,
-/// `Evict(1)`; the others are there to be measured (examples/preview_cost.rs).
+/// `EvictBeforeSwitch`, which also empties the cache before compiling a different preview; the
+/// others are there to be measured (examples/preview_cost.rs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cache {
     /// `evict(age)` after every compile.
     Evict(usize),
+    /// `evict(0)` before a compile of a preview key other than the one compiled last, then
+    /// `evict(1)` after every compile.
+    EvictBeforeSwitch,
     /// `evict(1)` after every compile but an Export's, so an Export doesn't push the Page
     /// preview's work out.
     EvictNotAfterExport,
@@ -423,7 +427,7 @@ pub enum Cache {
 
 impl Default for Cache {
     fn default() -> Self {
-        Cache::Evict(1)
+        Cache::EvictBeforeSwitch
     }
 }
 
@@ -434,6 +438,8 @@ const EXPORT: &str = "\u{0}export";
 pub struct Typesetter {
     previews: HashMap<String, Preview>,
     cache: Cache,
+    /// The preview key compiled last: a compile of another key is a switch.
+    last_compiled: Option<String>,
     fonts: Option<Arc<Fonts>>,
     /// The Vault's `fonts/` folder the fonts were loaded from.
     fonts_dir: PathBuf,
@@ -466,7 +472,7 @@ fn main_id() -> FileId {
 
 impl Typesetter {
     pub fn new(device_fonts: bool) -> Self {
-        Typesetter { previews: HashMap::new(), cache: Cache::default(), fonts: None, fonts_dir: PathBuf::new(), device_fonts }
+        Typesetter { previews: HashMap::new(), cache: Cache::default(), last_compiled: None, fonts: None, fonts_dir: PathBuf::new(), device_fonts }
     }
 
     /// Keeps more or less of Typst's cache after each compile than the app does (for measuring).
@@ -564,11 +570,17 @@ impl Typesetter {
         let start = Instant::now();
         let fonts = self.fonts(fonts_dir);
         let cache = self.cache;
+        let switching = self.last_compiled.as_deref().is_some_and(|last| last != id);
+        if switching && cache == Cache::EvictBeforeSwitch {
+            comemo::evict(0);
+        }
+        self.last_compiled = Some(id.to_string());
         let preview = self.preview(id, fonts_dir, header, body);
         let outcome = catch_unwind(AssertUnwindSafe(|| typst::compile::<PagedDocument>(&preview.world)));
         // Forget cached work this compile didn't use, or memory grows with every edit (Phase 0b).
         match cache {
             Cache::Evict(age) => comemo::evict(age),
+            Cache::EvictBeforeSwitch => comemo::evict(1),
             Cache::EvictNotAfterExport if id != EXPORT => comemo::evict(1),
             Cache::EvictNotAfterExport | Cache::Keep => {}
         }
@@ -872,6 +884,31 @@ mod tests {
         assert!(picture.svg.unwrap().starts_with("<svg"));
         assert!(t.page("Rain", 0, Some(&picture.hash)).unwrap().svg.is_none(), "an unchanged page isn't sent again");
         assert!(t.page("Rain", 2, None).is_err());
+    }
+
+    #[test]
+    fn switching_between_works_and_back_gives_each_its_own_pages() {
+        let mut t = Typesetter::new(false);
+        let rain = "= Rain\n\nThe rain had stopped.\n\n#pagebreak()\n\nEnd of Rain.";
+        let snow = "= Snow\n\nSnow lay quiet.\n\n#pagebreak()\n\nMore snow.\n\n#pagebreak()\n\nEnd of Snow.";
+        let compile_work = |t: &mut Typesetter, key: &str, text: &str| {
+            let compiled = t.compile(key, Path::new("no-fonts-here"), &Header::default(), TypstBody::plain(text));
+            assert!(compiled.errors.is_empty(), "{key}: {:?}", compiled.errors);
+            compiled
+        };
+        let pages = |t: &Typesetter, key: &str| t.page_texts(key).join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+
+        assert_eq!(compile_work(&mut t, "Rain", rain).pages.len(), 2);
+        let rain_pages = pages(&t, "Rain");
+        assert!(rain_pages.contains("The rain had stopped.") && rain_pages.contains("End of Rain."), "{rain_pages}");
+        assert_eq!(compile_work(&mut t, "Snow", snow).pages.len(), 3);
+        let snow_pages = pages(&t, "Snow");
+        assert!(snow_pages.contains("Snow lay quiet.") && snow_pages.contains("End of Snow."), "{snow_pages}");
+        assert!(!snow_pages.contains("Rain"), "{snow_pages}");
+        assert_eq!(compile_work(&mut t, "Rain", rain).pages.len(), 2);
+        assert_eq!(pages(&t, "Rain"), rain_pages, "Rain has its own pages again");
+        assert_eq!(compile_work(&mut t, "Snow", snow).pages.len(), 3);
+        assert_eq!(pages(&t, "Snow"), snow_pages, "Snow is unchanged since its last compile");
     }
 
     #[test]
