@@ -1772,6 +1772,7 @@ mod tests {
         let mut t = crate::typeset::Typesetter::new(false);
         let alone = t.compile("Rain.typ", Path::new("no-fonts"), &preamble::Header::default(), TypstBody::plain(&file));
         assert!(alone.errors.is_empty() && alone.warnings.is_empty(), "{:?} {:?}", alone.errors, alone.warnings);
+        let alone_pictures: Vec<String> = (0..alone.pages.len()).map(|i| t.page("Rain.typ", i, None).unwrap().svg.unwrap()).collect();
         // The app, in the Work's first Look.
         vault.open_work("Rain", 4000).unwrap();
         let (body, header) = vault.typeset_input("Rain", None, 4000).unwrap();
@@ -1779,7 +1780,7 @@ mod tests {
         let app = t.compile("Rain", Path::new("no-fonts"), &header, body);
         assert_eq!(alone.pages, app.pages);
         for i in 0..app.pages.len() {
-            assert_eq!(t.page("Rain.typ", i, None).unwrap().svg, t.page("Rain", i, None).unwrap().svg, "page {}", i + 1);
+            assert_eq!(alone_pictures[i], t.page("Rain", i, None).unwrap().svg.unwrap(), "page {}", i + 1);
         }
     }
 

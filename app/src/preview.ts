@@ -96,6 +96,7 @@ export class PagePreview {
     this.versionPicker.addEventListener("change", () => {
       this.milestone = this.milestones.find((m) => m.id === this.versionPicker.value) ?? null;
       this.clear();
+      this.typesetting();
       this.compileSoon(0);
     });
     this.picker.addEventListener("change", () => {
@@ -229,6 +230,7 @@ export class PagePreview {
     this.milestone = null; // another Work: shown as it is now
     this.clear();
     this.showBar(null);
+    this.typesetting();
     void this.milestonesChanged(work);
     void this.preambleChanged(work);
   }
@@ -390,6 +392,11 @@ export class PagePreview {
     this.zoom.cleared();
     this.list.classList.remove("stale");
     this.list.dataset.empty = "";
+  }
+
+  /** The Work in front has no pages yet: its compile is on its way. */
+  private typesetting() {
+    this.list.dataset.empty = this.work ? "typesetting" : "";
   }
 
   /** Checks every page in view that hasn't been checked against the latest compile. */

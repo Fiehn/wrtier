@@ -440,6 +440,8 @@ pub struct Typesetter {
     cache: Cache,
     /// The preview key compiled last: a compile of another key is a switch.
     last_compiled: Option<String>,
+    /// The preview whose laid-out pages are kept: the last one compiled other than an Export's.
+    last_preview: Option<String>,
     fonts: Option<Arc<Fonts>>,
     /// The Vault's `fonts/` folder the fonts were loaded from.
     fonts_dir: PathBuf,
@@ -466,13 +468,21 @@ fn is_milestone_of(key: &str, id: &str) -> bool {
         .is_some_and(|milestone| milestone.parse::<wrtier::ids::ChangeId>().is_ok())
 }
 
+/// Is `key` a Milestone preview's key: `<id>@<milestone>`, whose milestone is a Change's ID?
+fn is_milestone(key: &str) -> bool {
+    key.rsplit_once('@').is_some_and(|(_, milestone)| milestone.parse::<wrtier::ids::ChangeId>().is_ok())
+}
+
 fn main_id() -> FileId {
     FileId::unique(RootedPath::new(VirtualRoot::Project, VirtualPath::new("main.typ").expect("a valid path")))
 }
 
 impl Typesetter {
     pub fn new(device_fonts: bool) -> Self {
-        Typesetter { previews: HashMap::new(), cache: Cache::default(), last_compiled: None, fonts: None, fonts_dir: PathBuf::new(), device_fonts }
+        Typesetter {
+            previews: HashMap::new(), cache: Cache::default(), last_compiled: None, last_preview: None,
+            fonts: None, fonts_dir: PathBuf::new(), device_fonts,
+        }
     }
 
     /// Keeps more or less of Typst's cache after each compile than the app does (for measuring).
@@ -609,6 +619,7 @@ impl Typesetter {
                 let message = crate::vault::panic_message(panic.as_ref());
                 self.previews.remove(id);
                 let problem = Problem { message: format!("Typst stopped unexpectedly: {message}"), hints: Vec::new(), from: None, to: None, line: None, included: false };
+                self.after_compile(id);
                 return Compiled { pages: Vec::new(), stale: true, errors: vec![problem], warnings: Vec::new(), device_fonts: Vec::new(), ms: start.elapsed().as_millis() as u64 };
             }
         };
@@ -618,8 +629,26 @@ impl Typesetter {
                 PageSize { width: size.x.to_pt(), height: size.y.to_pt() }
             }).collect();
         }
+        self.after_compile(id);
         compiled.ms = start.elapsed().as_millis() as u64;
         compiled
+    }
+
+    /// Another preview compiled: the last one's laid-out pages go (its world and source stay),
+    /// and no Milestone preview lives on once it isn't the one shown. It is done after the new
+    /// compile so Typst's allocator isn't emptied under it; an Export's preview is removed by
+    /// `export_*` itself and leaves the last preview as it was.
+    fn after_compile(&mut self, id: &str) {
+        if id == EXPORT || self.last_preview.as_deref() == Some(id) {
+            return;
+        }
+        for (key, preview) in self.previews.iter_mut() {
+            if key != id {
+                preview.last_good = None;
+            }
+        }
+        self.previews.retain(|key, _| key == id || !is_milestone(key));
+        self.last_preview = Some(id.to_string());
     }
 
     /// One page of the last pages that compiled. `known`: the hash of the picture the preview
@@ -912,6 +941,100 @@ mod tests {
     }
 
     #[test]
+    fn only_the_preview_compiled_last_keeps_its_pages() {
+        let mut t = Typesetter::new(false);
+        let rain = "= Rain\n\nThe rain had stopped.\n\n#pagebreak()\n\nEnd of Rain.";
+        let snow = "= Snow\n\nSnow lay quiet.\n\nEnd of Snow.";
+        let compile_work = |t: &mut Typesetter, key: &str, text: &str| {
+            let compiled = t.compile(key, Path::new("no-fonts-here"), &Header::default(), TypstBody::plain(text));
+            assert!(compiled.errors.is_empty(), "{key}: {:?}", compiled.errors);
+            compiled
+        };
+        let first = compile_work(&mut t, "Rain", rain);
+        let rain_pages = t.page_texts("Rain");
+        let rain_hashes: Vec<String> = (0..first.pages.len()).map(|i| t.page("Rain", i, None).unwrap().hash).collect();
+        let spot = t.locate("Rain", at(rain, "rain")).unwrap();
+        let jump = t.jump("Rain", spot.page, spot.x + 1.0, spot.y - 3.0);
+        assert!(matches!(jump, Some(JumpTo::Text { .. })), "{jump:?}");
+
+        // Another preview compiles: Rain's laid-out pages are dropped, but its world and source stay.
+        compile_work(&mut t, "Snow", snow);
+        assert!(t.page("Rain", 0, None).unwrap_err().contains("no pages yet"));
+        assert_eq!(t.locate("Rain", at(rain, "rain")), None);
+        assert_eq!(t.jump("Rain", spot.page, spot.x + 1.0, spot.y - 3.0), None);
+        assert!(t.page_texts("Rain").is_empty());
+        assert!(t.previews.contains_key("Rain"), "Rain's world and source stay");
+        assert!(t.previews["Rain"].last_good.is_none());
+        // Completion still works from the source alone.
+        let with_hash = "She slept. #";
+        let completions = t.complete("Rain", Path::new("no-fonts-here"), &Header::default(), TypstBody::plain(with_hash), with_hash.len(), false)
+            .expect("completions without pages");
+        assert!(!completions.items.is_empty());
+
+        // Compiling Rain again gives back the same pages it had.
+        let again = compile_work(&mut t, "Rain", rain);
+        assert_eq!(again.pages, first.pages);
+        assert_eq!(t.page_texts("Rain"), rain_pages);
+        assert_eq!((0..first.pages.len()).map(|i| t.page("Rain", i, None).unwrap().hash).collect::<Vec<_>>(), rain_hashes);
+        assert_eq!(t.locate("Rain", at(rain, "rain")), Some(spot));
+        assert_eq!(t.jump("Rain", spot.page, spot.x + 1.0, spot.y - 3.0), jump);
+
+        // An error in the preview in front keeps the last pages it had.
+        let bad = t.compile("Rain", Path::new("no-fonts-here"), &Header::default(), TypstBody::plain("= Rain\n\nThe rain had stopped. #nothing-like-this"));
+        assert!(bad.stale);
+        assert!(!bad.errors.is_empty());
+        assert_eq!(bad.pages, first.pages);
+        assert_eq!(t.page_texts("Rain"), rain_pages);
+        assert_eq!(t.page("Rain", 0, None).unwrap().hash, rain_hashes[0]);
+    }
+
+    #[test]
+    fn a_milestone_preview_is_forgotten_once_another_preview_compiles() {
+        let mut t = Typesetter::new(false);
+        let milestone = milestone_key("Snow", "0000002a:17");
+        let compile_at = |t: &mut Typesetter, key: &str, text: &str| {
+            let compiled = t.compile(key, Path::new("no-fonts-here"), &Header::default(), TypstBody::plain(text));
+            assert!(compiled.errors.is_empty(), "{key}: {:?}", compiled.errors);
+        };
+        compile_at(&mut t, "Rain", "Rain, now.");
+        compile_at(&mut t, "Snow", "Snow, now.");
+        compile_at(&mut t, &milestone, "At the Milestone.");
+        assert!(t.page(&milestone, 0, None).is_ok());
+        // Compiling the same Milestone again keeps it.
+        compile_at(&mut t, &milestone, "At the Milestone, again.");
+        assert!(t.page(&milestone, 0, None).is_ok());
+        // Another preview compiles: the Milestone preview is gone entirely.
+        compile_at(&mut t, "Rain", "Now.");
+        assert!(!t.previews.contains_key(&milestone), "the Milestone preview is forgotten");
+        assert!(t.page(&milestone, 0, None).is_err());
+        assert!(t.previews.contains_key("Snow"), "the Work's own preview stays");
+        // It can be built again.
+        compile_at(&mut t, &milestone, "At the Milestone, once more.");
+        assert!(t.page(&milestone, 0, None).is_ok());
+    }
+
+    #[test]
+    fn an_export_does_not_drop_the_last_previews_pages() {
+        let mut t = Typesetter::new(false);
+        let text = "= Rain\n\nThe rain had stopped.\n\nEnd of Rain.";
+        let compiled = t.compile("Rain", Path::new("no-fonts-here"), &Header::default(), TypstBody::plain(text));
+        assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
+        let pages = t.page_texts("Rain");
+        let hashes: Vec<String> = (0..compiled.pages.len()).map(|i| t.page("Rain", i, None).unwrap().hash).collect();
+        let exported = t.export_pdf(Path::new("no-fonts-here"), &Header::default(), TypstBody::plain(text), 0, "Rain")
+            .expect("a PDF");
+        assert!(exported.pages > 0);
+        // The Export's own preview is removed, and the last preview still has its pages.
+        assert!(!t.previews.contains_key(EXPORT));
+        assert_eq!(t.page_texts("Rain"), pages);
+        assert_eq!((0..compiled.pages.len()).map(|i| t.page("Rain", i, None).unwrap().hash).collect::<Vec<_>>(), hashes);
+        // Compiling Rain again is not a switch: its pages are still there afterwards.
+        let again = t.compile("Rain", Path::new("no-fonts-here"), &Header::default(), TypstBody::plain(text));
+        assert!(again.errors.is_empty());
+        assert_eq!(t.page_texts("Rain"), pages);
+    }
+
+    #[test]
     fn an_error_keeps_the_last_pages_and_says_where() {
         let mut t = Typesetter::new(false);
         let good = compile(&mut t, "Hello.\n\n#pagebreak()\n\nWorld.");
@@ -1003,23 +1126,28 @@ mod tests {
     #[test]
     fn forgetting_a_work_forgets_its_milestones_and_no_other_works() {
         let mut t = Typesetter::new(false);
-        let keys = [
-            "Rain".to_string(), milestone_key("Rain", "0000002a:17"), milestone_key("Rain", "0000002a:40"),
-            // Works whose names start the same way, and one of their Milestones each.
-            "Rain Later".to_string(), milestone_key("Rain Later", "0000002a:9"),
-            "Rain@home".to_string(), milestone_key("Rain@home", "0000002a:5"),
-        ];
-        for key in &keys {
+        let compile_at = |t: &mut Typesetter, key: &str| {
             let c = t.compile(key, Path::new("no-fonts-here"), &Header::default(), TypstBody::plain("The rain."));
             assert!(c.errors.is_empty(), "{key}: {:?}", c.errors);
+        };
+        // Works whose names start the same way, and one with an @ in its name.
+        for key in ["Rain", "Rain Later", "Rain@home"] {
+            compile_at(&mut t, key);
         }
+        let rain_milestone = milestone_key("Rain", "0000002a:17");
+        compile_at(&mut t, &rain_milestone);
         t.forget("Rain");
         let mut left: Vec<&String> = t.previews.keys().collect();
         left.sort();
-        assert_eq!(left, ["Rain Later", "Rain Later@0000002a:9", "Rain@home", "Rain@home@0000002a:5"]);
+        assert_eq!(left, ["Rain Later", "Rain@home"]);
+        // Its Milestone preview goes with Rain@home, and Rain Later's stays.
+        let home_milestone = milestone_key("Rain@home", "0000002a:5");
+        compile_at(&mut t, &home_milestone);
         t.forget("Rain@home");
-        assert!(t.page("Rain Later", 0, None).is_ok() && t.page("Rain Later@0000002a:9", 0, None).is_ok());
-        assert_eq!(t.previews.len(), 2);
+        assert_eq!(t.previews.keys().collect::<Vec<_>>(), ["Rain Later"]);
+        assert!(!t.previews.contains_key(&home_milestone));
+        compile_at(&mut t, "Rain Later");
+        assert!(t.page("Rain Later", 0, None).is_ok());
     }
 
     /// UTF-16 position of `needle` in `text` (the texts here are ASCII, so bytes will do).

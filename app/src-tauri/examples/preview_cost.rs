@@ -485,6 +485,20 @@ fn parts(novel: &str) {
     }
     put("svg_sizes", json!(sizes));
     put("svg_ms", json!(page_ms));
+
+    // Two Works open, after switching: the heap after the Novel compiles, after the Collection
+    // compiles over it, and after the Novel compiles again.
+    t.forget(NOVEL);
+    t.forget(COLLECTION);
+    comemo::evict(0);
+    put("two_open_reset", json!((heap() - base) as f64 / MB));
+    b.preview(&mut t, NOVEL, false);
+    put("two_open_novel", json!((heap() - base) as f64 / MB));
+    b.preview(&mut t, COLLECTION, false);
+    put("two_open_collection", json!((heap() - base) as f64 / MB));
+    b.preview(&mut t, NOVEL, false);
+    put("two_open_back", json!((heap() - base) as f64 / MB));
+
     put("baseline", json!(base as f64 / MB));
     println!("{}", Value::Object(out));
 }
@@ -706,6 +720,14 @@ fn main() {
         num(&parts, "header_text"),
         num(&parts, "novel_preview") - num(&parts, "library") - num(&parts, "source") - num(&parts, "body") - num(&parts, "header_text"),
         num(&parts, "input_ms"));
+
+    println!("\n## Two Works open, after switching (MB heap above the baseline)\n");
+    println!("| After | Heap |");
+    println!("|---|---|");
+    println!("| the Novel compiles | {:.1} |", num(&parts, "two_open_novel"));
+    println!("| the Collection compiles (a switch) | {:.1} |", num(&parts, "two_open_collection"));
+    println!("| the Novel compiles again (a switch) | {:.1} |", num(&parts, "two_open_back"));
+    println!("\n(Both Works open; the cache emptied and both previews forgotten before the first compile: heap {:.1} MB above the baseline.)", num(&parts, "two_open_reset"));
 
     println!("\n## Page pictures (the Novel)\n");
     let sizes: Vec<f64> = parts["svg_sizes"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();

@@ -401,6 +401,73 @@ test("the Page preview zooms by its menu, its keys and Ctrl + wheel, keeping the
   await expect(zoom).toHaveValue(String(landed));
 });
 
+test("coming back to a Work's tab shows Typesetting until its pages have compiled again", async ({ page }) => {
+  await seed(page, (vault) => {
+    vault.layout = { tabs: ["Rain", "Zampanò"], active: "Rain", cursors: {}, reading: null };
+    vault.pages = Array.from({ length: 3 }, () => ({ width: 420, height: 595 }));
+    vault.milestones.Rain = [{ id: "00000001:90", name: "Sent", timeMs: 0 }];
+  });
+  await page.goto("/");
+  await expect(line(page, "She walked home.")).toBeVisible();
+  await page.getByRole("button", { name: "Show the panel" }).click();
+  await page.locator("#panel-tab-pages").click();
+  const list = page.locator("#preview-pages");
+  const version = page.locator("#preview-version");
+  const tab = (name: string) => page.locator("#tabbar .tab", { hasText: name });
+  const gate = (release: boolean) => page.evaluate((release) => {
+    const w = window as unknown as { releaseCompile?: () => void };
+    if (release) {
+      w.releaseCompile?.();
+      w.releaseCompile = undefined;
+    }
+    return typeof w.releaseCompile === "function";
+  }, release);
+
+  // Both Works compile for now; the preview is on Rain.
+  await expect(list.locator(".page")).toHaveCount(3);
+  await expect(list.locator(".page img")).not.toHaveCount(0);
+  // Another Work in front, then Rain again. Its compile is held until the test lets it return.
+  await tab("Zampanò").locator(".tab-name").click();
+  await expect(list.locator(".page")).toHaveCount(3);
+  await onBackend(page, (b) => {
+    b.handle("compile_preview", async (_args, vault) => {
+      await new Promise<void>((resolve) => {
+        (window as unknown as { releaseCompile?: () => void }).releaseCompile = resolve;
+      });
+      return { pages: vault.pages, stale: false, errors: [], warnings: [], deviceFonts: [], ms: 1 };
+    });
+  });
+  await tab("Rain").locator(".tab-name").click();
+  await expect(list).toHaveAttribute("data-empty", "typesetting");
+  await expect(list.locator(".page")).toHaveCount(0);
+  expect(await list.evaluate((el) => getComputedStyle(el, "::before").content)).toContain("Typesetting");
+  // The compile is in flight when it has reached the backend; the state holds until it returns.
+  await expect.poll(() => gate(false)).toBe(true);
+  await expect(list).toHaveAttribute("data-empty", "typesetting");
+  await gate(true);
+  await expect(list).toHaveAttribute("data-empty", "");
+  await expect(list.locator(".page")).toHaveCount(3);
+  await expect(list.locator(".page img")).not.toHaveCount(0);
+
+  // From the Work as it was at a Milestone back to Now: the same state while the pages compile.
+  await expect(version).toBeVisible();
+  await version.selectOption("00000001:90");
+  await expect(list).toHaveAttribute("data-empty", "typesetting");
+  await expect(list.locator(".page")).toHaveCount(0);
+  await expect.poll(() => gate(false)).toBe(true);
+  await gate(true);
+  await expect(list).toHaveAttribute("data-empty", "");
+  await expect(list.locator(".page")).toHaveCount(3);
+  await version.selectOption({ index: 0 });
+  await expect(list).toHaveAttribute("data-empty", "typesetting");
+  await expect(list.locator(".page")).toHaveCount(0);
+  await expect.poll(() => gate(false)).toBe(true);
+  await gate(true);
+  await expect(list).toHaveAttribute("data-empty", "");
+  await expect(list.locator(".page")).toHaveCount(3);
+  await expect(list.locator(".page img")).not.toHaveCount(0);
+});
+
 test("Find in Vault finds in every Work, opens matches in a passing tab, and keeps up", async ({ page }) => {
   await seed(page, (vault) => {
     vault.texts["Zampanò"] += "\n= Ending\n\nA *lighthouse* -- far off.\n";

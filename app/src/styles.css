@@ -1531,7 +1531,8 @@ body.custom-frame #side-panel {
 }
 
 #preview-pages[data-empty="blank"]::before,
-#preview-pages[data-empty="error"]::before {
+#preview-pages[data-empty="error"]::before,
+#preview-pages[data-empty="typesetting"]::before {
   display: block;
   color: var(--muted);
   font-size: 13px;
@@ -1543,6 +1544,11 @@ body.custom-frame #side-panel {
 
 #preview-pages[data-empty="error"]::before {
   content: "Nothing has compiled yet.";
+}
+
+/* Coming back to this Work, or from a Milestone to Now: its pages compile again. */
+#preview-pages[data-empty="typesetting"]::before {
+  content: "Typesetting…";
 }
 
 /* ---- The Formatted view ---- */
