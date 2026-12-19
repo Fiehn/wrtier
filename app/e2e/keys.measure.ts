@@ -126,7 +126,7 @@ function nthWords(text: string, every: number): [number, number][] {
 }
 
 for (const spec of WORKS) {
-  if (ONLY && !ONLY.some((o) => spec.name.toLowerCase().startsWith(o))) continue;
+  if (ONLY && !ONLY.some((o) => spec.name.toLowerCase().includes(o))) continue;
   test(spec.name, async ({ page, browserName, browser }) => {
     test.setTimeout(0);
     const id = spec.texts[0].id;

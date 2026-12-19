@@ -131,30 +131,48 @@ function mapMark(m: Mark, tr: Transaction): Mark {
   };
 }
 
-const dismissedField = StateField.define<DismissedMark[]>({
-  create: () => [],
-  update(list, tr) {
+type Dismissed = { list: DismissedMark[]; byKey: Map<string, DismissedMark[]> };
+
+/** The Dismissed list with its Marks grouped by key, so a Mark only looks at its own rule's dismissals. */
+const indexDismissed = (list: DismissedMark[]): Dismissed => {
+  const byKey = new Map<string, DismissedMark[]>();
+  for (const d of list) {
+    const group = byKey.get(d.key);
+    if (group) group.push(d);
+    else byKey.set(d.key, [d]);
+  }
+  return { list, byKey };
+};
+
+const dismissedField = StateField.define<Dismissed>({
+  create: () => indexDismissed([]),
+  update(dismissed, tr) {
+    let list = dismissed.list;
+    let changed = false;
     for (const e of tr.effects) {
-      if (e.is(setDismissed)) list = e.value;
-      if (e.is(addDismissed)) list = [...list, e.value];
+      if (e.is(setDismissed)) { list = e.value; changed = true; }
+      if (e.is(addDismissed)) { list = [...list, e.value]; changed = true; }
     }
-    if (!tr.docChanged) return list;
-    return list.map((d) => {
-      // Something deleted from it, or typed inside it: no longer whole (for exact dismissals).
-      let whole = d.whole;
-      if (whole) {
-        tr.changes.iterChangedRanges((fromA, toA) => {
-          for (const [f, t] of d.ranges) if (fromA < t && toA > f && (toA > fromA || fromA > f)) whole = false;
-        });
-      }
-      return {
-        ...d,
-        whole,
-        ranges: d.ranges
-          .map(([f, t]): [number, number] => [tr.changes.mapPos(f, 1), tr.changes.mapPos(t, -1)])
-          .filter(([f, t]) => f < t),
-      };
-    });
+    if (tr.docChanged && list.length > 0) {
+      list = list.map((d) => {
+        // Something deleted from it, or typed inside it: no longer whole (for exact dismissals).
+        let whole = d.whole;
+        if (whole) {
+          tr.changes.iterChangedRanges((fromA, toA) => {
+            for (const [f, t] of d.ranges) if (fromA < t && toA > f && (toA > fromA || fromA > f)) whole = false;
+          });
+        }
+        return {
+          ...d,
+          whole,
+          ranges: d.ranges
+            .map(([f, t]): [number, number] => [tr.changes.mapPos(f, 1), tr.changes.mapPos(t, -1)])
+            .filter(([f, t]) => f < t),
+        };
+      });
+      changed = true;
+    }
+    return changed ? indexDismissed(list) : dismissed;
   },
 });
 
@@ -162,36 +180,95 @@ const dismissedField = StateField.define<DismissedMark[]>({
  * Is this Mark dismissed: the same Mod and rule (or what it's dismissed as), on any of the same
  * characters; or, for an exact dismissal, on exactly them, all still there and nothing typed in.
  */
-const isDismissed = (m: Mark, dismissed: DismissedMark[]) =>
-  dismissed.some((d) => d.key === dismissKey(m) && (m.dismissExact
+const isDismissed = (m: Mark, byKey: Map<string, DismissedMark[]>) =>
+  (byKey.get(dismissKey(m)) ?? []).some((d) => m.dismissExact
     ? d.whole && d.ranges.length === 1 && d.ranges[0][0] === m.from && d.ranges[0][1] === m.to
-    : d.ranges.some(([f, t]) => f < m.to && t > m.from)));
+    : d.ranges.some(([f, t]) => f < m.to && t > m.from));
 
-/** The Marks shown: those found, less those dismissed. In reading order. */
-const shownField = StateField.define<Mark[]>({
-  create: () => [],
+/** The Marks shown in reading order, and the decorations that draw them. */
+type Shown = { marks: Mark[]; decorations: DecorationSet; looks: Decoration[] };
+
+/** The Marks found, less those dismissed, in reading order. Needs the Dismissed list's index. */
+const settled = (found: Mark[], dismissed: Dismissed): Shown => {
+  const marks = found.filter((m) => !isDismissed(m, dismissed.byKey)).sort((a, b) => a.from - b.from || a.to - b.to);
+  // A decoration of its own for each Mark, so a mapped decoration can be told apart from its neighbours'.
+  const looks = marks.map((m) => Decoration.mark({ class: LOOK[m.level] }));
+  return { marks, looks, decorations: Decoration.set(marks.map((m, i) => looks[i].range(m.from, m.to)), true) };
+};
+
+const EMPTY_SHOWN: Shown = { marks: [], looks: [], decorations: Decoration.none };
+
+/**
+ * The Marks shown. Whether a Mark is dismissed is decided only when new Marks are found or the
+ * Dismissed list changes; an edit carries the Marks shown, and their decorations, through itself.
+ */
+const shownField = StateField.define<Shown>({
+  create: () => EMPTY_SHOWN,
   update(shown, tr) {
-    const found = tr.state.field(foundField);
-    const dismissed = tr.state.field(dismissedField);
-    if (found === tr.startState.field(foundField) && dismissed === tr.startState.field(dismissedField)) return shown;
-    return found.filter((m) => !isDismissed(m, dismissed)).sort((a, b) => a.from - b.from || a.to - b.to);
+    let decide = false;
+    for (const e of tr.effects) {
+      if (e.is(setFound) || e.is(setDismissed) || e.is(addDismissed)) decide = true;
+      else if (e.is(setSuggestions)) {
+        const { mark, suggestions } = e.value;
+        const marks = shown.marks.map((m) => (sameMark(m, mark) ? { ...m, suggestions, suggest: undefined } : m));
+        if (marks.some((m, i) => m !== shown.marks[i])) shown = { ...shown, marks };
+      }
+    }
+    if (decide) return settled(tr.state.field(foundField), tr.state.field(dismissedField));
+    if (!tr.docChanged || shown.marks.length === 0) return shown;
+
+    const marks: Mark[] = [];
+    const looks: Decoration[] = [];
+    const dropped = new Set<Decoration>();
+    let dropFrom = Infinity;
+    let dropTo = -1;
+    for (let i = 0; i < shown.marks.length; i++) {
+      const m = shown.marks[i];
+      let touched = false;
+      tr.changes.iterChangedRanges((fromA, toA) => {
+        if (fromA <= m.to && toA >= m.from) touched = true;
+      });
+      if (!touched) {
+        marks.push(mapMark(m, tr));
+        looks.push(shown.looks[i]);
+        continue;
+      }
+      const look = shown.looks[i];
+      dropped.add(look);
+      const from = tr.changes.mapPos(m.from, 1);
+      const to = tr.changes.mapPos(m.to, -1);
+      if (from < to) {
+        if (from < dropFrom) dropFrom = from;
+        if (to > dropTo) dropTo = to;
+      }
+    }
+    let decorations = shown.decorations.map(tr.changes);
+    if (dropped.size > 0 && dropFrom <= dropTo) {
+      // Only the edited stretch is looked at; all the other chunks are carried over as they are.
+      decorations = decorations.update({
+        filterFrom: dropFrom,
+        filterTo: dropTo,
+        filter: (_from, _to, look) => !dropped.has(look),
+      });
+    }
+    return { marks, looks, decorations };
   },
-  provide: (f) => EditorView.decorations.from(f, (marks): DecorationSet =>
-    Decoration.set(marks.map((m) => LOOK[m.level].range(m.from, m.to)), true)),
+  provide: (f) => EditorView.decorations.from(f, (shown) => shown.decorations),
 });
 
-const LOOK: Record<MarkLevel, Decoration> = {
-  mistake: Decoration.mark({ class: "cm-mark cm-mark-mistake" }),
-  rule: Decoration.mark({ class: "cm-mark cm-mark-rule" }),
-  query: Decoration.mark({ class: "cm-mark cm-mark-query" }),
+/** How each Mark's kind is drawn. */
+const LOOK: Record<MarkLevel, string> = {
+  mistake: "cm-mark cm-mark-mistake",
+  rule: "cm-mark cm-mark-rule",
+  query: "cm-mark cm-mark-query",
 };
 
 /** Where Marks kept under `key` ("<mod>/<rule>") are dismissed now (Prose stats leaves dismissed Echoes out of its tab). */
 export const dismissedRanges = (state: EditorState, key: string): [number, number][] =>
-  (state.field(dismissedField, false) ?? []).filter((d) => d.key === key).flatMap((d) => d.ranges);
+  (state.field(dismissedField, false)?.byKey.get(key) ?? []).flatMap((d) => d.ranges);
 
 /** The Marks shown in an editor, in reading order. */
-export const marksOf = (state: EditorState): Mark[] => state.field(shownField, false) ?? [];
+export const marksOf = (state: EditorState): Mark[] => state.field(shownField, false)?.marks ?? [];
 
 /** The Mark at `pos` (the innermost, if several), or null. */
 export function markAt(state: EditorState, pos: number): Mark | null {
