@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Compartment, EditorState } from "@codemirror/state";
-import { bracketsForTests, spansForTests } from "./formatted";
+import { Compartment, EditorState, StateEffect } from "@codemirror/state";
+import { bracketsForTests, pairsForTests, pairsIn, spansForTests } from "./formatted";
 import { parseMarkup } from "./markup";
 import { elementsFacet, type ElementInfo } from "./elements";
 import { fromHistory } from "./sync";
@@ -63,6 +63,67 @@ describe("a Story element's brackets in the Formatted view", () => {
     let s = editor("#epigraph[Long.]");
     s = s.update({ changes: { from: 15, to: 16 }, annotations: fromHistory.of(true) }).state;
     expect(s.doc.toString()).toBe("#epigraph[Long.");
+  });
+
+  it("stay hidden and protected while the command is half renamed and then half deleted", () => {
+    let s = editor("#epigraph[Long.]");
+    // Rename the command: the pair is remembered at its new place.
+    s = s.update({ changes: { from: 1, to: 9, insert: "block-text" }, userEvent: "input.type" }).state;
+    expect(pairsIn(s)).toEqual([{ hash: 0, open: 11, close: 17 }]);
+    // Half delete the command, keeping its `#`: the pair is still remembered.
+    s = s.update({ changes: { from: 2, to: 8 }, userEvent: "delete.backward" }).state;
+    expect(s.doc.toString()).toBe("#bext[Long.]");
+    expect(pairsIn(s)).toEqual([{ hash: 0, open: 5, close: 11 }]);
+    // Neither bracket can be deleted on its own, while the command is half gone.
+    const held = s.doc.toString();
+    s = del(s, 5, 6); // the `[`
+    expect(s.doc.toString()).toBe(held);
+    s = del(s, 11, 12); // the `]`
+    expect(s.doc.toString()).toBe(held);
+    expect(pairsIn(s)).toEqual([{ hash: 0, open: 5, close: 11 }]);
+  });
+
+  it("go with the command's #, taking both brackets", () => {
+    let s = editor("#epigraph[Long.]");
+    s = del(s, 0, 1); // the `#`
+    expect(s.doc.toString()).toBe("epigraphLong.");
+    expect(pairsIn(s)).toEqual([]);
+  });
+
+  it("follow a Footnote's brackets through typing before and inside it", () => {
+    let s = editor("Word#footnote[Its note.] after");
+    expect(pairsIn(s)).toEqual([{ hash: 4, open: 13, close: 23 }]);
+    s = s.update({ changes: { from: 0, insert: "So " } }).state;
+    expect(pairsIn(s)).toEqual([{ hash: 7, open: 16, close: 26 }]);
+    s = s.update({ changes: { from: 20, insert: "x" } }).state; // inside its note text
+    expect(pairsIn(s)).toEqual([{ hash: 7, open: 16, close: 27 }]);
+  });
+
+  it("leave the pairs as the very same value on a cursor move or an effects-only transaction", () => {
+    const effect = StateEffect.define<null>();
+    let s = editor("#epigraph[Long.] After.");
+    s = s.update({ changes: { from: 0, insert: "A " } }).state; // a text change gives the field its pairs
+    const pairs = s.field(pairsForTests);
+    expect(pairs).toEqual([{ hash: 2, open: 11, close: 17 }]);
+    const read = pairsIn(s);
+    expect(read).toEqual(pairs);
+    s = s.update({ selection: { anchor: 4 } }).state;
+    expect(s.field(pairsForTests)).toBe(pairs);
+    expect(pairsIn(s)).toBe(read);
+    s = s.update({ effects: effect.of(null) }).state;
+    expect(s.field(pairsForTests)).toBe(pairs);
+    expect(pairsIn(s)).toBe(read);
+  });
+
+  it("recognises a Story element's brackets when the Work gains that element, with the text unchanged", () => {
+    const which = new Compartment();
+    let s = EditorState.create({
+      doc: "#epigraph[Long.]",
+      extensions: [which.of(elementsFacet.of([])), ...bracketsForTests],
+    });
+    expect(pairsIn(s)).toEqual([]); // read with the element unknown: warms the spans' cache
+    s = s.update({ effects: which.reconfigure(elementsFacet.of(elements)) }).state;
+    expect(pairsIn(s)).toEqual([{ hash: 0, open: 9, close: 15 }]);
   });
 });
 

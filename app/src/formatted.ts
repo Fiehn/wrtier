@@ -8,7 +8,7 @@ import { fromHistory } from "./sync";
 import { Decoration, type DecorationSet, EditorView, hoverTooltip, keymap, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { Prec, RangeSet } from "@codemirror/state";
 import { parseMarkup, type Span } from "./markup";
-import { callAt, ElementChip, elementsFacet } from "./elements";
+import { callAt, ElementChip, elementsFacet, type ElementInfo } from "./elements";
 import { withKey } from "./keys";
 import { footnoteSpans, footnoteText, includedNoteCount, numberFootnotes } from "./footnotes";
 import { inclusionsOf } from "./inclusions";
@@ -90,13 +90,19 @@ const spansField = StateField.define<Span[]>({
 /** Where a Story element's `#`, `[` and `]` are. */
 export type Pair = { hash: number; open: number; close: number };
 
+const NO_PAIRS: Pair[] = [];
+/** The pairs found in each spans array: the spans change only with the text, so they are found once. */
+const recognised = new WeakMap<Span[], { elements: ElementInfo[]; pairs: Pair[] }>();
+
 /** The Story elements with a body written in the text now, as Pairs. */
 function recognized(state: EditorState): Pair[] {
-  const elements = state.facet(elementsFacet);
   // (A state without the Formatted view, such as the Raw view's just before switching back:
   // there's no markup to read in it.)
   const spans = state.field(spansField, false);
-  if (!spans) return [];
+  if (!spans) return NO_PAIRS;
+  const elements = state.facet(elementsFacet);
+  const known = recognised.get(spans);
+  if (known && known.elements === elements) return known.pairs;
   const pairs: Pair[] = [];
   for (const span of spans) {
     // A Footnote's brackets are kept the same way (formatted.ts shows them itself).
@@ -108,7 +114,9 @@ function recognized(state: EditorState): Pair[] {
     const call = callAt(state.doc, span.from, span.to, elements);
     if (call?.close) pairs.push({ hash: call.from, open: call.head[1] - 1, close: call.close[0] });
   }
-  return pairs;
+  const found = pairs.length === 0 ? NO_PAIRS : pairs;
+  recognised.set(spans, { elements, pairs: found });
+  return found;
 }
 
 /** Was the character at `pos` deleted by these changes? */
@@ -123,26 +131,45 @@ const deleted = (tr: Transaction, pos: number) => tr.changes.mapPos(pos, 1, MapM
 const pairsField = StateField.define<Pair[]>({
   create: () => [],
   update(pairs, tr) {
+    if (!tr.docChanged) return pairs;
     const all = [...pairs, ...recognized(tr.startState)];
     const doc = tr.newDoc;
     const kept: Pair[] = [];
+    const seen = new Set<number>();
     for (const p of all) {
-      if (tr.docChanged && (deleted(tr, p.hash) || deleted(tr, p.open) || deleted(tr, p.close))) continue;
+      if (deleted(tr, p.hash) || deleted(tr, p.open) || deleted(tr, p.close)) continue;
       const hash = tr.changes.mapPos(p.hash, 1);
       const open = tr.changes.mapPos(p.open, 1);
       const close = tr.changes.mapPos(p.close, 1);
       const ok = doc.sliceString(hash, hash + 1) === "#" && doc.sliceString(open, open + 1) === "["
         && doc.sliceString(close, close + 1) === "]" && /^[a-z0-9-]*$/.test(doc.sliceString(hash + 1, open));
-      if (ok && !kept.some((k) => k.open === open)) kept.push({ hash, open, close });
+      if (ok && !seen.has(open)) {
+        seen.add(open);
+        kept.push({ hash, open, close });
+      }
     }
     return kept;
   },
 });
 
+const merged = new WeakMap<Pair[], WeakMap<Pair[], Pair[]>>();
+
 /** Every Story element's brackets in a state: the ones followed, and any just written. */
 export function pairsIn(state: EditorState): Pair[] {
-  const pairs = [...(state.field(pairsField, false) ?? [])];
-  for (const p of recognized(state)) if (!pairs.some((k) => k.open === p.open)) pairs.push(p);
+  const kept = state.field(pairsField, false) ?? NO_PAIRS;
+  const fresh = recognized(state);
+  let byFresh = merged.get(kept);
+  if (!byFresh) merged.set(kept, byFresh = new WeakMap());
+  const known = byFresh.get(fresh);
+  if (known) return known;
+  const seen = new Set(kept.map((p) => p.open));
+  const pairs = [...kept];
+  for (const p of fresh) {
+    if (seen.has(p.open)) continue;
+    seen.add(p.open);
+    pairs.push(p);
+  }
+  byFresh.set(fresh, pairs);
   return pairs;
 }
 
@@ -522,6 +549,9 @@ export const readingFields = [spansField, pairsField];
 
 /** For tests: the brackets' field and filter, which need the spans' field before them. */
 export const bracketsForTests = [spansField, pairsField, keepBrackets];
+
+/** For tests: the field that holds the followed bracket pairs. */
+export const pairsForTests = pairsField;
 
 /** For tests: the field that holds the spans. */
 export const spansForTests = spansField;
