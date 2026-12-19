@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { Compartment, EditorState, StateEffect } from "@codemirror/state";
-import { bracketsForTests, pairsForTests, pairsIn, spansForTests } from "./formatted";
-import { parseMarkup } from "./markup";
+import { bracketsForTests, decorationsIn, pairsForTests, pairsIn, spansForTests } from "./formatted";
+import { parseMarkup, type Span } from "./markup";
 import { elementsFacet, type ElementInfo } from "./elements";
 import { fromHistory } from "./sync";
+import type { FootnoteSpan } from "./footnotes";
 
 const elements: ElementInfo[] = [
   { name: "block-text", title: "Block text", shownAs: "block", inWork: true },
@@ -17,6 +18,19 @@ function editor(doc: string) {
 /** Deletes `from`..`to` as the Author would (Backspace, Delete, or a selection). */
 function del(state: EditorState, from: number, to: number, userEvent = "delete.backward") {
   return state.update({ changes: { from, to }, selection: { anchor: from }, userEvent }).state;
+}
+
+type Drawn = { from: number; to: number; cls?: string; widget?: any };
+
+/** The decorations made for `visible`, as their ranges. */
+function drawn(state: EditorState, visible: { from: number; to: number }[]): Drawn[] {
+  const out: Drawn[] = [];
+  const decorations = decorationsIn(state, visible).decorations;
+  for (let it = decorations.iter(0); it.value; it.next()) {
+    const spec = it.value.spec as { class?: string; widget?: any };
+    out.push({ from: it.from, to: it.to, cls: spec.class, widget: spec.widget });
+  }
+  return out;
 }
 
 describe("a Story element's brackets in the Formatted view", () => {
@@ -146,5 +160,88 @@ describe("the Formatted view's spans", () => {
       expect(state.field(spansForTests), `after step ${step}: ${JSON.stringify(state.doc.toString())}`)
         .toEqual(parseMarkup(state.doc.toString()));
     }
+  });
+});
+
+describe("the Formatted view's decorations", () => {
+  it("reveals markup at the cursor and hides it elsewhere, at the start, middle and end of a long Work", () => {
+    const filler = "Filler line with plain words.\n".repeat(1500);
+    const doc = "= Heading\nStart *bold* words.\n" + filler + "Middle _emph_ words.\n" + filler + "End `raw` words.";
+    const all = parseMarkup(doc);
+    type Delimited = Extract<Span, { kind: "strong" | "emph" | "raw" }>;
+    const spans = (["strong", "emph", "raw"] as const).map((kind) => {
+      const found = all.find((s): s is Delimited => s.kind === kind);
+      expect(found, kind).toBeDefined();
+      return found!;
+    });
+    const initial = editor(doc);
+    for (const span of spans) {
+      const line = initial.doc.lineAt(span.from);
+      const visible = [{ from: line.from, to: line.to }];
+      const delimiters = [span.open, span.close];
+      // Away from the markup: its delimiters are hidden.
+      let s = editor(doc);
+      const away = drawn(s, visible);
+      for (const [a, b] of delimiters) {
+        expect(away.some((d) => d.from === a && d.to === b && d.cls === undefined && d.widget === undefined),
+          `${span.kind}: hidden ${a}..${b}`).toBe(true);
+      }
+      // At the cursor inside it: its delimiters show as markup.
+      s = s.update({ selection: { anchor: Math.floor((span.from + span.to) / 2) } }).state;
+      const near = drawn(s, visible);
+      for (const [a, b] of delimiters) {
+        expect(near.some((d) => d.from === a && d.to === b && d.cls === "cm-tp-delimiter"),
+          `${span.kind}: revealed ${a}..${b}`).toBe(true);
+        expect(near.some((d) => d.from === a && d.to === b && d.cls === undefined && d.widget === undefined),
+          `${span.kind}: not hidden ${a}..${b}`).toBe(false);
+      }
+    }
+  });
+
+  it("draws a Footnote that starts before the visible range and reaches into it", () => {
+    const doc = "Before.\n#footnote[First line of the note\nSecond line with *bold* words.]\nAfter.";
+    const note = parseMarkup(doc).find((s): s is FootnoteSpan => s.kind === "footnote")!;
+    const line = editor(doc).doc.lineAt(doc.indexOf("Second line"));
+    const visible = [{ from: line.from, to: line.to }];
+    let s = editor(doc);
+    const folded = drawn(s, visible);
+    expect(folded.some((d) => d.from === note.from && d.to === note.to && d.widget?.folded === true && d.widget?.number === 1)).toBe(true);
+    expect(folded.some((d) => d.cls === "cm-tp-strong")).toBe(false); // nothing inside a folded Footnote is drawn
+    // With the cursor in the part that is on screen: it opens, and the markup inside it shows.
+    s = s.update({ selection: { anchor: doc.indexOf("Second line") } }).state;
+    const open = drawn(s, visible);
+    expect(open.some((d) => d.from === note.from && d.to === note.to)).toBe(false);
+    expect(open.some((d) => d.from === note.open[1] && d.to === note.close[0] && d.cls === "cm-tp-footnote")).toBe(true);
+    expect(open.some((d) => d.cls === "cm-tp-strong")).toBe(true);
+  });
+
+  it("keeps Footnotes folded as the cursor moves around them", () => {
+    const doc = "A#footnote[First note.] between #footnote[Second note.] tail #footnote[Third note.] end.";
+    const notes = parseMarkup(doc).filter((s): s is FootnoteSpan => s.kind === "footnote");
+    expect(notes).toHaveLength(3);
+    const all = [{ from: 0, to: doc.length }];
+    const flags = (s: EditorState) => drawn(s, all)
+      .filter((d) => d.widget && typeof d.widget.folded === "boolean")
+      .map((d) => [d.widget.number, d.widget.folded])
+      .sort((a, b) => a[0] - b[0]);
+    let s = editor(doc);
+    expect(flags(s)).toEqual([[1, true], [2, true], [3, true]]);
+    // Between the first and second: all stay folded.
+    s = s.update({ selection: { anchor: doc.indexOf(" between") + 4 } }).state;
+    expect(flags(s)).toEqual([[1, true], [2, true], [3, true]]);
+    // Inside the second: only it opens.
+    s = s.update({ selection: { anchor: notes[1].from + 3 } }).state;
+    expect(flags(s)).toEqual([[1, true], [2, false], [3, true]]);
+    // Past the third: they are all folded again.
+    s = s.update({ selection: { anchor: doc.indexOf(" end.") + 2 } }).state;
+    expect(flags(s)).toEqual([[1, true], [2, true], [3, true]]);
+  });
+
+  it("decorates the lines of a block Story element whose head is before the visible range", () => {
+    const doc = "#block-text[First line\nSecond line\nThird line]";
+    const s = editor(doc);
+    const middle = s.doc.line(2);
+    const decos = drawn(s, [{ from: middle.from, to: middle.to }]);
+    expect(decos.some((d) => d.from === middle.from && d.cls === "cm-tp-block")).toBe(true);
   });
 });

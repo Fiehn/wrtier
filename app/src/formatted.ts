@@ -8,9 +8,9 @@ import { fromHistory } from "./sync";
 import { Decoration, type DecorationSet, EditorView, hoverTooltip, keymap, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { Prec, RangeSet } from "@codemirror/state";
 import { parseMarkup, type Span } from "./markup";
-import { callAt, ElementChip, elementsFacet, type ElementInfo } from "./elements";
+import { callAt, type Call, ElementChip, elementsFacet, type ElementInfo } from "./elements";
 import { withKey } from "./keys";
-import { footnoteSpans, footnoteText, includedNoteCount, numberFootnotes } from "./footnotes";
+import { footnoteText, includedNoteCount, numberFootnotes, type FootnoteSpan } from "./footnotes";
 import { inclusionsOf } from "./inclusions";
 import { atEveryLine } from "./paragraphview";
 
@@ -91,32 +91,76 @@ const spansField = StateField.define<Span[]>({
 export type Pair = { hash: number; open: number; close: number };
 
 const NO_PAIRS: Pair[] = [];
-/** The pairs found in each spans array: the spans change only with the text, so they are found once. */
-const recognised = new WeakMap<Span[], { elements: ElementInfo[]; pairs: Pair[] }>();
 
-/** The Story elements with a body written in the text now, as Pairs. */
-function recognized(state: EditorState): Pair[] {
+/** A span whose decorations can reach past the line it starts on, and how far they reach. */
+type LongSpan = { span: Span; reach: number };
+
+/** What the Formatted view works out once for a set of spans (and the Story elements the Work has). */
+type SpanInfo = {
+  elements: ElementInfo[];
+  pairs: Pair[];
+  /** Every Footnote, in the order they start. */
+  footnotes: FootnoteSpan[];
+  /** Spans that can reach into a visible range from a line before it. */
+  long: LongSpan[];
+  /** A Story element's `[` and `]`, in order, for hiding in view. */
+  brackets: number[];
+  bracketSet: Set<number>;
+  /** The Story element call each code span starts, where it is one. */
+  calls: Map<number, Call>;
+};
+
+const recognised = new WeakMap<Span[], SpanInfo>();
+
+/** What the Formatted view knows about a state's spans; worked out once per spans array. */
+function infoOf(state: EditorState): SpanInfo | null {
   // (A state without the Formatted view, such as the Raw view's just before switching back:
   // there's no markup to read in it.)
   const spans = state.field(spansField, false);
-  if (!spans) return NO_PAIRS;
+  if (!spans) return null;
   const elements = state.facet(elementsFacet);
   const known = recognised.get(spans);
-  if (known && known.elements === elements) return known.pairs;
+  if (known && known.elements === elements) return known;
   const pairs: Pair[] = [];
+  const footnotes: FootnoteSpan[] = [];
+  const long: LongSpan[] = [];
+  const calls = new Map<number, Call>();
+  const doc = state.doc;
   for (const span of spans) {
+    let reach = span.to;
     // A Footnote's brackets are kept the same way (formatted.ts shows them itself).
     if (span.kind === "footnote") {
+      footnotes.push(span);
       pairs.push({ hash: span.open[0], open: span.open[1] - 1, close: span.close[0] });
-      continue;
+    } else if (span.kind === "code") {
+      const call = callAt(doc, span.from, span.to, elements);
+      if (call) {
+        calls.set(span.from, call);
+        if (call.close) pairs.push({ hash: call.from, open: call.head[1] - 1, close: call.close[0] });
+        if (call.close && call.info.shownAs === "block" && call.info.inWork) reach = Math.max(reach, doc.lineAt(call.close[0]).to);
+      }
     }
-    if (span.kind !== "code") continue;
-    const call = callAt(state.doc, span.from, span.to, elements);
-    if (call?.close) pairs.push({ hash: call.from, open: call.head[1] - 1, close: call.close[0] });
+    if (reach > doc.lineAt(span.from).to) long.push({ span, reach });
   }
-  const found = pairs.length === 0 ? NO_PAIRS : pairs;
-  recognised.set(spans, { elements, pairs: found });
-  return found;
+  footnotes.sort((a, b) => a.from - b.from);
+  const notes = new Set(footnotes.map((f) => f.open[1] - 1));
+  const brackets = pairs.filter((p) => !notes.has(p.open)).flatMap((p) => [p.open, p.close]).sort((a, b) => a - b);
+  const info: SpanInfo = {
+    elements,
+    pairs: pairs.length === 0 ? NO_PAIRS : pairs,
+    footnotes,
+    long,
+    brackets,
+    bracketSet: new Set(brackets),
+    calls,
+  };
+  recognised.set(spans, info);
+  return info;
+}
+
+/** The Story elements with a body written in the text now, as Pairs. */
+function recognized(state: EditorState): Pair[] {
+  return infoOf(state)?.pairs ?? NO_PAIRS;
 }
 
 /** Was the character at `pos` deleted by these changes? */
@@ -272,10 +316,22 @@ const footnoteBody = Decoration.mark({ class: "cm-tp-footnote" });
 /** Stretches of text to show even inside a folded Footnote (Find's current match): the Footnote opens. */
 export const keepOpen = Facet.define<[number, number][], [number, number][]>({ combine: (values) => values.flat() });
 
+type InclusionViews = ReturnType<typeof inclusionsOf>;
+const NO_INCLUSIONS: InclusionViews = [];
+const numbersByFootnotes = new WeakMap<FootnoteSpan[], WeakMap<InclusionViews, Map<number, number>>>();
+
 /** The editor's number for each of the Work's Footnotes (by where it starts), counting its Inclusions'. */
-function footnoteNumbers(state: EditorState, spans: Span[]): Map<number, number> {
-  const others = inclusionsOf(state).map((v) => ({ at: v.at, count: includedNoteCount(v) }));
-  return numberFootnotes(footnoteSpans(spans), others);
+function footnoteNumbers(state: EditorState, footnotes: FootnoteSpan[]): Map<number, number> {
+  const views = inclusionsOf(state);
+  const key = views.length === 0 ? NO_INCLUSIONS : views;
+  let byViews = numbersByFootnotes.get(footnotes);
+  if (!byViews) numbersByFootnotes.set(footnotes, byViews = new WeakMap());
+  const known = byViews.get(key);
+  if (known) return known;
+  const others = key.map((v) => ({ at: v.at, count: includedNoteCount(v) }));
+  const numbers = numberFootnotes(footnotes, others);
+  byViews.set(key, numbers);
+  return numbers;
 }
 
 const hide = Decoration.replace({});
@@ -297,14 +353,37 @@ const headingLines = [1, 2, 3, 4, 5, 6].map((level) => Decoration.line({ class: 
 /** A line inside a block Story element (an epigraph, a letter). */
 const blockLine = Decoration.line({ class: "cm-tp-block" });
 
+/** The index of the first value in a sorted array that is at least `value`. */
+function firstAtLeast(sorted: readonly number[], value: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** The index of the first span in `spans` (sorted by `from`) whose start is at least `pos`. */
+function firstSpanFrom(spans: readonly Span[], pos: number): number {
+  let lo = 0;
+  let hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].from < pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
- * The decorations for what's on screen, given where the cursor and selections are; and the
+ * The decorations for `visible` in `state`, given where the cursor and selections are; and the
  * Footnotes' markers, which the cursor steps over whole (`atomic`).
  */
-function decorate(view: EditorView): { decorations: DecorationSet; atomic: DecorationSet } {
-  const state = view.state;
+export function decorationsIn(state: EditorState, visible: readonly { from: number; to: number }[]): { decorations: DecorationSet; atomic: DecorationSet } {
   const spans = state.field(spansField);
-  const elements = state.facet(elementsFacet);
+  const info = infoOf(state)!;
   const ranges = state.selection.ranges;
   const touched = (from: number, to: number) => ranges.some((r) => r.from <= to && r.to >= from);
   const onLine = (pos: number) => {
@@ -314,99 +393,130 @@ function decorate(view: EditorView): { decorations: DecorationSet; atomic: Decor
   const kept = state.facet(keepOpen);
   // Footnotes: folded into their number unless the cursor is in (or right next to) one. Nothing
   // inside a folded one is decorated: it's all under its marker.
-  const footnotes = footnoteSpans(spans);
-  const numbers = footnotes.length ? footnoteNumbers(state, spans) : new Map<number, number>();
+  const footnotes = info.footnotes;
+  const numbers = footnotes.length ? footnoteNumbers(state, footnotes) : new Map<number, number>();
   const folded: [number, number][] = [];
+  const foldedFrom = new Set<number>();
+  let cover: [number, number] | null = null;
   for (const f of footnotes) {
-    if (folded.some(([a, b]) => f.from >= a && f.to <= b)) continue;
-    if (!touched(f.from, f.to) && !kept.some(([a, b]) => a > f.open[0] && b < f.to)) folded.push([f.from, f.to]);
+    // Footnotes are in order and nest only inside one another: a folded one covers all that start in it.
+    if (cover && f.from > cover[1]) cover = null;
+    if (cover && f.from >= cover[0] && f.to <= cover[1]) continue;
+    if (touched(f.from, f.to) || kept.some(([a, b]) => a > f.open[0] && b < f.to)) continue;
+    folded.push([f.from, f.to]);
+    foldedFrom.add(f.from);
+    cover = [f.from, f.to];
   }
-  const underFold = (from: number, to: number) => folded.some(([a, b]) => from >= a && to <= b && !(from === a && to === b));
-  // Every Story element's `[` and `]`: never shown in the Formatted view. (A Footnote's are shown
-  // its own way, below.)
-  const notes = new Set(footnotes.map((f) => f.open[1] - 1));
-  const pairs = pairsIn(state).filter((p) => !notes.has(p.open));
-  const brackets = new Set(pairs.flatMap((p) => [p.open, p.close]));
+  // `folded` holds Footnotes that do not overlap, in order: the last one starting at or before a place decides it.
+  const underFold = (from: number, to: number) => {
+    let lo = 0;
+    let hi = folded.length - 1;
+    let at = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (folded[mid][0] <= from) { at = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    if (at === -1) return false;
+    const [a, b] = folded[at];
+    return to <= b && !(from === a && to === b);
+  };
   const decos = [];
   const atomic: ReturnType<typeof footnoteEnd.range>[] = [];
-  for (const { from: top, to: bottom } of view.visibleRanges) {
-    for (const span of spans) {
-      if (span.to < top || span.from > bottom) continue;
-      if (underFold(span.from, span.to)) continue;
-      const near = touched(span.from, span.to);
-      switch (span.kind) {
-        case "footnote": {
-          const number = numbers.get(span.from) ?? 0;
-          if (folded.some(([a, b]) => a === span.from && b === span.to)) {
-            const mark = Decoration.replace({ widget: new FootnoteMark(number, true) }).range(span.from, span.to);
-            decos.push(mark);
-            atomic.push(mark);
-            break;
-          }
-          const head = Decoration.replace({ widget: new FootnoteMark(number, false) }).range(span.open[0], span.open[1]);
-          decos.push(head);
-          atomic.push(head);
-          if (span.close[0] > span.open[1]) decos.push(footnoteBody.range(span.open[1], span.close[0]));
-          const end = footnoteEnd.range(span.close[0], span.close[1]);
-          decos.push(end);
-          atomic.push(end);
+  const paint = (span: Span) => {
+    if (underFold(span.from, span.to)) return;
+    const near = touched(span.from, span.to);
+    switch (span.kind) {
+      case "footnote": {
+        const number = numbers.get(span.from) ?? 0;
+        if (foldedFrom.has(span.from)) {
+          const mark = Decoration.replace({ widget: new FootnoteMark(number, true) }).range(span.from, span.to);
+          decos.push(mark);
+          atomic.push(mark);
           break;
         }
-        case "heading": {
-          decos.push(headingLines[Math.min(span.level, 6) - 1].range(state.doc.lineAt(span.from).from));
-          if (span.mark[1] > span.mark[0]) {
-            decos.push((onLine(span.from) ? styles.delimiter : hide).range(span.mark[0], span.mark[1]));
-          }
-          break;
-        }
-        case "strong":
-        case "emph":
-        case "raw": {
-          if (span.close[0] > span.open[1]) decos.push(styles[span.kind].range(span.open[1], span.close[0]));
-          for (const [a, b] of [span.open, span.close]) {
-            if (b > a) decos.push((near ? styles.delimiter : hide).range(a, b));
-          }
-          break;
-        }
-        case "escape":
-          if (!near) decos.push(hide.range(span.from, span.from + 1));
-          break;
-        case "glyph":
-          if (!near) decos.push(Decoration.replace({ widget: new Glyph(span.glyph) }).range(span.from, span.to));
-          break;
-        case "code": {
-          // A Story element: its command as a chip (as written, and editable, while the cursor
-          // is in the element), a block's lines set apart. Its brackets are never shown here:
-          // they're hidden below, with every pair's.
-          if (span.to - span.from === 1 && brackets.has(span.from)) break; // a closing `]`: hidden
-          const call = callAt(state.doc, span.from, span.to, elements);
-          if (!call) {
-            decos.push(styles.code.range(span.from, span.to));
-            break;
-          }
-          const command = call.close ? call.head[1] - 1 : call.head[1]; // without its `[`
-          const end = call.close?.[1] ?? call.head[1];
-          if (touched(call.from, end)) {
-            decos.push(styles.code.range(call.from, command));
-          } else {
-            decos.push(Decoration.replace({ widget: new ElementChip(call.info, call.close === null) }).range(call.from, command));
-          }
-          if (call.info.shownAs === "block" && call.info.inWork && call.close) {
-            const first = state.doc.lineAt(call.head[0]).number;
-            const last = state.doc.lineAt(call.close[0]).number;
-            for (let n = first; n <= last; n++) decos.push(blockLine.range(state.doc.line(n).from));
-          }
-          break;
-        }
-        default:
-          if (span.to > span.from) decos.push(styles[span.kind].range(span.from, span.to));
+        const head = Decoration.replace({ widget: new FootnoteMark(number, false) }).range(span.open[0], span.open[1]);
+        decos.push(head);
+        atomic.push(head);
+        if (span.close[0] > span.open[1]) decos.push(footnoteBody.range(span.open[1], span.close[0]));
+        const end = footnoteEnd.range(span.close[0], span.close[1]);
+        decos.push(end);
+        atomic.push(end);
+        break;
       }
+      case "heading": {
+        decos.push(headingLines[Math.min(span.level, 6) - 1].range(state.doc.lineAt(span.from).from));
+        if (span.mark[1] > span.mark[0]) {
+          decos.push((onLine(span.from) ? styles.delimiter : hide).range(span.mark[0], span.mark[1]));
+        }
+        break;
+      }
+      case "strong":
+      case "emph":
+      case "raw": {
+        if (span.close[0] > span.open[1]) decos.push(styles[span.kind].range(span.open[1], span.close[0]));
+        for (const [a, b] of [span.open, span.close]) {
+          if (b > a) decos.push((near ? styles.delimiter : hide).range(a, b));
+        }
+        break;
+      }
+      case "escape":
+        if (!near) decos.push(hide.range(span.from, span.from + 1));
+        break;
+      case "glyph":
+        if (!near) decos.push(Decoration.replace({ widget: new Glyph(span.glyph) }).range(span.from, span.to));
+        break;
+      case "code": {
+        // A Story element: its command as a chip (as written, and editable, while the cursor
+        // is in the element), a block's lines set apart. Its brackets are never shown here:
+        // they're hidden below, with every pair's.
+        if (span.to - span.from === 1 && info.bracketSet.has(span.from)) break; // a closing `]`: hidden
+        const call = info.calls.get(span.from) ?? null;
+        if (!call) {
+          decos.push(styles.code.range(span.from, span.to));
+          break;
+        }
+        const command = call.close ? call.head[1] - 1 : call.head[1]; // without its `[`
+        const end = call.close?.[1] ?? call.head[1];
+        if (touched(call.from, end)) {
+          decos.push(styles.code.range(call.from, command));
+        } else {
+          decos.push(Decoration.replace({ widget: new ElementChip(call.info, call.close === null) }).range(call.from, command));
+        }
+        if (call.info.shownAs === "block" && call.info.inWork && call.close) {
+          const first = state.doc.lineAt(call.head[0]).number;
+          const last = state.doc.lineAt(call.close[0]).number;
+          for (let n = first; n <= last; n++) decos.push(blockLine.range(state.doc.line(n).from));
+        }
+        break;
+      }
+      default:
+        if (span.to > span.from) decos.push(styles[span.kind].range(span.from, span.to));
     }
-    for (const b of brackets) {
-      if (b >= top && b <= bottom && !underFold(b, b + 1)) decos.push(hide.range(b, b + 1));
+  };
+  for (const { from: top, to: bottom } of visible) {
+    const start = state.doc.lineAt(top).from;
+    // The spans that start on or after the first line in view: binary search over the sorted spans.
+    for (let i = firstSpanFrom(spans, start); i < spans.length && spans[i].from <= bottom; i++) {
+      if (spans[i].to >= top) paint(spans[i]);
+    }
+    // Those that start on a line before it and reach into it: a short list, checked separately.
+    for (const { span, reach } of info.long) {
+      if (span.from >= start || reach < top) continue;
+      paint(span);
+    }
+    // Every Story element's `[` and `]` in view: never shown in the Formatted view. (A Footnote's are
+    // shown its own way, by its span above.)
+    for (let i = firstAtLeast(info.brackets, top); i < info.brackets.length && info.brackets[i] <= bottom; i++) {
+      const b = info.brackets[i];
+      if (!underFold(b, b + 1)) decos.push(hide.range(b, b + 1));
     }
   }
   return { decorations: Decoration.set(decos, true), atomic: Decoration.set(atomic, true) };
+}
+
+/** The decorations for what's on screen in a view. */
+function decorate(view: EditorView): { decorations: DecorationSet; atomic: DecorationSet } {
+  return decorationsIn(view.state, view.visibleRanges);
 }
 
 /**
@@ -416,9 +526,9 @@ function decorate(view: EditorView): { decorations: DecorationSet; atomic: Decor
 function selectFootnote(forward: boolean) {
   return (view: EditorView) => {
     const sel = view.state.selection.main;
-    const spans = view.state.field(spansField, false);
-    if (!sel.empty || !spans) return false;
-    const f = footnoteSpans(spans).filter((s) => (forward ? s.from === sel.head : s.to === sel.head)).pop();
+    const footnotes = infoOf(view.state)?.footnotes;
+    if (!sel.empty || !footnotes) return false;
+    const f = footnotes.filter((s) => (forward ? s.from === sel.head : s.to === sel.head)).pop();
     if (!f) return false;
     view.dispatch({ selection: { anchor: f.from, head: f.to }, scrollIntoView: true });
     return true;
@@ -499,9 +609,11 @@ const explained: Partial<Record<Span["kind"], string>> = {
 
 /** On desktop, hovering over formatting says how it's written; over a folded Footnote, what it says. */
 const tooltips = hoverTooltip((view, pos) => {
-  const spans = view.state.field(spansField);
-  const note = footnoteSpans(spans).filter((f) => f.from <= pos && pos <= f.to).pop();
-  if (note && !view.state.selection.ranges.some((r) => r.from <= note.to && r.to >= note.from)) {
+  const state = view.state;
+  const spans = state.field(spansField);
+  const footnotes = infoOf(state)?.footnotes ?? [];
+  const note = footnotes.filter((f) => f.from <= pos && pos <= f.to).pop();
+  if (note && !state.selection.ranges.some((r) => r.from <= note.to && r.to >= note.from)) {
     return {
       pos: note.from,
       end: note.to,
@@ -509,8 +621,8 @@ const tooltips = hoverTooltip((view, pos) => {
       create: () => {
         const dom = document.createElement("div");
         dom.className = "cm-tp-tooltip cm-tp-footnote-tooltip";
-        const number = footnoteNumbers(view.state, spans).get(note.from) ?? 0;
-        const text = footnoteText(view.state.doc.toString(), note);
+        const number = footnoteNumbers(state, footnotes).get(note.from) ?? 0;
+        const text = footnoteText(state.doc.toString(), note);
         dom.textContent = `${number}. ${text || "(an empty Footnote)"}`;
         return { dom };
       },
