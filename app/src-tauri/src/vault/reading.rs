@@ -311,7 +311,7 @@ mod tests {
         let Reading::Text { identity, .. } = read(&mut vault, "Rain", None, None) else { panic!("not read") };
         let identity = identity.unwrap();
 
-        vault.rename_work("Rain", "Stories/Rain at sea").unwrap();
+        vault.rename_work("Rain", "Stories/Rain at sea", 2000).unwrap();
         let reading = read(&mut vault, "Rain", Some(&identity), None);
         assert_eq!(text_of(&reading).0, "Stories/Rain at sea");
 

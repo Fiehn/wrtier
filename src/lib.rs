@@ -11,6 +11,7 @@ pub mod images;
 pub mod paragraphs;
 pub mod typst_body;
 pub mod sync;
+pub mod places;
 pub mod invite;
 #[doc(hidden)]
 pub mod reference; // the slow, simple version the fast one is tested against

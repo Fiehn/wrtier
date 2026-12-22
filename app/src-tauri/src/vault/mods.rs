@@ -173,7 +173,7 @@ mod tests {
         vault.create_work("Rain", 1000).unwrap();
         vault.set_mod("Rain", "chapters", true, 2000).unwrap();
         vault.close_work("Rain", 3000);
-        let renamed = vault.rename_work("Rain", "Storm").unwrap();
+        let renamed = vault.rename_work("Rain", "Storm", 3500).unwrap();
         assert_eq!(vault.mods(Some(&renamed)).unwrap().work, names(&["chapters"]));
         vault.set_mod(&renamed, "spellcheck", true, 4000).unwrap();
         assert_eq!(vault.mods(Some(&renamed)).unwrap().work, names(&["chapters", "spellcheck"]));

@@ -26,7 +26,7 @@ use wrtier::ids::ChangeId;
 /// The file that makes a folder a Vault.
 pub const VAULT_FILE: &str = "vault.db";
 /// Folders at the top of the Vault that hold something other than Works.
-const NOT_WORKS: &[&str] = &["styles", "themes", "fonts", crate::spelling::FOLDER];
+const NOT_WORKS: &[&str] = wrtier::places::NOT_FOLDERS;
 
 pub struct Vault {
     pub root: PathBuf,
@@ -56,9 +56,6 @@ pub struct Vault {
     library_generation: u64,
     /// Why the default Styles couldn't be written, if they couldn't.
     defaults_problem: Option<String>,
-    /// Each `.db`'s Work ID, read once (and again if the file changes): how Inclusions find the
-    /// Works they include, and how a Work keeps its colour.
-    identities: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<String>)>,
     /// Included Works read from disk (see `inclusions::DocCache`).
     included_docs: inclusions::DocCache,
     /// Pictures read for compiles lately, by hash (see `images::PictureCache`).
@@ -172,6 +169,8 @@ pub struct PreambleView {
 /// one field per file, holding the version written.
 const DEFAULTS_RECORD: &str = "defaults";
 
+#[cfg(test)]
+mod across_devices;
 mod colours;
 mod find;
 mod hidden;
@@ -373,7 +372,6 @@ impl Vault {
             themes_stamp: crate::themes::stamp(root),
             library_generation: 0,
             defaults_problem: None,
-            identities: HashMap::new(),
             included_docs: inclusions::DocCache::default(),
             pictures: images::PictureCache::default(),
             shelves: preamble::ShelfCache::new(root),
@@ -577,6 +575,11 @@ impl Vault {
             if let Err(problem) = self.recover(&id, now_ms) {
                 problems.push(problem);
             }
+        }
+        // Each Work's files go where `vault.db` says it is, or it's recorded where they are.
+        self.absorb_vault_copies(&mut problems);
+        if let Err(reason) = self.reconcile_places(now_ms) {
+            problems.push(SyncProblem { path: VAULT_FILE.into(), reason, newer: false });
         }
         let mut files = self.walk();
 
@@ -969,6 +972,9 @@ impl Vault {
         let header = preamble::text_file_header(&doc, &self.shelf());
         storage::write_text_file(&db, &typ, &doc, &header, now_ms).map_err(err)?;
         self.give_new_work_mods(&work_id, now_ms)?;
+        // Its place is recorded as it's made: where two Devices make a Work at one place, the
+        // later is the one renamed.
+        self.reconcile_places(now_ms)?;
         self.open_work(&id, now_ms)
     }
 

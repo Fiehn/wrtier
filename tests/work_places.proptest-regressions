@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5a87c027faf440567184012aea0ba0f0a0cfae1688b4c3a0ad8d00eac6269a76 # shrinks to actions = [Make { device: 0, work: 2, folder: 2, name: 0 }, Make { device: 1, work: 0, folder: 2, name: 0 }]
+cc bb271c9b17ee3edd78d9bca6c1a359aacab60dd8eae66978d89648d68bc38238 # shrinks to actions = [Make { device: 0, work: 0, folder: 0, name: 0 }, Trash { device: 0, work: 0, trashed: true }]
+cc 3bf81283c1224dc283efe7d893f1e32a258031bfd17c7a99f60bb9a0458ad589 # shrinks to actions = [Make { device: 0, work: 2, folder: 1, name: 0 }, Make { device: 2, work: 0, folder: 0, name: 0 }, Make { device: 0, work: 1, folder: 0, name: 0 }, Make { device: 0, work: 0, folder: 0, name: 0 }]
+cc ddfa035176144cb237dff80246dc5891ee27fc8000b9301b354360bb2d90a218 # shrinks to actions = [Make { device: 1, work: 1, folder: 1, name: 0 }, Make { device: 0, work: 0, folder: 1, name: 0 }]
+cc b965c4aa4f164080dbde0580d9dde204c2b93bec90291acc4ccd56c2c92d0d4a # shrinks to actions = [Make { device: 0, work: 0, folder: 1, name: 0 }, Sync { a: 0, b: 1 }, RenameFolder { device: 1, pick: 0, to: 0 }, RenameFolder { device: 0, pick: 1, to: 2 }]
+cc fbd8d596477643b76600f6e56ad15b885df97390883dd3f8657d1de081f9d88a # shrinks to actions = [Make { device: 1, work: 0, folder: 1, name: 0 }, MakeFolder { device: 0, to: 2 }, MakeFolder { device: 0, to: 0 }, MakeFolder { device: 0, to: 3 }]

@@ -3,10 +3,9 @@
 //! data in `vault.db`, never in a History, so a Milestone or a Revert never changes it, and
 //! switching the Mod off keeps every colour for later.
 //!
-//! One record, one field per Work or Folder: "work.<Work ID>" (`storage::identity`, so the
-//! colour follows renames, moves and the trash) and "folder.<path>" (which follows the app's own
-//! renames, as a Hidden folder does). An empty value is no colour. Two Devices colouring the
-//! same one: the later wins.
+//! One record, one field per Work or Folder: "work.<Work ID>" (`storage::identity`) and
+//! "folder.<Folder ID>" (ADR 0028), so a colour follows renames, moves and the trash. An empty
+//! value is no colour. Two Devices colouring the same one: the later wins.
 
 use super::moves::folder_under;
 use super::*;
@@ -45,7 +44,8 @@ impl Vault {
         if !folder_under(&self.root, &path)?.is_dir() {
             return Err(format!("{path} isn't a folder in the Vault anymore."));
         }
-        self.set_colour_field(&format!("{FOLDER}{path}"), colour, now_ms)
+        let id = self.folder_id(&path, now_ms)?;
+        self.set_colour_field(&format!("{FOLDER}{id}"), colour, now_ms)
     }
 
     fn set_colour_field(&mut self, field: &str, colour: &str, now_ms: u64) -> Result<(), String> {
@@ -75,36 +75,12 @@ impl Vault {
             }
         }
         for (field, colour) in &set {
-            if let Some(path) = field.strip_prefix(FOLDER) {
-                colours.folders.insert(path.to_string(), colour.clone());
+            let Some(id) = field.strip_prefix(FOLDER) else { continue };
+            if let Some(path) = wrtier::places::folder_path(&self.vault_doc, id) {
+                colours.folders.insert(path, colour.clone());
             }
         }
         colours
-    }
-
-    /// The app renamed or moved the Folder `from` to `to`: the colours of it and the Folders in
-    /// it follow. (A Work's follows by itself, being kept by the Work's ID.)
-    pub(super) fn folder_colours_follow(&mut self, from: &str, to: &str, now_ms: u64) -> Result<(), String> {
-        let mut changes = Vec::new();
-        for (field, colour) in self.vault_doc.fields_of(RECORD) {
-            let Some(path) = field.strip_prefix(FOLDER) else { continue };
-            if colour.is_empty() {
-                continue;
-            }
-            let moved = if path == from {
-                to.to_string()
-            } else if let Some(rest) = path.strip_prefix(from).and_then(|r| r.strip_prefix('/')) {
-                format!("{to}/{rest}")
-            } else {
-                continue;
-            };
-            changes.push(self.vault_doc.set_field_local(RECORD, &field, "", now_ms));
-            changes.push(self.vault_doc.set_field_local(RECORD, &format!("{FOLDER}{moved}"), &colour, now_ms));
-        }
-        if changes.is_empty() {
-            return Ok(());
-        }
-        self.save_vault(&changes)
     }
 }
 
@@ -125,11 +101,11 @@ mod tests {
         vault.create_work("Storm", 1000).unwrap();
         vault.set_work_colour("Rain", "red", 2000).unwrap();
         assert_eq!(vault.list(2100).colours.works, map(&[("Rain", "red")]));
-        vault.rename_work("Rain", "Short stories/Rain").unwrap();
+        vault.rename_work("Rain", "Short stories/Rain", 3000).unwrap();
         assert_eq!(vault.list(3100).colours.works, map(&[("Short stories/Rain", "red")]));
         vault.trash_work("Short stories/Rain", 4000).unwrap();
         assert!(vault.list(4100).colours.works.is_empty());
-        vault.restore_work("Short stories/Rain").unwrap();
+        vault.restore_work("Short stories/Rain", 5000).unwrap();
         assert_eq!(vault.list(5100).colours.works, map(&[("Short stories/Rain", "red")]));
         // No colour again; and a colour that isn't one of the slots is refused.
         vault.set_work_colour("Short stories/Rain", "", 6000).unwrap();
@@ -145,7 +121,7 @@ mod tests {
         vault.create_work("Rain", 1000).unwrap();
         vault.set_work_colour("Rain", "red", 2000).unwrap();
         assert_eq!(vault.list(2100).colours.works, map(&[("Rain", "red")]));
-        vault.rename_work("Rain", "Old/Rain").unwrap();
+        vault.rename_work("Rain", "Old/Rain", 2500).unwrap();
         vault.create_work("Rain", 3000).unwrap();
         assert_eq!(vault.list(3100).colours.works, map(&[("Old/Rain", "red")]));
     }
@@ -154,8 +130,8 @@ mod tests {
     fn a_folders_colour_follows_the_apps_own_renames() {
         let dir = tempfile::tempdir().unwrap();
         let mut vault = open(dir.path());
-        vault.create_folder("Writing/Short stories").unwrap();
-        vault.create_folder("Writing Notes").unwrap();
+        vault.create_folder("Writing/Short stories", 0).unwrap();
+        vault.create_folder("Writing Notes", 0).unwrap();
         vault.set_folder_colour("Writing", "teal", 1000).unwrap();
         vault.set_folder_colour("Writing/Short stories", "amber", 1000).unwrap();
         vault.set_folder_colour("Writing Notes", "green", 1000).unwrap();

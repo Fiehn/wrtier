@@ -93,8 +93,6 @@ impl Vault {
                 }
             }
         }
-        // Forget the IDs of files that aren't there any more.
-        self.identities.retain(|db, _| seen.contains(db));
         let index = Arc::new(index);
         if let Some(walked) = self.walked.as_mut() {
             walked.index = Some((index.clone(), unnamed));

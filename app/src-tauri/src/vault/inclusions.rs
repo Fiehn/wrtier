@@ -944,20 +944,10 @@ impl Around {
 }
 
 impl Vault {
-    /// A `.db`'s Work ID (`storage::identity`), read once and kept while the file is unchanged.
-    /// A different Work can come to have the same path (one renamed away, another made or moved
-    /// there), and an empty one gets its ID with its first Change: either way the file's time
-    /// differs, so it's read again.
+    /// A `.db`'s Work ID (`storage::identity_cached`: read once and kept while the file is
+    /// unchanged), or None if it has none or can't be read right now.
     pub(super) fn identity_of(&mut self, db: &Path) -> Option<String> {
-        let stamp = std::fs::metadata(db).and_then(|m| m.modified()).ok();
-        if let Some((at, known)) = self.identities.get(db) {
-            if stamp.is_some() && *at == stamp {
-                return known.clone();
-            }
-        }
-        let read = storage::identity(db).ok().flatten();
-        self.identities.insert(db.to_path_buf(), (stamp, read.clone()));
-        read
+        storage::identity_cached(db).ok().flatten()
     }
 
     /// Works in the Vault (`dbs`, its Histories) that have the same Work ID, because one was
@@ -1728,7 +1718,7 @@ mod tests {
         let trashed = v.shown_in("Collected", false).unwrap();
         assert_eq!(kept(&before, &trashed), [false, true]);
         assert_eq!(trashed[0].missing.as_deref(), Some("Sun is in the trash."));
-        v.rename_work("Rain", "Showers").unwrap();
+        v.rename_work("Rain", "Showers", 22_000).unwrap();
         let renamed = v.shown_in("Collected", false).unwrap();
         assert_eq!(kept(&trashed, &renamed), [true, false]);
         assert_eq!(renamed[1].name.as_deref(), Some("Showers"));

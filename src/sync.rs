@@ -353,8 +353,10 @@ impl Bundles {
         Ok(problems)
     }
 
-    /// Where a Work's History is in this Vault folder: found by its ID, or at `path` if it
-    /// isn't here yet.
+    /// Where a Work's History is in this Vault folder: found by its ID; if it isn't here yet,
+    /// at its place in `vault.db` (which a sender sends first), or else at `path`, where the
+    /// sender has it. Never another Work's: where one is there already (two Works given the
+    /// same place on two Devices), at `(2)`, `(3)`… until it's moved to its place.
     fn history_of(&self, key: &str, path: &str) -> Result<PathBuf> {
         if key == VAULT_KEY {
             return Ok(self.root.join(VAULT_FILE));
@@ -364,7 +366,22 @@ impl Bundles {
                 return Ok(db);
             }
         }
-        Ok(self.root.join(format!("{path}.db")))
+        let vault = self.root.join(VAULT_FILE);
+        let recorded = if vault.exists() {
+            let (_, doc) = storage::load(&vault, self.device).map_err(|e| e.to_string())?;
+            crate::places::places(&doc).get(key).map(|place| place.path())
+        } else {
+            None
+        };
+        let path = recorded.as_deref().unwrap_or(path);
+        for n in 1.. {
+            let free = if n == 1 { path.to_string() } else { format!("{path} ({n})") };
+            let db = self.root.join(format!("{free}.db"));
+            if !db.exists() && !self.root.join(format!("{free}.typ")).exists() {
+                return Ok(db);
+            }
+        }
+        unreachable!("some number is free")
     }
 
     /// Every History in the Vault folder: its key (Work ID, or `vault`), its path without `.db`,
@@ -380,13 +397,15 @@ impl Bundles {
             for entry in std::fs::read_dir(&folder)? {
                 let path = entry?.path();
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-                if name.starts_with('.') || name.ends_with(".images") {
+                // Hidden files are never Works, but the trash's are (so it can be restored anywhere).
+                let trash = folder == self.root && name == crate::places::TRASH;
+                if (name.starts_with('.') && !trash) || name.ends_with(".images") {
                     continue;
                 }
                 if path.is_dir() {
                     folders.push(path);
                 } else if name.ends_with(".db") && path != self.root.join(VAULT_FILE) && crate::conflicts::main_of(&path).is_none() {
-                    let Some(key) = storage::identity(&path).map_err(|e| e.to_string())? else { continue };
+                    let Some(key) = storage::identity_cached(&path).map_err(|e| e.to_string())? else { continue };
                     let relative = path.strip_prefix(&self.root).unwrap_or(&path).with_extension("");
                     let relative = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
                     found.push((key, relative, path));

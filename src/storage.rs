@@ -1243,6 +1243,40 @@ pub fn identity(db: &Path) -> Result<Option<String>> {
     Ok(first_change(db)?.map(|(id, hlc)| format!("{id}@{hlc}")))
 }
 
+/// `identity`, kept for each file while it's unchanged (the same time and size), so that what
+/// asks for every History's Work ID often (Device sync, putting Works in their places, the app's
+/// Inclusions) reads each only when it changed. Shared by everything in this process. Only what
+/// was read is kept: an error is returned, never taken for "no Work ID". A file that isn't there
+/// has none.
+pub fn identity_cached(db: &Path) -> Result<Option<String>> {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    type Known = HashMap<std::path::PathBuf, (Option<SystemTime>, u64, Option<String>)>;
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let meta = match std::fs::metadata(db) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let stamp = (meta.modified().ok(), meta.len());
+    {
+        let known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((at, len, id)) = known.as_ref().and_then(|k| k.get(db)) {
+            if at.is_some() && (*at, *len) == stamp {
+                return Ok(id.clone());
+            }
+        }
+    }
+    let id = identity(db)?;
+    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    if known.len() > 10_000 {
+        known.retain(|path, _| path.exists()); // forget files that are gone
+    }
+    known.insert(db.to_path_buf(), (stamp.0, stamp.1, id.clone()));
+    Ok(id)
+}
+
 /// Did this History record writing a Text file with exactly `text`, on any Device?
 /// Read-only. Used to recognise a Text file left behind when its Work was renamed.
 pub fn wrote_text(db: &Path, text: &str) -> Result<bool> {
@@ -1278,6 +1312,31 @@ pub fn sync_text_file_with(db: &Path, text_file: &Path, doc: &mut Doc, header: &
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// A History with the Work ID `id` and `text`, saved at `path`.
+    fn work_at(path: &Path, id: &str, text: &str) {
+        let mut doc = Doc::new(DeviceId(1));
+        let mut changes = vec![doc.set_field_local(WORK_RECORD, WORK_ID_FIELD, id, 1000)];
+        changes.push(doc.insert_local(0, text, 2000));
+        save(path, &changes, &doc).unwrap();
+    }
+
+    #[test]
+    fn a_work_id_kept_from_before_is_never_another_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Rain.db");
+        work_at(&path, "work-rain", "The rain had stopped.");
+        assert_eq!(identity_cached(&path).unwrap().as_deref(), Some("work-rain"));
+        // Another Work's History put in its place, as sync or Explorer would.
+        let other = dir.path().join("Storm.db");
+        work_at(&other, "work-storm", "Thunder.");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert_eq!(identity_cached(&path).unwrap().as_deref(), Some("work-storm"));
+        // Gone: no Work ID.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(identity_cached(&path).unwrap(), None);
+    }
 
     #[test]
     fn read_new_reads_in_full_only_what_isnt_known() {

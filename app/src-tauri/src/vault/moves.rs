@@ -6,9 +6,10 @@
 //! changes, so an open tab finds its History again wherever it went.
 
 use super::*;
+use wrtier::places;
 
 /// The Vault's trash folder.
-pub const TRASH: &str = ".trash";
+pub const TRASH: &str = places::TRASH;
 
 /// A Work in the trash.
 #[derive(Serialize, Debug, PartialEq, ts_rs::TS)]
@@ -86,15 +87,27 @@ impl Vault {
         Ok(parts.join("/"))
     }
 
-    /// Makes a new, empty folder for Works. Returns its path.
-    pub fn create_folder(&mut self, path: &str) -> Result<String, String> {
+    /// Makes a new, empty folder for Works, on every Device. Returns its path.
+    pub fn create_folder(&mut self, path: &str, now_ms: u64) -> Result<String, String> {
         let path = self.checked_folder(path)?;
         let dir = folder_under(&self.root, &path)?;
         if dir.exists() {
             return Err(format!("There's already a folder called {path}."));
         }
-        std::fs::create_dir_all(&dir).map_err(err)?;
+        let changes = places::make_folder_local(&mut self.vault_doc, &path, now_ms);
+        self.save_vault(&changes)?;
+        self.reconcile_places(now_ms)?;
         Ok(path)
+    }
+
+    /// The Folder at `path`'s ID, recording it first if it's a folder `vault.db` doesn't have yet
+    /// (made outside the app since the Vault was last listed).
+    pub(super) fn folder_id(&mut self, path: &str, now_ms: u64) -> Result<String, String> {
+        if let Some(id) = places::folder_of(&self.vault_doc, path) {
+            return Ok(id);
+        }
+        self.reconcile_places(now_ms)?;
+        places::folder_of(&self.vault_doc, path).ok_or_else(|| format!("{path} isn't a folder in the Vault anymore."))
     }
 
     /// The open Works inside a folder.
@@ -103,8 +116,9 @@ impl Vault {
         self.works.keys().filter(|id| id.starts_with(&prefix)).cloned().collect()
     }
 
-    /// Renames (or moves) a folder with everything in it. Works open in it keep their tabs, and
-    /// Hidden folders at or inside it stay hidden. Returns, for each open Work, its old and new ID.
+    /// Renames (or moves) a folder with everything in it, on every Device: it stays the same
+    /// Folder, so what's put in it elsewhere meanwhile follows, and it stays hidden or coloured.
+    /// Works open in it keep their tabs. Returns, for each open Work, its old and new ID.
     pub fn rename_folder(&mut self, path: &str, new_path: &str, now_ms: u64) -> Result<Vec<(String, String)>, String> {
         let from = folder_under(&self.root, path)?;
         if !from.is_dir() {
@@ -127,10 +141,10 @@ impl Vault {
                 work.save();
             }
         }
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(err)?;
-        }
-        std::fs::rename(&from, &to).map_err(err)?;
+        self.folder_id(path, now_ms)?;
+        let changes = places::rename_folder_local(&mut self.vault_doc, path, &new_path, now_ms);
+        self.save_vault(&changes)?;
+        self.reconcile_places(now_ms)?;
         let mut moved = Vec::new();
         for id in open {
             let new_id = format!("{new_path}/{}", &id[path.len() + 1..]);
@@ -141,15 +155,11 @@ impl Vault {
             self.aliases.insert(id.clone(), new_id.clone());
             moved.push((id, new_id));
         }
-        // The folder has moved already: if a mark can't be saved, it shows again (uncoloured,
-        // or not hidden), which is the safe way round: nothing is hidden by mistake.
-        let _ = self.hidden_folders_follow(path, &new_path, now_ms);
-        let _ = self.folder_colours_follow(path, &new_path, now_ms);
         Ok(moved)
     }
 
-    /// Moves a folder with everything in it to the trash (closing any Works open in it first).
-    /// Its Works can then be restored one by one.
+    /// Moves a folder with everything in it to the trash, on every Device (closing any Works
+    /// open in it first). Its Works can then be restored one by one.
     pub fn trash_folder(&mut self, path: &str, now_ms: u64) -> Result<(), String> {
         let from = folder_under(&self.root, path)?;
         if !from.is_dir() {
@@ -158,17 +168,25 @@ impl Vault {
         for id in self.open_inside(path) {
             self.close_work(&id, now_ms);
         }
-        let trash_path = free_folder(&self.trash_root(), path)?;
-        let to = folder_under(&self.trash_root(), &trash_path)?;
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(err)?;
+        self.folder_id(path, now_ms)?;
+        let changes = places::trash_folder_local(&mut self.vault_doc, path, now_ms);
+        self.save_vault(&changes)?;
+        self.reconcile_places(now_ms)?;
+        // What's left in it isn't a Work (another program's files): it goes to the trash too.
+        if from.is_dir() {
+            let trash_path = free_folder(&self.trash_root(), path)?;
+            let to = folder_under(&self.trash_root(), &trash_path)?;
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent).map_err(err)?;
+            }
+            std::fs::rename(&from, &to).map_err(err)?;
         }
-        std::fs::rename(&from, &to).map_err(err)
+        Ok(())
     }
 
-    /// Renames a Work (possibly into another folder). An open Work keeps its tab, its undo and
-    /// any open burst. Returns the new ID.
-    pub fn rename_work(&mut self, id: &str, new_name: &str) -> Result<String, String> {
+    /// Renames a Work (possibly into another folder), on every Device. An open Work keeps its
+    /// tab, its undo and any open burst. Returns the new ID.
+    pub fn rename_work(&mut self, id: &str, new_name: &str, now_ms: u64) -> Result<String, String> {
         let id = &self.current_id(id);
         let (db, _) = self.paths(id)?;
         if !db.exists() {
@@ -185,6 +203,7 @@ impl Vault {
             self.works.insert(new_id.clone(), work);
             self.aliases.insert(id.clone(), new_id.clone());
         }
+        self.reconcile_places(now_ms)?;
         Ok(new_id)
     }
 
@@ -200,7 +219,8 @@ impl Vault {
         }
         let trash_id = free_id(&self.trash_root(), id)?;
         let (trash_db, _) = paths_under(&self.trash_root(), &trash_id)?;
-        move_work(&db, &trash_db)
+        move_work(&db, &trash_db)?;
+        self.reconcile_places(now_ms)
     }
 
     /// The Works in the trash.
@@ -218,7 +238,7 @@ impl Vault {
 
     /// Puts a Work back from the trash where it was (as "Rain (2)" if that name is taken now).
     /// A tab still open on it follows it back. Returns its ID.
-    pub fn restore_work(&mut self, trash_id: &str) -> Result<String, String> {
+    pub fn restore_work(&mut self, trash_id: &str, now_ms: u64) -> Result<String, String> {
         let (trash_db, _) = paths_under(&self.trash_root(), trash_id)?;
         if !trash_db.exists() {
             return Err(format!("{trash_id} isn't in the trash anymore."));
@@ -226,12 +246,13 @@ impl Vault {
         let id = free_id(&self.root, trash_id)?;
         let (db, _) = self.paths(&id)?;
         move_work(&trash_db, &db)?;
+        self.reconcile_places(now_ms)?;
         self.follow_lost();
         Ok(id)
     }
 
     /// Restores the History of an open tab whose Work went to the trash on another Device.
-    pub fn restore_open(&mut self, id: &str) -> Result<String, String> {
+    pub fn restore_open(&mut self, id: &str, now_ms: u64) -> Result<String, String> {
         let id = self.current_id(id);
         let Some(Whereabouts::Trashed { db }) = self.works.get(&id).and_then(|w| w.whereabouts.clone()) else {
             return Err(format!("{id} isn't in the trash."));
@@ -239,7 +260,7 @@ impl Vault {
         let trash = self.trash_root();
         let relative = db.strip_prefix(&trash).map_err(err)?;
         let path = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-        self.restore_work(path.strip_suffix(".db").unwrap_or(&path))?;
+        self.restore_work(path.strip_suffix(".db").unwrap_or(&path), now_ms)?;
         Ok(self.current_id(&id))
     }
 
@@ -249,6 +270,15 @@ impl Vault {
         if trash.exists() {
             std::fs::remove_dir_all(&trash).map_err(err)?;
         }
+        Ok(())
+    }
+
+    /// Brings the Works' files and their places in `vault.db` into line (`places::reconcile`):
+    /// a Work moved here, in the app or outside it, is recorded at its new place, and one moved
+    /// on another Device is moved here too.
+    pub(super) fn reconcile_places(&mut self, now_ms: u64) -> Result<(), String> {
+        places::reconcile(&self.root, self.device, now_ms).map_err(|e| format!("couldn't keep the Works' places: {e}"))?;
+        self.absorb_vault_copies(&mut Vec::new());
         Ok(())
     }
 
@@ -353,10 +383,10 @@ mod tests {
     fn folders_are_listed_even_when_empty() {
         let dir = tempfile::tempdir().unwrap();
         let mut vault = open(dir.path());
-        assert_eq!(vault.create_folder(" Short stories / Old ").unwrap(), "Short stories/Old");
-        assert!(vault.create_folder("Short stories").is_err(), "already there");
-        assert!(vault.create_folder("styles").is_err(), "the app's own folder");
-        assert!(vault.create_folder(".hidden").is_err());
+        assert_eq!(vault.create_folder(" Short stories / Old ", 0).unwrap(), "Short stories/Old");
+        assert!(vault.create_folder("Short stories", 0).is_err(), "already there");
+        assert!(vault.create_folder("styles", 0).is_err(), "the app's own folder");
+        assert!(vault.create_folder(".hidden", 0).is_err());
         assert_eq!(vault.list(1000).folders, vec!["Short stories".to_string(), "Short stories/Old".to_string()]);
     }
 
@@ -387,7 +417,7 @@ mod tests {
         assert!(!vault.works.contains_key("Short stories/Rain"), "closed (and saved) first");
         assert!(vault.list(4000).entries.is_empty());
         assert_eq!(vault.list_trash(), vec![TrashedWork { id: "Short stories/Rain".into(), name: "Rain".into() }]);
-        assert_eq!(vault.restore_work("Short stories/Rain").unwrap(), "Short stories/Rain");
+        assert_eq!(vault.restore_work("Short stories/Rain", 4500).unwrap(), "Short stories/Rain");
         assert_eq!(vault.open_work("Short stories/Rain", 5000).unwrap().text, "abc");
     }
 
@@ -398,7 +428,7 @@ mod tests {
         let mut vault = open(root);
         vault.create_work("Rain", 1000).unwrap();
         vault.edit("Rain", vec![typing(0, "abc")], 2000).unwrap(); // a burst is open
-        let new_id = vault.rename_work("Rain", "Short stories/Rain").unwrap();
+        let new_id = vault.rename_work("Rain", "Short stories/Rain", 2050).unwrap();
         assert_eq!(new_id, "Short stories/Rain");
         assert!(!root.join("Rain.db").exists() && root.join("Short stories/Rain.db").exists());
         // Edits still on their way under the old ID find it.
@@ -419,7 +449,7 @@ mod tests {
         assert!(vault.list(4000).entries.is_empty(), "the browser doesn't show the trash");
         assert_eq!(vault.list_trash(), vec![TrashedWork { id: "Rain".into(), name: "Rain".into() }]);
         vault.create_work("Rain", 5000).unwrap(); // the name was taken meanwhile
-        assert_eq!(vault.restore_work("Rain").unwrap(), "Rain (2)");
+        assert_eq!(vault.restore_work("Rain", 6000).unwrap(), "Rain (2)");
         assert_eq!(vault.open_work("Rain (2)", 6000).unwrap().text, "abc");
         vault.trash_work("Rain (2)", 7000).unwrap();
         vault.empty_trash().unwrap();
@@ -462,7 +492,7 @@ mod tests {
         vault.edit("Rain", vec![typing(3, "d")], 11_000).unwrap();
         vault.tick(20_000); // the burst closes, but nothing is saved: the History isn't there
         assert!(!root.join("Rain.db").exists(), "never recreated at the old place");
-        assert_eq!(vault.restore_open("Rain").unwrap(), "Rain");
+        assert_eq!(vault.restore_open("Rain", 6000).unwrap(), "Rain");
         vault.close_work("Rain", 21_000);
         assert_eq!(storage::load(&root.join("Rain.db"), ME).unwrap().1.text(), "abcd");
     }

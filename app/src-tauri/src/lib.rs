@@ -1331,7 +1331,7 @@ fn delete_leftover(state: State<AppState>, id: String) -> Result<(), String> {
 /// Renames a Work; an open one keeps its tab. Returns its new ID.
 #[tauri::command]
 async fn rename_work(handle: AppHandle, id: String, name: String) -> Result<String, String> {
-    off_main(handle, move |app| open_vault_of(app)?.rename_work(&id, &name)).await
+    off_main(handle, move |app| open_vault_of(app)?.rename_work(&id, &name, now_ms())).await
 }
 
 /// Moves a Work to the Vault's trash.
@@ -1348,19 +1348,19 @@ async fn list_trash(handle: AppHandle) -> Result<Vec<vault::TrashedWork>, String
 /// Puts a Work back from the trash. Returns the ID it has now.
 #[tauri::command]
 async fn restore_work(handle: AppHandle, id: String) -> Result<String, String> {
-    off_main(handle, move |app| open_vault_of(app)?.restore_work(&id)).await
+    off_main(handle, move |app| open_vault_of(app)?.restore_work(&id, now_ms())).await
 }
 
 /// Restores the Work of an open tab that went to the trash on another Device.
 #[tauri::command]
 async fn restore_open(handle: AppHandle, id: String) -> Result<String, String> {
-    off_main(handle, move |app| open_vault_of(app)?.restore_open(&id)).await
+    off_main(handle, move |app| open_vault_of(app)?.restore_open(&id, now_ms())).await
 }
 
 /// Makes a new, empty folder for Works. Returns its path.
 #[tauri::command]
 fn create_folder(state: State<AppState>, path: String) -> Result<String, String> {
-    with_app(&state, |app| open_vault_of(app)?.create_folder(&path))
+    with_app(&state, |app| open_vault_of(app)?.create_folder(&path, now_ms()))
 }
 
 /// Renames (or moves) a folder. Returns the old and new ID of each Work open in it.
