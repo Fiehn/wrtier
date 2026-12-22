@@ -2106,3 +2106,78 @@ test("a Mod hidden on this device leaves the Work's editor until it's shown agai
   await expect.poll(() => onBackend(app, (b) => b.vault.newWorkMods)).toEqual(["grammar"]);
   await expect(app.locator("#new-work-mods")).toContainText("Rules for new Works");
 });
+
+// ---- Device sync (issue 03) ----
+
+test("the Sync dialog makes an Invite: a QR code and a link, working once for 15 minutes", async ({ app }) => {
+  await onBackend(app, (b) => {
+    b.vault.invite = {
+      link: "wrtier://join/0a1b2c",
+      qr: `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240"/></svg>`,
+      expiresMs: Date.now() + 15 * 60 * 1000,
+    };
+  });
+  await app.locator("#sync-status").click();
+  await app.locator("#ds-invite").click();
+
+  await expect(app.locator("#ds-invite-qr svg")).toBeVisible();
+  await expect(app.locator("#ds-invite-link")).toHaveValue("wrtier://join/0a1b2c");
+  await expect(app.locator("#ds-invite-note")).toContainText("Works once, for 15 minutes");
+  expect(await onBackend(app, (b) => b.calls("make_invite").length)).toBe(1);
+});
+
+test("joining with a pasted Invite link: what went wrong is said, and joining says so", async ({ app }) => {
+  await onBackend(app, (b) => {
+    b.vault.joinRefusals["wrtier://join/elsewhere"] =
+      "This Device doesn't hold that Vault's folder yet, and joining a Vault fresh isn't possible yet. Bring its folder here first (with Syncthing, for example), open it in wrtier, then open the Invite again.";
+  });
+  await app.locator("#sync-status").click();
+  const link = app.locator("#ds-join-link");
+
+  await link.fill("https://example.com/not-an-invite");
+  await app.locator("#ds-join").click();
+  await expect(app.locator("#sync-error")).toContainText("That isn't an Invite link");
+
+  await link.fill("wrtier://join/elsewhere");
+  await app.locator("#ds-join").click();
+  await expect(app.locator("#sync-error")).toContainText("joining a Vault fresh isn't possible yet");
+
+  await link.fill("  wrtier://join/0a1b2c \n");
+  await app.locator("#ds-join").click();
+  await expect(app.locator("#ds-join-done")).toContainText("Joined");
+  await expect(app.locator("#sync-error")).toBeHidden();
+  expect(await onBackend(app, (b) => b.calls("join_vault").map((c) => c.link))).toEqual([
+    "https://example.com/not-an-invite",
+    "wrtier://join/elsewhere",
+    "wrtier://join/0a1b2c",
+  ]);
+});
+
+test("a Device asking to join through an Invite is accepted, or not, by its name", async ({ app }) => {
+  await onBackend(app, (b) => b.emit("device-sync-ask", { name: "Phone" }));
+  await expect(app.locator("#ask-confirm-text")).toContainText("“Phone” asks to join this Vault");
+  await app.locator("#ask-confirm-yes", { hasText: "Accept" }).click();
+  await expect.poll(() => onBackend(app, (b) => b.calls("answer_join"))).toEqual([{ accept: true }]);
+
+  await onBackend(app, (b) => b.emit("device-sync-ask", { name: "Tablet" }));
+  await expect(app.locator("#ask-confirm-text")).toContainText("“Tablet” asks to join this Vault");
+  await app.locator("#ask-confirm button", { hasText: "Cancel" }).click();
+  await expect.poll(() => onBackend(app, (b) => b.calls("answer_join"))).toEqual([{ accept: true }, { accept: false }]);
+});
+
+test("the status line and the Sync dialog show Device sync's state beside Syncthing's", async ({ app }) => {
+  // Off: the line is Syncthing's alone.
+  await expect(app.locator("#sync-status")).toHaveText("Syncthing isn't running");
+
+  await onBackend(app, (b) => {
+    b.vault.deviceSync = {
+      state: "synced",
+      line: "Device sync: synced",
+      devices: [{ name: "Phone", connected: true }, { name: "Desktop", connected: false }],
+    };
+  });
+  await app.locator("#sync-status").click();
+  await expect(app.locator("#sync-status")).toHaveText("Syncthing isn't running · Device sync: synced");
+  await expect(app.locator("#ds-line")).toHaveText("Device sync: synced");
+  await expect(app.locator("#ds-devices li")).toHaveText([/Phone\s*Connected/, /Desktop\s*Not connected/]);
+});

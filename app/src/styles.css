@@ -4061,6 +4061,20 @@ dialog#sync h3 {
   font-size: 12px;
 }
 
+/* Device sync (ADR 0026): an Invite's QR code is drawn dark on white whatever the theme, so a
+   camera reads it. */
+.device-sync {
+  margin-top: 16px;
+}
+
+.ds-qr svg {
+  display: block;
+  width: 240px;
+  height: 240px;
+  background: #fff;
+}
+
+#ds label,
 #sync-add label,
 #sync-connection label {
   display: flex;

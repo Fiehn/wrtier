@@ -579,6 +579,26 @@
           <button type="button" id="sync-copy">Copy</button>
         </p>
       </form>
+      <section id="ds" class="device-sync">
+        <h3>Device sync</h3>
+        <p id="ds-line" class="sync-status"></p>
+        <ul id="ds-devices" class="sync-list" hidden></ul>
+        <p class="muted">Wrtier's own sync, beside Syncthing: this Vault's Devices send each other what changed directly, across the internet too.</p>
+        <p class="row"><button type="button" id="ds-invite">Invite a Device…</button></p>
+        <div id="ds-invite-shown" hidden>
+          <div id="ds-invite-qr" class="ds-qr"></div>
+          <label>Invite link <input id="ds-invite-link" readonly spellcheck="false" /></label>
+          <p class="row"><button type="button" id="ds-invite-copy">Copy</button></p>
+          <p id="ds-invite-note" class="muted"></p>
+        </div>
+        <form id="ds-join-form">
+          <h4>Join with an Invite</h4>
+          <p class="muted">To bring this Device into a Vault's Device sync: make an Invite on a Device already in it, and paste its link here. This Device must hold the Vault's folder already (through Syncthing, for example) and have opened it in wrtier.</p>
+          <label>Invite link <input id="ds-join-link" autocomplete="off" spellcheck="false" placeholder="wrtier://join/…" /></label>
+          <p class="row"><button type="submit" id="ds-join">Join</button></p>
+          <p id="ds-join-done" class="muted" hidden></p>
+        </form>
+      </section>
       <form id="sync-add-form">
         <section id="sync-add" hidden>
           <h3>Add a Device</h3>

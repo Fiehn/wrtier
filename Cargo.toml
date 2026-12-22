@@ -11,6 +11,7 @@ rustc-hash = "2"  # fast hashing for the tree's lookup tables; no protection aga
 similar = "2"     # diffing an edited Text file against the version the app wrote
 sha2 = "0.10"     # recognising Text file contents the app wrote itself
 typst-syntax.workspace = true  # where a Paragraph ends, for Typst (ADR 0024)
+getrandom = "0.3"  # an Invite's secret and a new Vault ID
 
 [dev-dependencies]
 proptest = "1"
@@ -18,7 +19,7 @@ tempfile = "3"
 
 # The History engine (this crate) and the Tauri app share one target folder and lock file.
 [workspace]
-members = ["app/src-tauri", "typst-docx"]
+members = ["app/src-tauri", "typst-docx", "device-sync"]
 exclude = ["spikes"]  # throwaway Phase 0 code, built on its own
 
 # Typst, pinned once: `typst-docx` reads the app's compiled documents, so both must use the

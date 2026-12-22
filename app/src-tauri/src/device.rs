@@ -25,6 +25,9 @@ pub struct DeviceState {
     /// The window has the system's own frame (title bar and borders) instead of the app's. Read
     /// when the window opens, so a change shows from the next start. Desktop only.
     pub native_frame: bool,
+    /// This Device's Device sync key (ADR 0026), as hex: its public half is what the Vaults it
+    /// joined list it by. Made the first time Device sync needs it.
+    sync_key: Option<String>,
 }
 
 /// A Known Vault: its folder on this Device, and its Vault name as last seen (ADR 0022), so the
@@ -85,6 +88,8 @@ struct Stored {
     syncthing: Option<crate::syncthing::Connection>,
     #[serde(default)]
     native_frame: bool,
+    #[serde(default)]
+    sync_key: Option<String>,
 }
 
 impl DeviceState {
@@ -98,14 +103,14 @@ impl DeviceState {
                 .and_then(|s| Ok((s.device_id.parse::<DeviceId>()?, s)));
             match parsed {
                 Ok((device, s)) => {
-                    return Ok(DeviceState { dir: dir.to_path_buf(), device, known_vaults: s.known_vaults, layouts: s.layouts, window: s.window, syncthing: s.syncthing, native_frame: s.native_frame });
+                    return Ok(DeviceState { dir: dir.to_path_buf(), device, known_vaults: s.known_vaults, layouts: s.layouts, window: s.window, syncthing: s.syncthing, native_frame: s.native_frame, sync_key: s.sync_key });
                 }
                 Err(_) => {
                     let _ = std::fs::rename(&path, dir.join(format!("{FILE}.damaged")));
                 }
             }
         }
-        let state = DeviceState { dir: dir.to_path_buf(), device: new_device_id()?, known_vaults: Vec::new(), layouts: HashMap::new(), window: None, syncthing: None, native_frame: false };
+        let state = DeviceState { dir: dir.to_path_buf(), device: new_device_id()?, known_vaults: Vec::new(), layouts: HashMap::new(), window: None, syncthing: None, native_frame: false, sync_key: None };
         state.save()?;
         Ok(state)
     }
@@ -120,6 +125,7 @@ impl DeviceState {
             window: self.window,
             syncthing: self.syncthing.clone(),
             native_frame: self.native_frame,
+            sync_key: self.sync_key.clone(),
         };
         let json = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
         let (path, partial) = (self.dir.join(FILE), self.dir.join(format!("{FILE}.writing")));
@@ -129,6 +135,21 @@ impl DeviceState {
 }
 
 impl DeviceState {
+    /// This Device's Device sync key: made, and saved, the first time it's asked for.
+    pub fn sync_key(&mut self) -> Result<[u8; 32], String> {
+        let parsed = self.sync_key.as_deref().and_then(|hex| {
+            let bytes: Vec<u8> = (0..hex.len()).step_by(2).filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect();
+            <[u8; 32]>::try_from(bytes).ok()
+        });
+        if let Some(key) = parsed {
+            return Ok(key);
+        }
+        let key = device_sync::new_key()?;
+        self.sync_key = Some(key.iter().map(|b| format!("{b:02x}")).collect());
+        self.save()?;
+        Ok(key)
+    }
+
     /// The Vault opened last: the one to open at startup.
     pub fn last_vault(&self) -> Option<&Path> {
         self.known_vaults.first().map(|k| k.path.as_path())
@@ -192,6 +213,18 @@ mod tests {
         let first = DeviceState::load_or_create(dir.path()).unwrap();
         let again = DeviceState::load_or_create(dir.path()).unwrap();
         assert_eq!(first.device, again.device);
+    }
+
+    #[test]
+    fn the_device_sync_key_is_made_once_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = DeviceState::load_or_create(dir.path()).unwrap();
+        let key = first.sync_key().unwrap();
+        assert_eq!(first.sync_key().unwrap(), key, "asked again");
+        let mut again = DeviceState::load_or_create(dir.path()).unwrap();
+        assert_eq!(again.sync_key().unwrap(), key, "after a restart");
+        let other = tempfile::tempdir().unwrap();
+        assert_ne!(DeviceState::load_or_create(other.path()).unwrap().sync_key().unwrap(), key, "another Device");
     }
 
     #[test]

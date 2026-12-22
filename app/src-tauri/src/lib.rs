@@ -4,6 +4,7 @@
 pub mod colouring;
 pub mod comma_splice;
 pub mod device;
+mod devicesync;
 pub mod docx;
 pub mod families;
 pub mod folders;
@@ -292,7 +293,7 @@ enum VaultOpened {
 }
 
 #[tauri::command]
-fn open_vault(state: State<AppState>, path: String, create: bool) -> Result<VaultOpened, String> {
+fn open_vault(handle: AppHandle, state: State<AppState>, path: String, create: bool) -> Result<VaultOpened, String> {
     with_app(&state, |app| {
         let root = PathBuf::from(&path);
         match Vault::open(&root, app.device.device, create, &app.recovery_dir)? {
@@ -308,6 +309,13 @@ fn open_vault(state: State<AppState>, path: String, create: bool) -> Result<Vaul
                 // First on this Device's Known Vaults, with its name as it is now.
                 app.device.remember_vault(&root, &name);
                 app.device.save()?;
+                // A Vault this Device joined goes on syncing through Device sync.
+                if listed_in(app, &root) {
+                    let folder = root.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = sync_vault(&handle, &folder).await;
+                    });
+                }
                 Ok(VaultOpened::Opened { root: path, name, device_name, suggested_name: device::suggested_name() })
             }
         }
@@ -992,6 +1000,99 @@ async fn pick_theme_file(app: AppHandle) -> Result<Option<String>, String> {
 #[tauri::command]
 fn import_theme(state: State<AppState>, path: String, replace: bool) -> Result<themes::Imported, String> {
     with_app(&state, |app| themes::import(&open_vault_of(app)?.root, std::path::Path::new(&path), replace))
+}
+
+// ---- Device sync (ADR 0026; see `devicesync`): the node is started only when needed ----
+
+/// This Device's Device sync node, and the Device asking to join while the Author decides.
+struct DeviceSyncState(tokio::sync::Mutex<devicesync::DeviceSync>);
+
+/// This Device's node, started now if it isn't running yet.
+async fn sync_node(handle: &AppHandle) -> Result<device_sync::Node, String> {
+    let state = handle.state::<DeviceSyncState>();
+    let mut sync = state.0.lock().await;
+    if let Some(node) = &sync.node {
+        return Ok(node.clone());
+    }
+    let (key, device, name) = with_app(&handle.state::<AppState>(), |app| {
+        let name = app.vault.as_ref().and_then(|v| v.device_name()).unwrap_or_else(device::suggested_name);
+        Ok((app.device.sync_key()?, app.device.device, name))
+    })?;
+    let node = device_sync::Node::start(key, device, &name, device_sync::Network::Internet).await?;
+    // A Device asking to join: the Author is asked by its name. One still waiting for an answer
+    // when another asks is declined.
+    let (asks, emitter) = (node.clone(), handle.clone());
+    tauri::async_runtime::spawn(async move {
+        while let Some(ask) = asks.next_ask().await {
+            let name = ask.asking.name.clone();
+            let state = emitter.state::<DeviceSyncState>();
+            if let Some(earlier) = state.0.lock().await.asking.replace(ask) {
+                earlier.answer(false);
+            }
+            let _ = emitter.emit("device-sync-ask", devicesync::JoinAsk { name });
+        }
+    });
+    sync.node = Some(node.clone());
+    Ok(node)
+}
+
+/// Syncs the Vault in `root` through Device sync from now on.
+async fn sync_vault(handle: &AppHandle, root: &std::path::Path) -> Result<device_sync::Node, String> {
+    devicesync::prepare(root)?;
+    let node = sync_node(handle).await?;
+    node.add_vault(root)?;
+    Ok(node)
+}
+
+/// Does the Vault in `root` list this Device among its Devices? Told without going online.
+fn listed_in(app: &mut App, root: &std::path::Path) -> bool {
+    let Ok(key) = app.device.sync_key() else { return false };
+    let key = device_sync::public_key(&key);
+    wrtier::invite::members(root).is_ok_and(|members| members.iter().any(|m| m.key == key))
+}
+
+/// Makes an Invite to the open Vault, for the Invite dialog.
+#[tauri::command]
+async fn make_invite(handle: AppHandle) -> Result<devicesync::InviteView, String> {
+    let root = vault_root(&handle)?;
+    let node = sync_vault(&handle, &root).await?;
+    let invite = node.make_invite(&root)?;
+    let link = invite.link();
+    Ok(devicesync::InviteView { qr: devicesync::qr(&link)?, link, expires_ms: invite.expires_ms })
+}
+
+/// Joins the Vault an Invite `link` is for, in place: its folder must be one this Device
+/// knows. Its folder.
+#[tauri::command]
+async fn join_vault(handle: AppHandle, link: String) -> Result<String, String> {
+    let roots: Vec<PathBuf> = with_app(&handle.state::<AppState>(), |app| {
+        let mut roots: Vec<PathBuf> = app.vault.iter().map(|v| v.root.clone()).collect();
+        roots.extend(app.device.known_vaults.iter().map(|k| k.path.clone()));
+        Ok(roots)
+    })?;
+    // Checked before going online: a wrong link, or a Vault not here, needs no network.
+    let invite = wrtier::invite::Invite::parse(&link).map_err(|e| e.to_string())?;
+    let root = wrtier::invite::find_vault(&roots, &invite).map_err(|e| e.to_string())?;
+    devicesync::prepare(&root)?;
+    let node = sync_node(&handle).await?;
+    node.join(&link, &[root]).await.map(|root| root.display().to_string())
+}
+
+/// The Author's answer to the Device asking to join.
+#[tauri::command]
+async fn answer_join(handle: AppHandle, accept: bool) -> Result<(), String> {
+    let asking = handle.state::<DeviceSyncState>().0.lock().await.asking.take();
+    asking.ok_or("No Device is asking to join any more.")?.answer(accept);
+    Ok(())
+}
+
+/// How the open Vault syncs through Device sync, for the status line and the Sync dialog.
+#[tauri::command]
+async fn device_sync_status(handle: AppHandle) -> Result<devicesync::DeviceSyncView, String> {
+    let root = vault_root(&handle)?;
+    let state = handle.state::<DeviceSyncState>();
+    let sync = state.0.lock().await;
+    Ok(devicesync::view(sync.node.as_ref(), &root))
 }
 
 // ---- Syncthing (see `syncthing`): asked without holding the app's lock, so typing never waits ----
@@ -1804,6 +1905,7 @@ pub fn run() {
             app.manage(TypesetState(Mutex::new(typeset::Typesetter::default())));
             app.manage(UpdateState(Mutex::new(None)));
             app.manage(SpellState(Mutex::new(spelling::Spelling::default())));
+            app.manage(DeviceSyncState(tokio::sync::Mutex::new(devicesync::DeviceSync::default())));
             app.manage(HarperState(harper::HarperThread::start())); // empty: Harper loads on the first question
             start_timer(app.handle().clone());
             Ok(())
@@ -1816,6 +1918,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             startup,
+            make_invite,
+            join_vault,
+            answer_join,
+            device_sync_status,
             pick_image,
             pick_replacement,
             keep_image_bytes,

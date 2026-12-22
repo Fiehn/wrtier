@@ -59,6 +59,9 @@ import type { Settings } from "../bindings/Settings";
 import type { SnippetsView } from "../bindings/SnippetsView";
 import type { Spot } from "../bindings/Spot";
 import type { Startup } from "../bindings/Startup";
+import type { DeviceSyncView } from "../bindings/DeviceSyncView";
+import type { InviteView } from "../bindings/InviteView";
+import type { JoinAsk } from "../bindings/JoinAsk";
 import type { SyncStatus } from "../bindings/SyncStatus";
 import type { SyncthingAt } from "../bindings/SyncthingAt";
 import type { SyncthingConnection } from "../bindings/SyncthingConnection";
@@ -122,6 +125,14 @@ export const commands = {
   set_syncthing: cmd<{ address: string; apiKey: string }, null>(),
   /** Shares the Vault's Syncthing folder with a Sync peer (new, or waiting to be accepted). */
   share_with_peer: cmd<{ id: string; name: string }, null>(),
+  /** Makes an Invite to the open Vault (Device sync, ADR 0026): starts Device sync for it if needed. */
+  make_invite: cmd<void, InviteView>(),
+  /** Joins the Vault an Invite link is for, using its folder here in place: the folder. */
+  join_vault: cmd<{ link: string }, string>(),
+  /** The Author's answer to the Device asking to join (`device-sync-ask`). */
+  answer_join: cmd<{ accept: boolean }, null>(),
+  /** How the open Vault syncs through Device sync, beside `sync_status` (Syncthing's). */
+  device_sync_status: cmd<void, DeviceSyncView>(),
 
   // ---- Settings, Themes, updates ----
   get_settings: cmd<void, Settings>(),
@@ -399,6 +410,8 @@ export const events = {
   "work-status": ev<WorkStatus>(),
   /** How far "Download and install" has got. */
   "update-progress": ev<DownloadProgress>(),
+  /** A Device asks to join one of this Device's Vaults through an Invite: accept it by name (`answer_join`). */
+  "device-sync-ask": ev<JoinAsk>(),
 } as const;
 
 export type Events = typeof events;

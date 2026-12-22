@@ -21,6 +21,8 @@ import type { PageSize } from "../bindings/PageSize";
 import type { PastPicture } from "../bindings/PastPicture";
 import type { Preamble } from "../bindings/Preamble";
 import type { PreambleView } from "../bindings/PreambleView";
+import type { DeviceSyncView } from "../bindings/DeviceSyncView";
+import type { InviteView } from "../bindings/InviteView";
 import type { Settings } from "../bindings/Settings";
 import type { SyncProblem } from "../bindings/SyncProblem";
 import type { UninstallCheck } from "../bindings/UninstallCheck";
@@ -133,6 +135,12 @@ export type Vault = {
   /** The folders that are Vaults, and those Syncthing syncs. */
   vaults: string[];
   syncthingFolders: string[];
+  /** How the Vault syncs through Device sync, as device_sync_status answers. */
+  deviceSync: DeviceSyncView;
+  /** The Invite make_invite makes (Device sync). */
+  invite: InviteView;
+  /** Invite links join_vault refuses, with why (as Rust says it); any other Invite link joins. */
+  joinRefusals: Record<string, string>;
   /** The app's window (null: none, as on Android). */
   window: FakeWindow | null;
 };
@@ -185,6 +193,9 @@ export function emptyVault(): Vault {
     folders: {},
     vaults: [],
     syncthingFolders: [],
+    deviceSync: { state: "off", line: "Device sync is off", devices: [] },
+    joinRefusals: {},
+    invite: { link: "wrtier://join/00", qr: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"240\"></svg>", expiresMs: 0 },
     window: { decorated: true, maximized: false, minimized: false, closed: false, title: "", drags: 0 },
   };
 }

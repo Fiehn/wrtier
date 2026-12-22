@@ -215,20 +215,26 @@ fn ignore_journals(root: &Path) -> Result<(), String> {
 /// Adds `*-journal` to the `.stignore` in `folder` (a Syncthing folder, or one about to be),
 /// unless it's there already.
 pub fn add_journal_ignore(folder: &Path) -> Result<(), String> {
+    add_ignore(folder, "*-journal", "SQLite's temporary files must never sync.")
+}
+
+/// Adds the ignore `pattern` to the `.stignore` in `folder` (a Syncthing folder), with a line
+/// saying `why`, unless it's there already.
+pub fn add_ignore(folder: &Path, pattern: &str, why: &str) -> Result<(), String> {
     let path = folder.join(".stignore");
     let current = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.to_string()),
     };
-    if current.lines().any(|line| line.trim() == "*-journal") {
+    if current.lines().any(|line| line.trim() == pattern) {
         return Ok(());
     }
     let mut text = current;
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str("// Added by wrtier: SQLite's temporary files must never sync.\n*-journal\n");
+    text.push_str(&format!("// Added by wrtier: {why}\n{pattern}\n"));
     std::fs::write(&path, text).map_err(err)
 }
 

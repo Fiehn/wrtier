@@ -266,6 +266,19 @@ export const handlers: Handlers = {
     return null;
   },
   sync_status: () => ({ kind: "notRunning", line: "Syncthing isn't running", address: "http://127.0.0.1:8384" }),
+  // Nothing set by hand: Syncthing is found by itself.
+  get_syncthing: () => null,
+  make_invite: (_, vault) => vault.invite,
+  answer_join: () => null,
+  device_sync_status: (_, vault) => vault.deviceSync,
+  // As `Invite::parse` and `find_vault` refuse (src/invite.rs), before anything goes online.
+  join_vault: ({ link }, vault) => {
+    const trimmed = link.trim();
+    if (!trimmed.startsWith("wrtier://join/")) throw "That isn't an Invite link: it starts with wrtier://join/";
+    const refused = vault.joinRefusals[trimmed];
+    if (refused) throw refused;
+    return vault.lastVault ?? "";
+  },
 
   // ---- Settings, Themes, updates ----
   get_settings: (_, vault) => vault.settings,

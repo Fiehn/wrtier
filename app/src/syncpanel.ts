@@ -7,6 +7,7 @@
 
 import { backend } from "./backend";
 import { dayOf } from "./historypanel";
+import type { DeviceSyncView } from "./bindings/DeviceSyncView";
 import type { Peer } from "./bindings/Peer";
 import type { SyncStatus } from "./bindings/SyncStatus";
 
@@ -51,10 +52,20 @@ export function explanation(status: SyncStatus): string {
   }
 }
 
+/** Device sync's state when it can't be asked: off, as for a Vault that doesn't use it. */
+const OFF: DeviceSyncView = { state: "off", line: "Device sync is off", devices: [] };
+
+/** The status line: Syncthing's state, then Device sync's when it's on. */
+export function statusLine(syncthing: string, deviceSync: DeviceSyncView): string {
+  return deviceSync.state === "off" ? syncthing : `${syncthing} · ${deviceSync.line}`;
+}
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 export class SyncPanel {
   private status: SyncStatus | null = null;
+  /** Device sync's state, beside Syncthing's. */
+  private deviceSync: DeviceSyncView = OFF;
   private lineTimer: number | undefined;
   private dialogTimer: number | undefined;
   private asking = false;
@@ -84,11 +95,36 @@ export class SyncPanel {
       $<HTMLInputElement>("sync-address").value = "";
       $<HTMLInputElement>("sync-key").value = "";
     }));
+    $("ds-invite").addEventListener("click", () => void this.run(() => this.invite()));
+    $("ds-invite-copy").addEventListener("click", () => {
+      void navigator.clipboard.writeText($<HTMLInputElement>("ds-invite-link").value).then(() => this.flash("ds-invite-copy", "Copied"));
+    });
+    $("ds-join-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const link = $<HTMLInputElement>("ds-join-link").value.trim();
+      if (!link) return;
+      $("ds-join-done").hidden = true;
+      void this.run(async () => {
+        await backend.join_vault({ link });
+        $<HTMLInputElement>("ds-join-link").value = "";
+        $("ds-join-done").textContent = "Joined. This Vault now syncs with its other Devices through Device sync.";
+        $("ds-join-done").hidden = false;
+      });
+    });
+    $("ds-invite-link").addEventListener("focus", (event) => (event.target as HTMLInputElement).select());
     $("sync").addEventListener("close", () => {
       this.open = false;
       $("sync-error").hidden = true;
       clearTimeout(this.dialogTimer);
     });
+    // A Device asking to join through an Invite this Device made: the Author accepts it by name.
+    backend.on("device-sync-ask", ({ name }) => void (async () => {
+      const accept = await this.confirm(
+        `“${name}” asks to join this Vault through your Invite. Accept it only if it's your own Device, joining with the Invite you just made.`,
+        "Accept",
+      );
+      await backend.answer_join({ accept }).catch((e) => this.error(String(e)));
+    })());
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && this.lineTimer !== undefined) void this.refresh();
     });
@@ -109,9 +145,11 @@ export class SyncPanel {
     if (this.asking) return;
     this.asking = true;
     try {
-      this.status = await backend.sync_status();
-    } catch (e) {
-      this.status = { kind: "failed", line: "Sync status unavailable", reason: String(e) };
+      const [status, deviceSync] = await Promise.all([backend.sync_status().catch((e) => {
+        return { kind: "failed", line: "Sync status unavailable", reason: String(e) } satisfies SyncStatus;
+      }), backend.device_sync_status().catch(() => OFF)]);
+      this.status = status;
+      this.deviceSync = deviceSync;
     } finally {
       this.asking = false;
     }
@@ -154,6 +192,37 @@ export class SyncPanel {
     await this.refresh();
   }
 
+  /** Device sync's part of the dialog: its state, and the Vault's other Devices. */
+  private drawDeviceSync() {
+    const ds = this.deviceSync;
+    $("ds-line").textContent = ds.line;
+    $("ds-line").dataset.state = ds.state;
+    const list = $("ds-devices");
+    list.replaceChildren();
+    list.hidden = ds.devices.length === 0;
+    for (const device of ds.devices) {
+      const li = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = device.name;
+      const about = document.createElement("span");
+      about.className = "muted";
+      about.textContent = device.connected ? "Connected" : "Not connected";
+      li.dataset.connected = String(device.connected);
+      li.append(name, about);
+      list.append(li);
+    }
+  }
+
+  /** Makes an Invite and shows it: its QR code (an SVG made by Rust, from the link alone), and the link. */
+  private async invite() {
+    const invite = await backend.make_invite();
+    $("ds-invite-qr").innerHTML = invite.qr;
+    $<HTMLInputElement>("ds-invite-link").value = invite.link;
+    const until = new Date(invite.expiresMs).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    $("ds-invite-note").textContent = `Works once, for 15 minutes (until ${until}). On the other Device, which must hold this Vault's folder already, open the Sync dialog and paste the link under “Join with an Invite”. This Device then asks you to accept it by its name.`;
+    $("ds-invite-shown").hidden = false;
+  }
+
   private flash(id: string, text: string) {
     const button = $(id);
     const was = button.textContent;
@@ -165,11 +234,12 @@ export class SyncPanel {
     const status = this.status;
     if (!status) return;
     const line = $("sync-status");
-    line.textContent = status.line;
+    line.textContent = statusLine(status.line, this.deviceSync);
     line.dataset.state = status.kind === "folder" ? status.state : status.kind === "notInFolder" ? "alone" : "off";
     line.title = "How this Vault syncs through Syncthing. Click for the Sync dialog.";
     $("sync-line").textContent = status.line;
     $("sync-line").dataset.state = line.dataset.state;
+    this.drawDeviceSync();
 
     const text = explanation(status);
     $("sync-explain").textContent = text;

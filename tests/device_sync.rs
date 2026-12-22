@@ -1,0 +1,518 @@
+//! Device sync between Vault folders (issue 02): bundles, and the sync session that carries
+//! them over any two-way connection. Here the connection is in memory, and can be cut off.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+mod common;
+
+use common::connection;
+use proptest::prelude::*;
+use wrtier::change::{Change, AUTHOR};
+use wrtier::doc::Doc;
+use wrtier::ids::{ChangeId, DeviceId};
+use wrtier::storage;
+use wrtier::sync::{self, Bundles, Header, Holdings, SyncProblem, TakeIn, BUNDLE_FORMAT};
+
+/// Runs a sync session between two Vault folders, each side on its own thread.
+/// The results: whether each side finished without error.
+fn sync_with(a: &mut Bundles, b: &mut Bundles, cut_a: Option<usize>, cut_b: Option<usize>) -> (bool, bool) {
+    let ((read_a, write_a), (read_b, write_b)) = connection(cut_a, cut_b);
+    std::thread::scope(|s| {
+        let left = s.spawn(move || sync::session(a, read_a, write_a).is_ok());
+        let right = s.spawn(move || sync::session(b, read_b, write_b).is_ok());
+        (left.join().unwrap(), right.join().unwrap())
+    })
+}
+
+fn sync_fully(a: &mut Bundles, b: &mut Bundles) {
+    assert_eq!(sync_with(a, b, None, None), (true, true), "a session over a good connection fails");
+}
+
+// ---- Vault folders ----
+
+struct Vault {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    device: DeviceId,
+}
+
+fn vault(device: u32) -> Vault {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    Vault { _dir: dir, root, device: DeviceId(device) }
+}
+
+impl Vault {
+    fn bundles(&self) -> Bundles {
+        Bundles::open(&self.root, self.device).unwrap()
+    }
+
+    /// Makes a Work at `path` (from the Vault's folder, without `.db`) with `text`, as the app
+    /// does: given a Work ID first.
+    fn make_work(&self, path: &str, id: &str, text: &str) {
+        let mut doc = Doc::new(self.device);
+        let mut changes = vec![doc.set_field_local(storage::WORK_RECORD, storage::WORK_ID_FIELD, id, 1_000)];
+        changes.extend(doc.type_text(0, text, 2_000));
+        changes.extend(doc.close_burst(3_000));
+        let db = self.db(path);
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        storage::save(&db, &changes, &doc).unwrap();
+    }
+
+    /// Makes Changes in the Work at `path` and saves them, as the app would.
+    fn edit(&self, path: &str, make: impl FnOnce(&mut Doc) -> Vec<Change>) {
+        let db = self.db(path);
+        let (_, mut doc) = storage::load(&db, self.device).unwrap();
+        let changes = make(&mut doc);
+        storage::save(&db, &changes, &doc).unwrap();
+    }
+
+    fn db(&self, path: &str) -> PathBuf {
+        self.root.join(format!("{path}.db"))
+    }
+
+    fn text(&self, path: &str) -> String {
+        text_of(&self.db(path), self.device)
+    }
+}
+
+fn text_of(db: &Path, device: DeviceId) -> String {
+    storage::load(db, device).unwrap().1.text()
+}
+
+// ---- Tests ----
+
+#[test]
+fn a_work_made_in_one_vault_folder_reaches_another() {
+    let a = vault(1);
+    let b = vault(2);
+    a.make_work("Short stories/Rain", "work-rain", "The rain had stopped.");
+
+    sync_fully(&mut a.bundles(), &mut b.bundles());
+
+    assert_eq!(b.text("Short stories/Rain"), "The rain had stopped.");
+}
+
+#[test]
+fn a_work_is_found_by_its_id_wherever_it_is_and_edits_go_both_ways() {
+    let a = vault(1);
+    let b = vault(2);
+    a.make_work("Rain", "work-rain", "The rain had stopped.");
+    sync_fully(&mut a.bundles(), &mut b.bundles());
+    // Moved to another Folder in B (as Syncthing or Explorer would), and written in on both sides.
+    std::fs::create_dir_all(b.root.join("Drafts")).unwrap();
+    std::fs::rename(b.db("Rain"), b.db("Drafts/Rain later")).unwrap();
+    a.edit("Rain", |doc| {
+        let mut changes = doc.type_text(21, " Then it rained.", 10_000);
+        changes.extend(doc.close_burst(20_000));
+        changes
+    });
+    b.edit("Drafts/Rain later", |doc| {
+        let mut changes = doc.type_text(0, "Chapter one. ", 10_000);
+        changes.extend(doc.close_burst(20_000));
+        changes
+    });
+
+    sync_fully(&mut a.bundles(), &mut b.bundles());
+
+    let both = "Chapter one. The rain had stopped. Then it rained.";
+    assert_eq!(a.text("Rain"), both);
+    assert_eq!(b.text("Drafts/Rain later"), both);
+    assert!(!b.db("Rain").exists(), "B got a second copy of the Work at its old place");
+}
+
+/// Every bundle `from` holds that `to` lacks, made from its own new Changes first.
+fn lacking(from: &Vault, to: &Vault) -> Vec<Vec<u8>> {
+    let mut sender = from.bundles();
+    sender.bundle_new().unwrap();
+    sender.lacking(&to.bundles().holds().unwrap()).unwrap()
+}
+
+#[test]
+fn a_bundle_waits_for_what_it_builds_on_and_writes_nothing_meanwhile() {
+    let a = vault(1);
+    let b = vault(2);
+    let c = vault(3);
+    a.make_work("Rain", "work-rain", "The rain had stopped.");
+    let from_a = lacking(&a, &c);
+    for bundle in &from_a {
+        assert_eq!(b.bundles().take_in(bundle).unwrap(), TakeIn::Taken);
+    }
+    b.edit("Rain", |doc| {
+        let mut changes = doc.type_text(21, " Then it rained.", 10_000);
+        changes.extend(doc.close_burst(20_000));
+        changes
+    });
+    // B's bundle builds on A's: C gets it first.
+    let from_b: Vec<Vec<u8>> = lacking(&b, &c).into_iter().filter(|bundle| !from_a.contains(bundle)).collect();
+    assert_eq!(from_b.len(), 1);
+
+    assert_eq!(c.bundles().take_in(&from_b[0]).unwrap(), TakeIn::Waiting);
+    assert!(!c.db("Rain").exists(), "a waiting bundle was written");
+    assert_eq!(c.bundles().holds().unwrap(), Holdings::new(), "a waiting bundle counts as held");
+
+    assert_eq!(c.bundles().take_in(&from_a[0]).unwrap(), TakeIn::Taken);
+    assert_eq!(c.text("Rain"), "The rain had stopped. Then it rained.");
+    assert_eq!(c.bundles().take_in(&from_b[0]).unwrap(), TakeIn::AlreadyHad);
+    assert_eq!(c.bundles().take_in(&from_a[0]).unwrap(), TakeIn::AlreadyHad);
+    assert_eq!(c.text("Rain"), "The rain had stopped. Then it rained.");
+}
+
+#[test]
+fn a_session_cut_off_anywhere_leaves_every_work_whole_and_the_next_one_finishes() {
+    let a = vault(1);
+    // Three bundles: Rain, more Rain, then Snow.
+    a.make_work("Rain", "work-rain", "The rain had stopped.");
+    a.bundles().bundle_new().unwrap();
+    a.edit("Rain", |doc| {
+        let mut changes = doc.type_text(21, " Then it rained.", 10_000);
+        changes.extend(doc.close_burst(20_000));
+        changes
+    });
+    a.bundles().bundle_new().unwrap();
+    a.make_work("Snow", "work-snow", "Snow fell.");
+
+    // Every frame is at least 5 bytes (its length, then its kind), so cutting at every 4th byte
+    // cuts inside each one at least once.
+    let mut cuts = 0;
+    for cut in (0..).step_by(4) {
+        let b = vault(2);
+        let finished = sync_with(&mut a.bundles(), &mut b.bundles(), Some(cut), None);
+        let rain = b.db("Rain").exists().then(|| b.text("Rain"));
+        assert!(
+            matches!(rain.as_deref(), None | Some("The rain had stopped.") | Some("The rain had stopped. Then it rained.")),
+            "cut after {cut} bytes, Rain reads {rain:?}"
+        );
+        let snow = b.db("Snow").exists().then(|| b.text("Snow"));
+        assert!(matches!(snow.as_deref(), None | Some("Snow fell.")), "cut after {cut} bytes, Snow reads {snow:?}");
+
+        sync_fully(&mut a.bundles(), &mut b.bundles());
+        assert_eq!(b.text("Rain"), "The rain had stopped. Then it rained.", "after a cut after {cut} bytes");
+        assert_eq!(b.text("Snow"), "Snow fell.", "after a cut after {cut} bytes");
+        if finished == (true, true) {
+            break; // the cut came after everything was sent
+        }
+        cuts += 1;
+    }
+    assert!(cuts > 25, "only {cuts} places to cut");
+}
+
+#[test]
+fn a_bundle_in_a_newer_format_is_kept_passed_on_and_reported() {
+    let a = vault(1);
+    let b = vault(2);
+    let c = vault(3);
+    a.make_work("Rain", "work-rain", "The rain had stopped.");
+    a.make_work("Snow", "work-snow", "Snow fell.");
+    let from_a = lacking(&a, &b);
+    let (rain, rain_at) = from_a.iter().map(|bundle| Header::decode(bundle).unwrap())
+        .find(|(header, _)| header.work == "work-rain").unwrap();
+    for bundle in &from_a {
+        b.bundles().take_in(bundle).unwrap();
+    }
+    // A, updated, sends Rain's next Changes in a format B's app doesn't know yet.
+    let newer_header = Header {
+        format: BUNDLE_FORMAT + 1,
+        number: 3,
+        builds_on: vec![(a.device, 2)],
+        ..rain.clone()
+    };
+    let newer = newer_header.encode(b"what a newer app writes");
+
+    assert_eq!(b.bundles().take_in(&newer).unwrap(), TakeIn::KeptUnread);
+    assert_eq!(b.bundles().problems().unwrap(), vec![SyncProblem { work: "Rain".into(), newer: true }]);
+    assert_eq!(b.text("Rain"), "The rain had stopped.");
+    assert_eq!(b.bundles().holds().unwrap(), Holdings::from([(a.device, 3)]));
+
+    // A later bundle for Rain may build on what B couldn't read: it's kept unread too. One for
+    // another Work is taken in.
+    let rain_body = &from_a.iter().find(|bundle| Header::decode(bundle).unwrap().0.work == "work-rain").unwrap()[rain_at..];
+    let later = Header { number: 4, builds_on: vec![(a.device, 3)], ..rain.clone() }.encode(rain_body);
+    assert_eq!(b.bundles().take_in(&later).unwrap(), TakeIn::KeptUnread);
+    b.edit("Snow", |doc| {
+        let mut changes = doc.type_text(10, " It settled.", 10_000);
+        changes.extend(doc.close_burst(20_000));
+        changes
+    });
+
+    // C, on B's version of the app, gets everything from B, and passes it on unchanged.
+    sync_fully(&mut b.bundles(), &mut c.bundles());
+    assert_eq!(c.text("Rain"), "The rain had stopped.");
+    assert_eq!(c.text("Snow"), "Snow fell. It settled.");
+    assert_eq!(c.bundles().problems().unwrap(), vec![SyncProblem { work: "Rain".into(), newer: true }]);
+    let passed_on = c.bundles().lacking(&Holdings::new()).unwrap();
+    assert!(passed_on.contains(&newer), "the newer bundle wasn't passed on as it came");
+    assert!(passed_on.contains(&later), "the bundle after it wasn't passed on as it came");
+}
+
+#[test]
+fn vault_db_syncs_like_a_work() {
+    let a = vault(1);
+    let b = vault(2);
+    for (v, name) in [(&a, "Laptop"), (&b, "Phone")] {
+        let mut doc = Doc::new(v.device);
+        let change = doc.set_device_name_local(name, 1_000);
+        storage::save(&v.root.join(sync::VAULT_FILE), &[change], &doc).unwrap();
+    }
+
+    sync_fully(&mut a.bundles(), &mut b.bundles());
+
+    for v in [&a, &b] {
+        let (_, doc) = storage::load(&v.root.join(sync::VAULT_FILE), v.device).unwrap();
+        assert_eq!(doc.device_name(a.device), Some("Laptop"));
+        assert_eq!(doc.device_name(b.device), Some("Phone"));
+    }
+}
+
+#[test]
+fn no_text_file_is_sent_each_side_writes_its_own() {
+    let a = vault(1);
+    let b = vault(2);
+    a.make_work("Rain", "work-rain", "The rain had stopped.");
+    let write_text_file = |v: &Vault| {
+        let db = v.db("Rain");
+        let (_, doc) = storage::load(&db, v.device).unwrap();
+        storage::write_text_file(&db, &v.root.join("Rain.typ"), &doc, "", 5_000).unwrap();
+        std::fs::read(v.root.join("Rain.typ")).unwrap()
+    };
+    let in_a = write_text_file(&a);
+
+    sync_fully(&mut a.bundles(), &mut b.bundles());
+
+    assert!(!b.root.join("Rain.typ").exists(), "a Text file arrived");
+    assert_eq!(std::fs::read(a.root.join("Rain.typ")).unwrap(), in_a, "A's Text file was touched");
+    assert_eq!(write_text_file(&b), in_a, "B's own Text file differs from A's");
+}
+
+// ---- Any order: several Devices, random Changes of every kind, synced however ----
+
+/// A Change one Device makes in a Work it has.
+#[derive(Debug, Clone)]
+enum Edit {
+    Insert { at: u16, text: String },
+    Delete { at: u16, len: u8 },
+    Replace { at: u16, len: u8, text: String },
+    Move { from: u16, len: u8, to: u16 },
+    Revert { pick: u16, deps: bool },
+    Restore { pick: u16 },
+    Dismiss { pick: u16 },
+    Rename { name: u8 },
+    Mark,
+    Return { pick: u16 },
+    Comment { at: u16, len: u8 },
+    Reply { pick: u16 },
+}
+
+#[derive(Debug, Clone)]
+enum Action {
+    /// `work` 0 and 1 are Works; 2 is `vault.db`, where only a rename means anything.
+    Edit { device: usize, work: usize, edit: Edit },
+    /// A sync session, cut off after `cut` bytes from `a` if there's a cut.
+    Session { a: usize, b: usize, cut: Option<u16> },
+    /// Bundles `from` holds that `to` lacks, taken in one by one in the order picked: some
+    /// repeated, some held back.
+    Deliver { from: usize, to: usize, picks: Vec<u8> },
+}
+
+fn edit() -> impl Strategy<Value = Edit> {
+    prop_oneof![
+        3 => (any::<u16>(), "[a-z ]{1,5}").prop_map(|(at, text)| Edit::Insert { at, text }),
+        2 => (any::<u16>(), 1..4u8).prop_map(|(at, len)| Edit::Delete { at, len }),
+        1 => (any::<u16>(), 1..4u8, "[a-zé ]{0,3}").prop_map(|(at, len, text)| Edit::Replace { at, len, text }),
+        1 => (any::<u16>(), any::<u8>(), any::<u16>()).prop_map(|(from, len, to)| Edit::Move { from, len, to }),
+        1 => (any::<u16>(), any::<bool>()).prop_map(|(pick, deps)| Edit::Revert { pick, deps }),
+        1 => any::<u16>().prop_map(|pick| Edit::Restore { pick }),
+        1 => any::<u16>().prop_map(|pick| Edit::Dismiss { pick }),
+        1 => (0..4u8).prop_map(|name| Edit::Rename { name }),
+        1 => Just(Edit::Mark),
+        1 => any::<u16>().prop_map(|pick| Edit::Return { pick }),
+        1 => (any::<u16>(), 1..6u8).prop_map(|(at, len)| Edit::Comment { at, len }),
+        1 => any::<u16>().prop_map(|pick| Edit::Reply { pick }),
+    ]
+}
+
+fn action() -> impl Strategy<Value = Action> {
+    prop_oneof![
+        6 => (0..3usize, 0..3usize, edit()).prop_map(|(device, work, edit)| Action::Edit { device, work, edit }),
+        1 => (0..3usize, 0..3usize, prop::option::of(any::<u16>())).prop_map(|(a, b, cut)| Action::Session { a, b, cut }),
+        2 => (0..3usize, 0..3usize, prop::collection::vec(any::<u8>(), 0..8))
+            .prop_map(|(from, to, picks)| Action::Deliver { from, to, picks }),
+    ]
+}
+
+/// Makes `edit` in `doc`, as of `now_ms`: the Changes it made (none if it couldn't apply).
+fn make(doc: &mut Doc, known: &[Change], edit: &Edit, now_ms: u64) -> Vec<Change> {
+    let n = doc.text().chars().count();
+    let pick = |pick: u16, len: usize| (len > 0).then(|| pick as usize % len);
+    match edit {
+        Edit::Insert { at, text } => vec![doc.insert_local(*at as usize % (n + 1), text, now_ms)],
+        Edit::Delete { at, len } if n > 0 => vec![doc.delete_local(*at as usize % n, *len as usize, now_ms)],
+        Edit::Replace { at, len, text } if n > 0 => {
+            let at = *at as usize % n;
+            vec![doc.replace_local(at, (*len as usize).min(n - at), text, now_ms)]
+        }
+        Edit::Move { from, len, to } if n > 0 => {
+            let from = *from as usize % n;
+            let len = 1 + *len as usize % (n - from);
+            let to = *to as usize % (n + 1);
+            if to > from && to < from + len {
+                return Vec::new();
+            }
+            vec![doc.move_local(from, len, to, now_ms)]
+        }
+        Edit::Revert { pick: p, deps } => pick(*p, known.len())
+            .and_then(|i| doc.revert_local(known[i].id, *deps, now_ms)).into_iter().collect(),
+        Edit::Restore { pick: p } => pick(*p, known.len())
+            .and_then(|i| doc.restore_local(known[i].id, now_ms)).into_iter().collect(),
+        Edit::Dismiss { pick: p } => {
+            let notices = doc.merge_notices();
+            pick(*p, notices.len()).map(|i| doc.dismiss_local(notices[i].key, now_ms)).into_iter().collect()
+        }
+        Edit::Rename { name } => vec![doc.set_device_name_local(["Laptop", "Phone", "Desk", "Train"][*name as usize], now_ms)],
+        Edit::Mark => vec![doc.make_milestone_local("Draft", now_ms)],
+        Edit::Return { pick: p } => {
+            let milestones = doc.milestones();
+            pick(*p, milestones.len())
+                .and_then(|i| doc.return_to_milestone_local(milestones[i].id, &[], now_ms)).into_iter().collect()
+        }
+        Edit::Comment { at, len } if n > 0 => {
+            let at = *at as usize % n;
+            vec![doc.comment_local(at, (*len as usize).min(n - at), AUTHOR, "note", now_ms)]
+        }
+        Edit::Reply { pick: p } => {
+            let comments = doc.comments();
+            pick(*p, comments.len()).map(|i| doc.reply_local(comments[i].id, AUTHOR, "reply", now_ms)).into_iter().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Where each History is in a Vault folder: Work 0, Work 1, then `vault.db`.
+fn histories(v: &Vault) -> [PathBuf; 3] {
+    [v.db("Work 0"), v.db("Work 1"), v.root.join(sync::VAULT_FILE)]
+}
+
+/// Saves Changes made in Vault `v`, and notes them among every Change made.
+fn save(v: &Vault, history: usize, doc: &Doc, changes: Vec<Change>, made: &mut [Vec<Change>; 3]) {
+    storage::save(&histories(v)[history], &changes, doc).unwrap();
+    made[history].extend(changes);
+}
+
+fn run(actions: &[Action]) {
+    let mut vaults = [vault(0), vault(1), vault(2)];
+    // Every Change made, by History: what one Vault holding them all would have.
+    let mut made: [Vec<Change>; 3] = Default::default();
+    let mut now_ms = 1_000_000u64;
+    // Work 0 starts in Vault 0, Work 1 in Vault 1, and each Vault has its own `vault.db`.
+    for history in 0..2 {
+        let v = &vaults[history];
+        let mut doc = Doc::new(v.device);
+        let changes = vec![doc.set_field_local(storage::WORK_RECORD, storage::WORK_ID_FIELD, &format!("work-{history}"), now_ms)];
+        save(v, history, &doc, changes, &mut made);
+    }
+    for v in &vaults {
+        let mut doc = Doc::new(v.device);
+        let changes = vec![doc.set_device_name_local("New", now_ms)];
+        save(v, 2, &doc, changes, &mut made);
+    }
+
+    for action in actions {
+        now_ms += 1_000;
+        match action {
+            Action::Edit { device, work, edit } => {
+                let v = &vaults[*device];
+                let db = &histories(v)[*work];
+                if !db.exists() {
+                    continue; // this Vault doesn't have the Work yet
+                }
+                let (known, mut doc) = storage::load(db, v.device).unwrap();
+                let edit = if *work == 2 && !matches!(edit, Edit::Rename { .. }) { &Edit::Rename { name: 0 } } else { edit };
+                let changes = make(&mut doc, &known, edit, now_ms);
+                save(v, *work, &doc, changes, &mut made);
+            }
+            Action::Session { a, b, cut } => {
+                if a != b {
+                    let (mut first, mut second) = (vaults[*a].bundles(), vaults[*b].bundles());
+                    sync_with(&mut first, &mut second, cut.map(|c| c as usize % 600), None);
+                }
+            }
+            Action::Deliver { from, to, picks } => {
+                if from == to {
+                    continue;
+                }
+                let bundles = lacking(&vaults[*from], &vaults[*to]);
+                if bundles.is_empty() {
+                    continue;
+                }
+                let mut receiver = vaults[*to].bundles();
+                for pick in picks {
+                    receiver.take_in(&bundles[*pick as usize % bundles.len()]).unwrap();
+                }
+            }
+        }
+    }
+
+    // Then everyone syncs with everyone, twice round.
+    for _ in 0..2 {
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            let (mut first, mut second) = (vaults[a].bundles(), vaults[b].bundles());
+            sync_fully(&mut first, &mut second);
+        }
+    }
+
+    for (history, all) in made.iter().enumerate() {
+        let mut all = all.clone();
+        all.sort_by_key(|c| c.order_key());
+        let mut one = Doc::new(DeviceId(99));
+        one.apply_all(&all);
+        let ids: BTreeSet<ChangeId> = all.iter().map(|c| c.id).collect();
+        for v in &vaults {
+            let (changes, doc) = storage::load(&histories(v)[history], v.device).unwrap();
+            assert_eq!(changes.iter().map(|c| c.id).collect::<BTreeSet<_>>(), ids, "History {history} in Vault {:?}", v.device);
+            assert_eq!(doc.text(), one.text(), "History {history} in Vault {:?}", v.device);
+            for device in 0..3 {
+                assert_eq!(doc.device_name(DeviceId(device)), one.device_name(DeviceId(device)));
+            }
+        }
+    }
+    let holds = vaults[0].bundles().holds().unwrap();
+    for v in &mut vaults {
+        assert_eq!(v.bundles().holds().unwrap(), holds, "Vault {:?} holds different bundles", v.device);
+        assert_eq!(v.bundles().problems().unwrap(), Vec::new());
+    }
+}
+
+proptest! {
+    // Real files and sessions in every case, so few cases.
+    #![proptest_config(ProptestConfig::with_cases(40))]
+
+    #[test]
+    fn vault_folders_end_the_same_whatever_order_bundles_arrive_in(actions in prop::collection::vec(action(), 1..40)) {
+        run(&actions);
+    }
+}
+
+#[test]
+fn a_bundle_building_on_changes_that_came_through_syncthing_waits_for_them() {
+    let laptop = vault(1);
+    let phone = vault(2);
+    let desktop = vault(3);
+    laptop.make_work("Rain", "work-rain", "The rain had stopped.");
+    // Syncthing brings the Work to the phone, which writes on in it.
+    std::fs::copy(laptop.db("Rain"), phone.db("Rain")).unwrap();
+    phone.edit("Rain", |doc| {
+        let mut changes = doc.type_text(21, " Then it rained.", 10_000);
+        changes.extend(doc.close_burst(20_000));
+        changes
+    });
+    // The desktop syncs only through Device sync, and hears from the phone first: the phone's
+    // bundle doesn't say it builds on the laptop's Changes, since they reached it another way.
+    let from_phone = lacking(&phone, &desktop);
+    assert_eq!(from_phone.len(), 1);
+    assert_eq!(desktop.bundles().take_in(&from_phone[0]).unwrap(), TakeIn::Waiting);
+    assert!(!desktop.db("Rain").exists(), "a waiting bundle was written");
+
+    sync_fully(&mut laptop.bundles(), &mut desktop.bundles());
+    assert_eq!(desktop.text("Rain"), "The rain had stopped. Then it rained.");
+}

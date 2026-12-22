@@ -1,0 +1,18 @@
+[package]
+name = "device-sync"
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false  # also keeps it off the app's Licenses page (app/src-tauri/about.toml)
+description = "Device sync's connections (ADR 0026): Invites and live sync between Devices through iroh"
+
+[dependencies]
+wrtier = { path = ".." }  # bundles, the sync session and Invites
+iroh = "1.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io-util"] }  # the sync session is blocking: a bridge to iroh's streams
+serde_json = "1"  # an iroh address as text, in an Invite
+getrandom = "0.3" # a new Device key
+
+[dev-dependencies]
+tempfile = "3"
