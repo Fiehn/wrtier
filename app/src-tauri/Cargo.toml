@@ -29,6 +29,9 @@ getrandom = "0.3"          # a new Device ID
 similar = "2"              # the smallest patch for the editor when the text changes underneath it
 wrtier = { path = "../.." }  # the History engine
 device-sync = { path = "../../device-sync" }  # Device sync's connections, through iroh (ADR 0026)
+# The TLS crypto for every reqwest client, Tauri's own included (it loads the dev server through one
+# on Android): iroh builds reqwest without one, so the app installs ring's (already built for iroh).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }  # an Invite as a QR code
 # Typesetting (Phase 3), the version tested in Phase 0b. Dependencies are built optimised even
 # in dev builds (root Cargo.toml), or Typst is 10–50x slower.

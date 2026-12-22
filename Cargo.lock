@@ -12026,6 +12026,7 @@ dependencies = [
  "qrcode",
  "roxmltree 0.21.2",
  "rusqlite",
+ "rustls",
  "self-replace",
  "semver",
  "serde",

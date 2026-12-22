@@ -1874,8 +1874,16 @@ fn open_release_page(handle: AppHandle, version: String) -> Result<(), String> {
     handle.opener().open_url(update::release_page(&version.to_string()), None::<&str>).map_err(|e| e.to_string())
 }
 
+/// Gives every reqwest client in the app its TLS crypto (ring's): iroh builds reqwest without
+/// one, and a client built without it panics, as Tauri's own does at start on Android.
+fn install_tls_crypto() {
+    // Already installed is fine: there's only the one.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_tls_crypto();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -2073,6 +2081,13 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn the_app_gives_reqwest_its_tls_crypto_at_start() {
+        install_tls_crypto();
+        install_tls_crypto(); // a second start in the same process doesn't panic
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
 
     fn app_state(dir: &std::path::Path) -> AppState {
         let device = DeviceState::load_or_create(dir).unwrap();
