@@ -1,0 +1,37 @@
+[package]
+name = "spike_iroh"
+version = "0.1.0"
+description = "Throwaway test: one Work's Changes between two Devices through iroh, measured against Syncthing"
+edition = "2024"
+publish = false
+
+[lib]
+# The `_lib` suffix keeps the lib name apart from the bin name (a Windows-only clash).
+name = "spike_iroh_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The History engine itself, so the Changes sent are the app's real ones.
+wrtier = { path = "../../.." }
+iroh = "1.7"
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "io-util"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+# Built on its own, outside the app's workspace (the root Cargo.toml excludes `spikes`).
+[workspace]
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "unwind" # as in the app: a panic taking a Change in must not close the window
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 3

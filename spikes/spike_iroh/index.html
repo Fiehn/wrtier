@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <title>spike_iroh</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <header id="status">Starting…</header>
+
+    <textarea id="editor" spellcheck="false" placeholder="Write here. A Change is made 5 s after you stop typing."></textarea>
+
+    <div class="buttons">
+      <button id="reset">Reset measuring</button>
+      <button id="results">Results</button>
+      <button id="peer-results">Peer's results</button>
+      <button id="canary">Type a canary</button>
+    </div>
+    <p id="canary-note" hidden></p>
+
+    <section id="results-box" hidden>
+      <div class="buttons"><button id="copy">Copy</button></div>
+      <pre id="results-text"></pre>
+    </section>
+    <section id="peer-box" hidden>
+      <h3>Peer's results</h3>
+      <pre id="peer-text"></pre>
+    </section>
+
+    <section id="problems-box" hidden>
+      <h3>Problems</h3>
+      <ul id="problems"></ul>
+    </section>
+
+    <details id="pairing">
+      <summary>This Device's ID</summary>
+      <p>Paste this into the other Device's <em>Peer ID</em>, or scan the code there.</p>
+      <code id="my-id"></code>
+      <div id="qr"></div>
+    </details>
+
+    <details id="settings">
+      <summary>Settings</summary>
+      <form id="settings-form">
+        <label>Name in results <input name="name" placeholder="PC" /></label>
+        <label>Network now <input name="network" placeholder="home wifi / mobile data" /></label>
+        <fieldset>
+          <legend>Changes go through</legend>
+          <label class="inline"><input type="radio" name="transport" value="iroh" /> iroh</label>
+          <label class="inline"><input type="radio" name="transport" value="syncthing" /> a Syncthing folder</label>
+        </fieldset>
+        <label>History for iroh <input name="iroh_history" placeholder="(empty: one in the app's folder)" /></label>
+        <label>History in a Syncthing folder <input name="syncthing_history" placeholder="e.g. C:\Sync\spike\work.db or /storage/emulated/0/Sync/spike/work.db" /></label>
+        <label>Peer ID <input name="peer" placeholder="the other Device's ID (this Device then dials it)" /></label>
+        <label>Relay <input name="relay_url" placeholder="(empty: iroh's public relays)" /></label>
+        <label class="inline"><input type="checkbox" name="relay_only" /> Relay only (no direct connection; restart after changing)</label>
+        <label>Syncthing GUI address <input name="syncthing_url" placeholder="http://127.0.0.1:8384" /></label>
+        <label>Syncthing API key <input name="syncthing_key" placeholder="(Syncthing → Actions → Settings → API key)" /></label>
+        <button type="submit">Save</button>
+        <span id="saved"></span>
+      </form>
+    </details>
+  </body>
+</html>
