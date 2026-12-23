@@ -1517,6 +1517,8 @@ impl Doc {
             return Vec::new(); // nothing was edited outside the app
         }
 
+        let blocks = self.blocks_moved(&plan, &nodes);
+
         self.session = None; // an External edit is a Session of its own
         let mut recorded: Vec<Change> = Vec::new();
         // Deleted outright: one deletion.
@@ -1548,7 +1550,7 @@ impl Doc {
                         recorded.push(change);
                     }
                     Part::Moved { old_start, len } => {
-                        let pieces = self.pieces_of(&layout, &nodes[old_start..old_start + len]);
+                        let pieces = self.pieces_apart(&layout, &nodes[old_start..old_start + len], &blocks);
                         let count = pieces.len() as u32;
                         // It only knew `base`: it takes text from Moves made since, like an offline Device would.
                         let kind = ChangeKind::Move { pieces, parent, side, right_origin, seen: base.clone(), into };
@@ -1568,6 +1570,37 @@ impl Doc {
         self.session = None; // what's typed next is a new Session
         self.refresh();
         recorded
+    }
+
+    /// Per node an External edit moves: which stretch of moved text it's in, in the fixed order.
+    /// A new one starts wherever the text of another moved block comes in between.
+    fn blocks_moved(&self, plan: &text_file::EditPlan, nodes: &[u32]) -> FxHashMap<u32, u32> {
+        if plan.moved.len() < 2 {
+            return FxHashMap::default(); // no other block to come in between
+        }
+        let pos = &self.fixed_order().pos;
+        let mut moving: Vec<(u32, usize, u32)> = plan.moved.iter().enumerate()
+            .flat_map(|(block, m)| nodes[m.old_start..m.old_start + m.len].iter().map(move |&n| (pos[n as usize], block, n)))
+            .collect();
+        moving.sort_unstable();
+        let mut stretch = 0;
+        let mut last = None;
+        moving.into_iter().map(|(_, block, node)| {
+            if last.replace(block).is_some_and(|last| last != block) {
+                stretch += 1;
+            }
+            (node, stretch)
+        }).collect()
+    }
+
+    /// `pieces_of`, with no piece reaching across text another Move of the same External edit
+    /// takes (`stretches`, from `blocks_moved`). Such text can sit between a piece's ends, though
+    /// it's drawn elsewhere, if it was moved away before. These Moves don't know of each other,
+    /// so the later one would take it back.
+    fn pieces_apart(&self, layout: &Layout, nodes: &[u32], stretches: &FxHashMap<u32, u32>) -> Vec<Span> {
+        nodes.chunk_by(|a, b| stretches.get(a) == stretches.get(b))
+            .flat_map(|part| self.pieces_of(layout, part))
+            .collect()
     }
 
     /// Makes and applies one Change of an External edit (the text is worked out once, at the end).

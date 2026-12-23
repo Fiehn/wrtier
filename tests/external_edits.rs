@@ -156,6 +156,21 @@ fn run(history: &[AppEdit], later: &[AppEdit], edits: &[FileEdit]) {
     }
 }
 
+#[test]
+fn a_line_moved_out_of_another_isnt_taken_back_when_both_are_moved() {
+    // "Inner" was typed inside the outer line, then moved out of it in the app. In the History it
+    // still sits between the outer line's two halves.
+    let mut doc = Doc::new(DeviceId(1));
+    doc.insert_local(0, "Outer Inner\nline\nTop\nApple\nBerry\nCherry\n", 1_000);
+    doc.move_local(6, 6, 17, 2_000);
+    assert_eq!(doc.text(), "Outer line\nInner\nTop\nApple\nBerry\nCherry\n");
+    let version = doc.version();
+    // Another editor moves both lines down, apart.
+    let edited = "Top\nApple\nInner\nBerry\nOuter line\nCherry\n";
+    doc.import_text(Some(&version), edited, 3_000);
+    assert_eq!(doc.text(), edited);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
 
