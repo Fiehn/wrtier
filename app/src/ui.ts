@@ -54,6 +54,12 @@ export function showInfo(text: string) {
   infoTimer = window.setTimeout(() => (el.hidden = true), 10_000);
 }
 
+/** Says which of the things just added won't reach the Vault's other Devices, and why (Rust says so only if there are any). */
+export function sayWontSync(added: { name: string; wontSync: string | null }[]) {
+  const wont = added.filter((a) => a.wontSync !== null);
+  if (wont.length > 0) showInfo(wont.map((a) => `“${a.name}” won't reach your other Devices: ${a.wontSync}.`).join(" "));
+}
+
 /** A line offering something, with a button that does it (and closes the line). */
 export function offer(text: string, label: string, run: () => Promise<unknown>) {
   const el = $("info");

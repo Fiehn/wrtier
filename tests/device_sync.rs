@@ -2,84 +2,17 @@
 //! them over any two-way connection. Here the connection is in memory, and can be cut off.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 mod common;
 
-use common::connection;
+use common::{sync_fully, sync_with, vault, Vault};
 use proptest::prelude::*;
 use wrtier::change::{Change, AUTHOR};
 use wrtier::doc::Doc;
 use wrtier::ids::{ChangeId, DeviceId};
 use wrtier::storage;
-use wrtier::sync::{self, Bundles, Header, Holdings, SyncProblem, TakeIn, BUNDLE_FORMAT};
-
-/// Runs a sync session between two Vault folders, each side on its own thread.
-/// The results: whether each side finished without error.
-fn sync_with(a: &mut Bundles, b: &mut Bundles, cut_a: Option<usize>, cut_b: Option<usize>) -> (bool, bool) {
-    let ((read_a, write_a), (read_b, write_b)) = connection(cut_a, cut_b);
-    std::thread::scope(|s| {
-        let left = s.spawn(move || sync::session(a, read_a, write_a).is_ok());
-        let right = s.spawn(move || sync::session(b, read_b, write_b).is_ok());
-        (left.join().unwrap(), right.join().unwrap())
-    })
-}
-
-fn sync_fully(a: &mut Bundles, b: &mut Bundles) {
-    assert_eq!(sync_with(a, b, None, None), (true, true), "a session over a good connection fails");
-}
-
-// ---- Vault folders ----
-
-struct Vault {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
-    device: DeviceId,
-}
-
-fn vault(device: u32) -> Vault {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().to_path_buf();
-    Vault { _dir: dir, root, device: DeviceId(device) }
-}
-
-impl Vault {
-    fn bundles(&self) -> Bundles {
-        Bundles::open(&self.root, self.device).unwrap()
-    }
-
-    /// Makes a Work at `path` (from the Vault's folder, without `.db`) with `text`, as the app
-    /// does: given a Work ID first.
-    fn make_work(&self, path: &str, id: &str, text: &str) {
-        let mut doc = Doc::new(self.device);
-        let mut changes = vec![doc.set_field_local(storage::WORK_RECORD, storage::WORK_ID_FIELD, id, 1_000)];
-        changes.extend(doc.type_text(0, text, 2_000));
-        changes.extend(doc.close_burst(3_000));
-        let db = self.db(path);
-        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-        storage::save(&db, &changes, &doc).unwrap();
-    }
-
-    /// Makes Changes in the Work at `path` and saves them, as the app would.
-    fn edit(&self, path: &str, make: impl FnOnce(&mut Doc) -> Vec<Change>) {
-        let db = self.db(path);
-        let (_, mut doc) = storage::load(&db, self.device).unwrap();
-        let changes = make(&mut doc);
-        storage::save(&db, &changes, &doc).unwrap();
-    }
-
-    fn db(&self, path: &str) -> PathBuf {
-        self.root.join(format!("{path}.db"))
-    }
-
-    fn text(&self, path: &str) -> String {
-        text_of(&self.db(path), self.device)
-    }
-}
-
-fn text_of(db: &Path, device: DeviceId) -> String {
-    storage::load(db, device).unwrap().1.text()
-}
+use wrtier::sync::{self, Header, Holdings, SyncProblem, TakeIn, BUNDLE_FORMAT};
 
 // ---- Tests ----
 
@@ -483,14 +416,25 @@ fn run(actions: &[Action]) {
     }
 }
 
-proptest! {
-    // Real files and sessions in every case, so few cases.
-    #![proptest_config(ProptestConfig::with_cases(40))]
+// Real files and sessions in every case, so few cases; in parts, which run side by side.
+macro_rules! in_parts {
+    ($($part:ident)*) => {$(
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(10))]
 
-    #[test]
-    fn vault_folders_end_the_same_whatever_order_bundles_arrive_in(actions in prop::collection::vec(action(), 1..40)) {
-        run(&actions);
-    }
+            #[test]
+            fn $part(actions in prop::collection::vec(action(), 1..40)) {
+                run(&actions);
+            }
+        }
+    )*};
+}
+
+in_parts! {
+    vault_folders_end_the_same_whatever_order_bundles_arrive_in_1
+    vault_folders_end_the_same_whatever_order_bundles_arrive_in_2
+    vault_folders_end_the_same_whatever_order_bundles_arrive_in_3
+    vault_folders_end_the_same_whatever_order_bundles_arrive_in_4
 }
 
 #[test]
@@ -515,4 +459,61 @@ fn a_bundle_building_on_changes_that_came_through_syncthing_waits_for_them() {
 
     sync_fully(&mut laptop.bundles(), &mut desktop.bundles());
     assert_eq!(desktop.text("Rain"), "The rain had stopped. Then it rained.");
+}
+
+#[test]
+fn sessions_go_well_while_the_app_saves_and_opens_the_same_works() {
+    let (laptop, phone) = (vault(1), vault(2));
+    laptop.make_work("Rain", "work-rain", "The rain had stopped.");
+    sync_fully(&mut laptop.bundles(), &mut phone.bundles());
+    /// Ends the app's threads, also when a check fails.
+    struct Done<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let running = || !done.load(std::sync::atomic::Ordering::Relaxed);
+    let saves = std::thread::scope(|s| {
+        // The laptop's app saves what's typed, and makes new Works.
+        let saves = s.spawn(|| {
+            let mut n = 0;
+            while running() {
+                laptop.edit("Rain", |doc| {
+                    let mut changes = doc.type_text(0, "Drip. ", 10_000 + n);
+                    changes.extend(doc.close_burst(10_001 + n));
+                    changes
+                });
+                laptop.make_work(&format!("New {n}"), &format!("work-{n}"), "Snow.");
+                n += 1;
+            }
+            n
+        });
+        // The phone's app opens the Work again and again.
+        let opens = s.spawn(|| while running() {
+            storage::load(&phone.db("Rain"), phone.device).expect("opening a Work while a session writes it");
+        });
+        let ending = Done(&done);
+        let mut failed = Vec::new();
+        for _ in 0..25 {
+            let ((read_a, write_a), (read_b, write_b)) = common::connection(None, None);
+            let (mut a, mut b) = (laptop.bundles(), phone.bundles());
+            std::thread::scope(|s| {
+                let a = s.spawn(move || wrtier::sync::session(&mut a, read_a, write_a).map_err(|e| e.to_string()));
+                let b = s.spawn(move || wrtier::sync::session(&mut b, read_b, write_b).map_err(|e| e.to_string()));
+                failed.extend(a.join().unwrap().err());
+                failed.extend(b.join().unwrap().err());
+            });
+        }
+        drop(ending);
+        opens.join().unwrap();
+        let saves = saves.join().unwrap();
+        assert_eq!(failed, Vec::<String>::new());
+        saves
+    });
+    assert!(saves > 5, "the app saved only {saves} times meanwhile");
+    sync_fully(&mut laptop.bundles(), &mut phone.bundles());
+    assert_eq!(phone.text("Rain"), laptop.text("Rain"));
+    assert_eq!(phone.text(&format!("New {}", saves - 1)), "Snow.");
 }

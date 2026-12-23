@@ -12,10 +12,16 @@ similar = "2"     # diffing an edited Text file against the version the app wrot
 sha2 = "0.10"     # recognising Text file contents the app wrote itself
 typst-syntax.workspace = true  # where a Paragraph ends, for Typst (ADR 0024)
 getrandom = "0.3"  # an Invite's secret and a new Vault ID
+zstd = "0.13"      # files Device sync sends whole, compressed chunk by chunk
+fs4 = "0.13"                  # how much space the disk has left
+imagesize = "0.14"            # how many pixels a picture says it has, from its header alone
+ttf-parser = "0.25"           # is a font another Device sent really one?
+unicode-normalization = "0.1" # a name another Device sent must be spelled one way
 
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
+typst-assets = { version = "0.15", features = ["fonts"] }  # a real font to check
 
 # The History engine (this crate) and the Tauri app share one target folder and lock file.
 [workspace]
@@ -50,6 +56,9 @@ harper-core = { path = "./target/patch/harper-core-3.2.0" }
 # Build libraries optimised even in dev builds, or Typst runs 10–50x slower (Phase 0b).
 [profile.dev.package."*"]
 opt-level = 3
+# No debugging information for libraries: it made target/ tens of gigabytes. Their functions are
+# still named in a crash's trace, without line numbers; the workspace's own crates keep theirs.
+debug = false
 
 # `"*"` doesn't cover workspace members, so the engine itself would run unoptimised in `tauri
 # dev`, with its debug checks (a full layout recompute on every keystroke) on as in the tests.

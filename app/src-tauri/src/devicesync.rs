@@ -4,8 +4,11 @@
 
 use std::path::Path;
 
-use device_sync::{Ask, Node, State};
+use device_sync::{Ask, Node, State, Status};
 use serde::Serialize;
+use wrtier::files::{NotSynced, RefusedFile};
+use wrtier::ids::DeviceId;
+use wrtier::sync::Bundles;
 
 /// This Device's node, once started, and the Device asking to join, while the Author decides.
 #[derive(Default)]
@@ -18,11 +21,40 @@ pub struct DeviceSync {
 #[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSyncView {
-    /// "off", "waiting", "syncing" or "synced", for the line's look.
+    /// "off", "waiting", "syncing", "synced" or "problem" (something to look at), for the line's look.
     pub state: String,
     pub line: String,
     /// The Vault's other Devices.
     pub devices: Vec<DevicePeer>,
+    /// The Vault's files Device sync doesn't send, with why.
+    pub not_synced: Vec<FileNote>,
+    /// This Device's disk is too full to take everything in.
+    pub full: bool,
+}
+
+/// A file in the Vault, and what's the matter with it.
+#[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
+pub struct FileNote {
+    pub path: String,
+    pub reason: String,
+}
+
+/// What Device sync's file says about the files in the Vault.
+#[derive(Default)]
+pub struct Notes {
+    pub refused: Vec<RefusedFile>,
+    pub not_synced: Vec<NotSynced>,
+    pub full: bool,
+}
+
+impl Notes {
+    pub fn read(root: &Path, device: DeviceId) -> Result<Notes, String> {
+        let read = || -> Result<Notes, Box<dyn std::error::Error + Send + Sync>> {
+            let bundles = Bundles::open(root, device)?;
+            Ok(Notes { refused: bundles.refused()?, not_synced: bundles.not_synced()?, full: bundles.full()? })
+        };
+        read().map_err(|e| e.to_string())
+    }
 }
 
 /// One of the Vault's other Devices, as Device sync sees it now.
@@ -31,6 +63,8 @@ pub struct DeviceSyncView {
 pub struct DevicePeer {
     pub name: String,
     pub connected: bool,
+    /// The Refused files it sent.
+    pub refused: Vec<FileNote>,
 }
 
 /// An Invite, as the Invite dialog shows it.
@@ -51,19 +85,44 @@ pub struct JoinAsk {
     pub name: String,
 }
 
-/// How the Vault in `root` syncs through Device sync: off unless the node syncs it.
-pub fn view(node: Option<&Node>, root: &Path) -> DeviceSyncView {
-    let Some(node) = node.filter(|node| node.syncs(root)) else {
-        return DeviceSyncView { state: "off".into(), line: "Device sync is off".into(), devices: Vec::new() };
+/// How a Vault syncs through Device sync: off without a `status`, for one the node doesn't sync.
+pub fn view(status: Option<Status>, notes: Notes) -> DeviceSyncView {
+    let Some(status) = status else {
+        return DeviceSyncView { state: "off".into(), line: "Device sync is off".into(), devices: Vec::new(), not_synced: Vec::new(), full: false };
     };
-    let status = node.status(root);
     let (state, line) = match status.state {
         State::Waiting => ("waiting", "Device sync: waiting for a Device"),
         State::Syncing => ("syncing", "Device sync: syncing"),
         State::Synced => ("synced", "Device sync: synced"),
     };
-    let devices = status.peers.into_iter().map(|p| DevicePeer { name: p.name, connected: p.connected }).collect();
-    DeviceSyncView { state: state.into(), line: line.into(), devices }
+    // What the Author should look at comes before how it's going, which the list shows anyway.
+    let warning = match notes.refused.as_slice() {
+        _ if notes.full => Some("Device sync: this Device's disk is nearly full".to_string()),
+        [] => None,
+        [one] => Some(match status.peers.iter().find(|p| one.from == Some(p.device)) {
+            Some(peer) => format!("Device sync: refused a file from {}", peer.name),
+            None => "Device sync: refused a file".into(),
+        }),
+        several => Some(format!("Device sync: refused {} files", several.len())),
+    };
+    let (state, line) = match warning {
+        Some(line) => ("problem", line),
+        None => (state, line.to_string()),
+    };
+    let listed: Vec<DeviceId> = status.peers.iter().map(|p| p.device).collect();
+    let from_listed = |r: &RefusedFile| r.from.is_some_and(|from| listed.contains(&from));
+    let devices = status.peers.into_iter().map(|p| {
+        let refused = notes.refused.iter().filter(|r| r.from == Some(p.device));
+        DevicePeer {
+            name: p.name, connected: p.connected,
+            refused: refused.map(|r| FileNote { path: r.path.clone(), reason: r.reason.clone() }).collect(),
+        }
+    }).collect();
+    // One from a Device that isn't in the list: still said.
+    let unlisted = notes.refused.iter().filter(|r| !from_listed(r))
+        .map(|r| FileNote { path: r.path.clone(), reason: format!("refused: {}", r.reason) });
+    let not_synced = notes.not_synced.iter().map(|n| FileNote { path: n.path.clone(), reason: n.reason.clone() }).chain(unlisted).collect();
+    DeviceSyncView { state: state.into(), line, devices, not_synced, full: notes.full }
 }
 
 /// Makes ready to sync the Vault in `root` through Device sync, before its sync file is
@@ -112,7 +171,48 @@ mod tests {
 
     #[test]
     fn a_vault_device_sync_doesnt_sync_reads_as_off() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(view(None, dir.path()), DeviceSyncView { state: "off".into(), line: "Device sync is off".into(), devices: Vec::new() });
+        let off = view(None, Notes::default());
+        assert_eq!((off.state.as_str(), off.line.as_str(), off.devices.len()), ("off", "Device sync is off", 0));
+    }
+
+    fn synced_with_two() -> Option<Status> {
+        let peers = [(1, "Laptop", true), (3, "Desktop", false)];
+        let peers = peers.map(|(id, name, connected)| device_sync::Peer { device: DeviceId(id), name: name.into(), connected });
+        Some(Status { state: State::Synced, peers: peers.into() })
+    }
+
+    fn refused(path: &str, from: Option<u32>) -> RefusedFile {
+        RefusedFile { path: path.into(), reason: "not a font".into(), from: from.map(DeviceId) }
+    }
+
+    fn note(path: &str, reason: &str) -> FileNote {
+        FileNote { path: path.into(), reason: reason.into() }
+    }
+
+    #[test]
+    fn a_refused_file_is_listed_under_the_device_that_sent_it_and_the_line_warns() {
+        let one = Notes { refused: vec![refused("fonts/x.ttf", Some(1))], ..Notes::default() };
+        let shown = view(synced_with_two(), one);
+        assert_eq!((shown.state.as_str(), shown.line.as_str()), ("problem", "Device sync: refused a file from Laptop"));
+        assert_eq!(shown.devices[0].refused, [note("fonts/x.ttf", "not a font")]);
+        assert!(shown.devices[1].refused.is_empty());
+
+        // From several, and one from a Device no longer in the Vault, which has no place in the list.
+        let more = Notes { refused: vec![refused("fonts/x.ttf", Some(1)), refused("fonts/y.ttf", Some(3)), refused("fonts/z.ttf", Some(9))], ..Notes::default() };
+        let shown = view(synced_with_two(), more);
+        assert_eq!(shown.line, "Device sync: refused 3 files");
+        assert_eq!(shown.devices[1].refused, [note("fonts/y.ttf", "not a font")]);
+        assert_eq!(shown.not_synced, [note("fonts/z.ttf", "refused: not a font")]);
+    }
+
+    #[test]
+    fn files_not_sent_are_listed_with_why_and_a_nearly_full_disk_is_warned_of() {
+        let not_synced = vec![NotSynced { path: "Rain.images/map.png".into(), reason: "larger than 64 MiB".into() }];
+        let shown = view(synced_with_two(), Notes { not_synced: not_synced.clone(), ..Notes::default() });
+        assert_eq!((shown.state.as_str(), shown.line.as_str(), shown.full), ("synced", "Device sync: synced", false));
+        assert_eq!(shown.not_synced, [note("Rain.images/map.png", "larger than 64 MiB")]);
+
+        let shown = view(synced_with_two(), Notes { full: true, ..Notes::default() });
+        assert_eq!((shown.state.as_str(), shown.line.as_str(), shown.full), ("problem", "Device sync: this Device's disk is nearly full", true));
     }
 }

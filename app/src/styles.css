@@ -4040,11 +4040,31 @@ dialog#sync h3 {
 
 .sync-list li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 0;
   border-bottom: 1px solid var(--line);
   font-size: 13px;
+}
+
+.sync-files {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.sync-list .sync-refused {
+  flex-basis: 100%;
+  font-size: 13px;
+}
+
+.sync-list .sync-files li {
+  display: list-item;
+  padding: 0;
+  border: 0;
 }
 
 .sync-list li span {

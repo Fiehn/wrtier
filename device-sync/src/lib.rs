@@ -3,8 +3,8 @@
 //!
 //! - A Device's key pair is its identity here: its public key is what the Vault's Devices list
 //!   (`vault.db`), and only a Device listed there is let in to sync that Vault.
-//! - Each Vault this Device syncs is watched: whenever its Histories change on disk (written
-//!   here, or by Syncthing, or by a sync session), a sync session runs with each of the Vault's
+//! - Each Vault this Device syncs is watched: whenever its Histories, or the other files Device
+//!   sync carries (ADR 0029), change on disk (written here, or by Syncthing, or by a sync session), a sync session runs with each of the Vault's
 //!   other Devices that can be reached. Sessions coming in run too, so writing on any Device
 //!   reaches the others within seconds while they're online.
 //! - The sync session itself, and Invites, are the History engine's (`wrtier::sync`,
@@ -21,6 +21,7 @@ use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::io::SyncIoBridge;
+use wrtier::carried::FOLDERS;
 use wrtier::ids::DeviceId;
 use wrtier::invite::{self, Asking, Invite, Inviting, ThisDevice};
 use wrtier::sync::{self as bundles, Bundles};
@@ -51,6 +52,7 @@ pub enum State {
 /// One of the Vault's other Devices, as this one sees it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
+    pub device: DeviceId,
     pub name: String,
     pub connected: bool,
 }
@@ -253,14 +255,14 @@ impl Node {
                 let root = inner.vaults.lock().unwrap().iter()
                     .find(|root| invite::vault_id(root).ok().flatten().as_deref() == Some(vault.as_str()))
                     .cloned();
-                let allowed = root.as_ref().filter(|root| is_member(root, &peer));
-                let Some(root) = allowed else {
+                let member = root.as_ref().and_then(|root| Some((root, member(root, &peer)?)));
+                let Some((root, member)) = member else {
                     write.write_all(&[0]).map_err(|e| e.to_string())?;
                     return Err("refused".into());
                 };
                 write.write_all(&[1]).map_err(|e| e.to_string())?;
-                let mut bundles = Bundles::open(root, inner.me.device).map_err(|e| e.to_string())?;
-                bundles::session(&mut bundles, read, write).map_err(|e| e.to_string())
+                let mut bundles = Bundles::open(root, inner.me.device).map_err(|e| e.to_string())?.with_peer(member.device);
+                bundles::session(&mut bundles, read, write).map(|_| ()).map_err(|e| e.to_string())
             })
             .await;
         }
@@ -299,9 +301,13 @@ impl Node {
                     continue;
                 }
                 self.publish(&root, &others, &connections, &synced, &stamp, true);
-                match self.sync_with(&conn, &root).await {
+                match self.sync_with(&conn, &root, member.device).await {
                     Ok(()) => {
-                        synced.insert(member.key.clone(), crate::stamp(&root));
+                        // As it was before the session: whatever changed since, by the session
+                        // itself or beside it, is looked at in one more.
+                        if settled(&stamp) {
+                            synced.insert(member.key.clone(), stamp.clone());
+                        }
                     }
                     Err(_) => {
                         connections.lock().unwrap().remove(&member.key);
@@ -317,7 +323,7 @@ impl Node {
     fn publish(&self, root: &Path, others: &[invite::Member], connections: &Mutex<HashMap<String, Connection>>,
                synced: &HashMap<String, Stamp>, stamp: &Stamp, syncing: bool) {
         let connections = connections.lock().unwrap();
-        let peers: Vec<Peer> = others.iter().map(|m| Peer { name: m.name.clone(), connected: connections.contains_key(&m.key) }).collect();
+        let peers: Vec<Peer> = others.iter().map(|m| Peer { device: m.device, name: m.name.clone(), connected: connections.contains_key(&m.key) }).collect();
         let behind = others.iter().any(|m| connections.contains_key(&m.key) && synced.get(&m.key) != Some(stamp));
         let state = if !peers.iter().any(|p| p.connected) {
             State::Waiting
@@ -334,8 +340,8 @@ impl Node {
         self.inner.statuses.lock().unwrap().get(root).cloned().unwrap_or(Status { state: State::Waiting, peers: Vec::new() })
     }
 
-    /// One sync session for the Vault in `root`, over `conn`.
-    async fn sync_with(&self, conn: &Connection, root: &Path) -> Result<()> {
+    /// One sync session for the Vault in `root` with the Device `peer`, over `conn`.
+    async fn sync_with(&self, conn: &Connection, root: &Path, peer: DeviceId) -> Result<()> {
         let vault = invite::vault_id(root).map_err(|e| e.to_string())?.ok_or("the Vault has no ID yet")?;
         let (send, recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
         let device = self.inner.me.device;
@@ -347,8 +353,8 @@ impl Node {
             if allowed[0] != 1 {
                 return Err("the other Device doesn't list this one in the Vault".into());
             }
-            let mut bundles = Bundles::open(&root, device).map_err(|e| e.to_string())?;
-            bundles::session(&mut bundles, read, write).map_err(|e| e.to_string())
+            let mut bundles = Bundles::open(&root, device).map_err(|e| e.to_string())?.with_peer(peer);
+            bundles::session(&mut bundles, read, write).map(|_| ()).map_err(|e| e.to_string())
         })
         .await
     }
@@ -391,19 +397,20 @@ fn read_vault_id(read: &mut impl Read) -> Result<String> {
     String::from_utf8(vault).map_err(|e| e.to_string())
 }
 
-/// Is the Device with `key` one of the Vault's Devices?
-fn is_member(root: &Path, key: &str) -> bool {
-    invite::members(root).map(|members| members.iter().any(|m| m.key == key)).unwrap_or(false)
+/// The Device with `key`, if it's one of the Vault's Devices.
+fn member(root: &Path, key: &str) -> Option<invite::Member> {
+    invite::members(root).ok()?.into_iter().find(|m| m.key == key)
 }
 
-/// The Histories in a Vault's folder as they are on disk: each one's path, size and time.
-/// If it differs from before, something changed them.
+/// The Histories, pictures and other carried files in a Vault's folder as they are on disk:
+/// each one's path, size and time. If it differs from before, something changed them.
 type Stamp = Vec<(PathBuf, u64, Option<SystemTime>)>;
 
 fn stamp(root: &Path) -> Stamp {
     let mut found = Vec::new();
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
+    // Each folder, and whether every file in it counts, or only Histories.
+    let mut folders = vec![(root.to_path_buf(), false)];
+    while let Some((folder, all)) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -413,14 +420,23 @@ fn stamp(root: &Path) -> Stamp {
             }
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_dir() {
-                folders.push(path);
-            } else if name.ends_with(".db") {
+                let carried = all || name.ends_with(".images") || (folder == root && FOLDERS.contains(&name.as_str()));
+                folders.push((path, carried));
+            } else if all || name.ends_with(".db") {
                 found.push((path, meta.len(), meta.modified().ok()));
             }
         }
     }
     found.sort();
     found
+}
+
+/// Was nothing in it written only just before it was taken? Another write right after may get the
+/// same time (Windows) and leave the size the same, so then it's worth one more look.
+fn settled(stamp: &Stamp) -> bool {
+    let newest = stamp.iter().filter_map(|(_, _, time)| *time).max();
+    // A time in the future (a clock set back) says nothing.
+    newest.and_then(|at| at.elapsed().ok()).is_none_or(|ago| ago > Duration::from_millis(100))
 }
 
 fn now_ms() -> u64 {

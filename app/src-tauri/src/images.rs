@@ -23,11 +23,26 @@ pub struct File {
 /// the Works it includes under `INCLUDED` (`.included/<key>/map.png`), all in lowercase, as
 /// names are the same whatever their capitals.
 #[derive(Clone, Default)]
-pub struct Files(Arc<BTreeMap<String, File>>);
+pub struct Files(Arc<BTreeMap<String, File>>, Arc<BTreeMap<String, Absent>>);
+
+/// Why a picture isn't on this Device, though an Image was given it on another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Absent {
+    /// The name of the Device that has it.
+    pub device: String,
+    /// Why Device sync doesn't carry it; None if it only hasn't arrived yet.
+    pub too_large: Option<String>,
+}
 
 impl Files {
-    pub fn new(files: BTreeMap<String, File>) -> Files {
-        Files(Arc::new(files))
+    /// `absent`: the paths whose picture isn't here, with or without a stand-in for it.
+    pub fn new(files: BTreeMap<String, File>, absent: BTreeMap<String, Absent>) -> Files {
+        Files(Arc::new(files), Arc::new(absent))
+    }
+
+    /// Why the picture a path names isn't on this Device, if Device sync knows.
+    pub fn absent(&self, path: &str) -> Option<&Absent> {
+        self.1.get(&path.trim_start_matches('/').to_lowercase())
     }
 
     /// The picture a path in the text names (`map.png`, `/.included/<key>/map.png`), if any.
@@ -52,8 +67,8 @@ impl Files {
 
 impl PartialEq for Files {
     fn eq(&self, other: &Files) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-            || self.0.len() == other.0.len() && self.0.iter().zip(other.0.iter()).all(|((a, x), (b, y))| a == b && x.hash == y.hash && x.stand_in == y.stand_in)
+        self.1 == other.1 && (Arc::ptr_eq(&self.0, &other.0)
+            || self.0.len() == other.0.len() && self.0.iter().zip(other.0.iter()).all(|((a, x), (b, y))| a == b && x.hash == y.hash && x.stand_in == y.stand_in))
     }
 }
 

@@ -444,7 +444,7 @@ pub fn reconcile(root: &Path, device: DeviceId, now_ms: u64) -> Result<()> {
         let _ = std::fs::remove_dir(folder_under(root, path)); // only if empty
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = storage::writing(&conn)?;
     tx.execute("DELETE FROM places", [])?;
     for (work, path) in &at {
         tx.execute("INSERT INTO places (work, path) VALUES (?1, ?2)", params![work, path])?;

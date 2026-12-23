@@ -60,6 +60,8 @@ pub struct Vault {
     included_docs: inclusions::DocCache,
     /// Pictures read for compiles lately, by hash (see `images::PictureCache`).
     pictures: images::PictureCache,
+    /// What Device sync knows, as last read.
+    from_sync: from_sync::Reading,
     /// The Style library, read once until it changes.
     shelves: preamble::ShelfCache,
     /// The last walk of the Vault and its trash, while it holds (see `walked`).
@@ -173,6 +175,7 @@ const DEFAULTS_RECORD: &str = "defaults";
 mod across_devices;
 mod colours;
 mod find;
+mod from_sync;
 mod hidden;
 mod images;
 mod marks;
@@ -374,6 +377,7 @@ impl Vault {
             defaults_problem: None,
             included_docs: inclusions::DocCache::default(),
             pictures: images::PictureCache::default(),
+            from_sync: from_sync::Reading::default(),
             shelves: preamble::ShelfCache::new(root),
             walked: None,
             probes: HashMap::new(),
@@ -570,6 +574,7 @@ impl Vault {
         for (path, reason) in crate::spelling::conflicts(&self.root) {
             problems.push(SyncProblem { path, reason, newer: false });
         }
+        problems.extend(self.file_problems());
         // Writing kept from before the app closed unexpectedly goes back first.
         for id in recovery::kept_for(&self.recovery_dir, &self.root) {
             if let Err(problem) = self.recover(&id, now_ms) {
@@ -1156,8 +1161,9 @@ impl Vault {
             let uses = preamble::uses_plus(&w.doc, &shelf, Version::Library, &inclusions::elements_of(&shown));
             Ok(preamble::header(&w.doc, uses, look))
         })?;
+        let away = self.known_from_sync().missing.clone();
         let work = self.works.get(&self.current_id(id)).ok_or_else(|| format!("{id} isn't open."))?;
-        header.images = images::image_files(&mut self.pictures, self.device, &work.db, &work.doc, None, &shown);
+        header.images = images::image_files(&mut self.pictures, &away, self.device, &work.db, &work.doc, None, &shown);
         Ok((TypstBody::of(&work.doc, &inclusions::inclusions(&shown)), header))
     }
 
@@ -1165,12 +1171,13 @@ impl Vault {
     /// those it had, with the Work as it is now standing in for any that are gone.
     fn image_files_of(&mut self, id: &str, doc: &Doc, shown: &[std::sync::Arc<inclusions::Shown>]) -> crate::images::Files {
         let Ok((db, _)) = self.paths(id) else { return crate::images::Files::default() };
+        let away = self.known_from_sync().missing.clone();
         let key = self.current_id(id);
         match self.works.get(&key) {
-            Some(open) => images::image_files(&mut self.pictures, self.device, &open.db, doc, Some(&open.doc), shown),
+            Some(open) => images::image_files(&mut self.pictures, &away, self.device, &open.db, doc, Some(&open.doc), shown),
             None => {
                 let now = storage::load(&db, self.device).ok().map(|(_, d)| d);
-                images::image_files(&mut self.pictures, self.device, &db, doc, now.as_ref(), shown)
+                images::image_files(&mut self.pictures, &away, self.device, &db, doc, now.as_ref(), shown)
             }
         }
     }
@@ -1325,13 +1332,14 @@ impl Vault {
             let own = if look.comments { self.named_comments(&doc) } else { Vec::new() };
             (db, typeset(&doc), shown, own)
         };
+        let away = self.known_from_sync().missing.clone();
         // Exactly the pictures of the version exported (the Work itself, as it is now, stands
         // in for any that are gone).
         header.images = match self.works.get(&self.current_id(id)) {
-            Some(work) => images::image_files(&mut self.pictures, self.device, &work.db, &work.doc, None, &shown),
+            Some(work) => images::image_files(&mut self.pictures, &away, self.device, &work.db, &work.doc, None, &shown),
             None => {
                 let doc = storage::load(&db, self.device).map_err(err)?.1;
-                images::image_files(&mut self.pictures, self.device, &db, &doc, None, &shown)
+                images::image_files(&mut self.pictures, &away, self.device, &db, &doc, None, &shown)
             }
         };
         let missing: Vec<String> = shown.iter().filter_map(|s| s.missing.as_ref().map(|m| format!("{}: {m}", s.label))).collect();

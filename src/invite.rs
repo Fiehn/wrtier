@@ -188,7 +188,8 @@ pub fn answer(
     }
     record_member(&root, me.device, &Member { device: asking.device, name: asking.name.clone(), key: asking.key.clone() }, now_ms)?;
     write_frame(&mut write, FRAME_ACCEPTED, &[])?;
-    sync::session(&mut Bundles::open(&root, me.device)?, read, write)
+    sync::session(&mut Bundles::open(&root, me.device)?.with_peer(asking.device), read, write)?;
+    Ok(())
 }
 
 /// The joining Device's side: asks to join through `invite`, and once accepted, syncs.
@@ -202,7 +203,7 @@ pub fn join(bundles: &mut Bundles, me: &ThisDevice, invite: &Invite, mut read: i
     write_frame(&mut write, FRAME_ASK, &ask.0)?;
     let (kind, body) = read_frame(&mut read)?;
     match kind {
-        FRAME_ACCEPTED => sync::session(bundles, read, write),
+        FRAME_ACCEPTED => sync::session(bundles, read, write).map(|_| ()),
         FRAME_REFUSED => Err(String::from_utf8_lossy(&body).into_owned().into()),
         _ => Err("the inviting Device answered something unexpected".into()),
     }

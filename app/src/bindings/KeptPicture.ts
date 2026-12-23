@@ -20,4 +20,8 @@ otherName: string,
 /**
  * That Image already has exactly this picture: there's nothing to replace.
  */
-same: boolean, };
+same: boolean, 
+/**
+ * Why it won't reach the Vault's other Devices, if there are any and it won't.
+ */
+wontSync: string | null, };

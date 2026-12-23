@@ -117,10 +117,15 @@ pub fn stamp(root: &Path) -> Vec<(PathBuf, Option<crate::stamps::Stamp>)> {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
-#[serde(tag = "status", rename_all = "camelCase")]
+#[serde(tag = "status", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Imported {
     /// Copied in; the theme setting can now name `file`.
-    Imported { file: String, name: String },
+    Imported {
+        file: String,
+        name: String,
+        /// Why it won't reach the Vault's other Devices, if there are any and it won't.
+        wont_sync: Option<String>,
+    },
     /// The Vault already has a theme by this name: nothing was written. Importing again with
     /// `replace` writes over it.
     Exists { name: String },
@@ -141,7 +146,7 @@ pub fn import(root: &Path, source: &Path, replace: bool) -> Result<Imported, Str
     let folder = root.join(FOLDER);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     std::fs::write(folder.join(&file), text).map_err(|e| e.to_string())?;
-    Ok(Imported::Imported { file, name })
+    Ok(Imported::Imported { file, name, wont_sync: None })
 }
 
 /// The source's file name, or "name (2).css" and so on if another theme has that file name.
@@ -204,7 +209,7 @@ mod tests {
         let source = tempfile::tempdir().unwrap();
         let sepia = source.path().join("sepia.css");
         std::fs::write(&sepia, "/* Theme: Sepia, light */\n:root { --bg: #f4ecd8; }").unwrap();
-        assert_eq!(import(dir.path(), &sepia, false), Ok(Imported::Imported { file: "sepia.css".into(), name: "Sepia".into() }));
+        assert_eq!(import(dir.path(), &sepia, false), Ok(Imported::Imported { file: "sepia.css".into(), name: "Sepia".into(), wont_sync: None }));
         assert_eq!(read(dir.path(), "sepia.css").unwrap(), "/* Theme: Sepia, light */\n:root { --bg: #f4ecd8; }");
 
         // The same name again, from a file called something else: asks, then replaces in place.
@@ -212,14 +217,14 @@ mod tests {
         std::fs::write(&newer, "/* Theme: sepia, light */\n:root { --bg: #efe4cc; }").unwrap();
         assert_eq!(import(dir.path(), &newer, false), Ok(Imported::Exists { name: "sepia".into() }));
         assert!(read(dir.path(), "sepia.css").unwrap().contains("#f4ecd8"), "nothing written before asking");
-        assert_eq!(import(dir.path(), &newer, true), Ok(Imported::Imported { file: "sepia.css".into(), name: "sepia".into() }));
+        assert_eq!(import(dir.path(), &newer, true), Ok(Imported::Imported { file: "sepia.css".into(), name: "sepia".into(), wont_sync: None }));
         assert!(read(dir.path(), "sepia.css").unwrap().contains("#efe4cc"));
 
         // A different theme whose file has a name already taken gets a free one.
         let other = source.path().join("other").join("sepia.css");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         std::fs::write(&other, "/* Theme: Night, dark */").unwrap();
-        assert_eq!(import(dir.path(), &other, false), Ok(Imported::Imported { file: "sepia (2).css".into(), name: "Night".into() }));
+        assert_eq!(import(dir.path(), &other, false), Ok(Imported::Imported { file: "sepia (2).css".into(), name: "Night".into(), wont_sync: None }));
     }
 
     #[test]

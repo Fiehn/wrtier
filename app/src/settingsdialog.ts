@@ -16,7 +16,7 @@ import type { ReadingPanel } from "./reading";
 import type { PagePreview } from "./preview";
 import type { VaultBrowser } from "./vaultbrowser";
 import { openLicenses } from "./licensesdialog";
-import { $, act, ask, confirmAsk, small, SYMBOLS, symbolButton } from "./ui";
+import { $, act, sayWontSync, ask, confirmAsk, small, SYMBOLS, symbolButton } from "./ui";
 
 /** The Editor tab's single settings: the name Rust knows each by, and its elements' id. */
 const SINGLE_SETTINGS = [
@@ -185,6 +185,7 @@ export class SettingsDialog {
     }
     if (done.status !== "imported") return;
     this.set("theme", VAULT_PREFIX + done.file, $<HTMLInputElement>("theme-here").checked);
+    sayWontSync([done]);
   }
 
   /** Settings' list of Hidden folders, each with Unhide (or Remove, for one that's gone from the Vault). */

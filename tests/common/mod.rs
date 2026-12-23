@@ -1,9 +1,17 @@
-//! What the Device sync tests share: an in-memory two-way connection that can be cut off.
+//! What the Device sync tests share: Vault folders, and an in-memory two-way connection that
+//! can be cut off.
 
 #![allow(dead_code)]
 
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+
+use wrtier::change::Change;
+use wrtier::doc::Doc;
+use wrtier::ids::DeviceId;
+use wrtier::storage;
+use wrtier::sync::{self, Bundles};
 
 // ---- An in-memory two-way connection ----
 
@@ -71,3 +79,69 @@ pub fn connection(cut_a: Option<usize>, cut_b: Option<usize>) -> ((Incoming, Out
     )
 }
 
+/// Runs a sync session between two Vault folders, each side on its own thread.
+/// The results: whether each side finished without error.
+pub fn sync_with(a: &mut Bundles, b: &mut Bundles, cut_a: Option<usize>, cut_b: Option<usize>) -> (bool, bool) {
+    let ((read_a, write_a), (read_b, write_b)) = connection(cut_a, cut_b);
+    std::thread::scope(|s| {
+        let left = s.spawn(move || sync::session(a, read_a, write_a).is_ok());
+        let right = s.spawn(move || sync::session(b, read_b, write_b).is_ok());
+        (left.join().unwrap(), right.join().unwrap())
+    })
+}
+
+pub fn sync_fully(a: &mut Bundles, b: &mut Bundles) {
+    assert_eq!(sync_with(a, b, None, None), (true, true), "a session over a good connection fails");
+}
+
+// ---- Vault folders ----
+
+pub struct Vault {
+    _dir: tempfile::TempDir,
+    pub root: PathBuf,
+    pub device: DeviceId,
+}
+
+pub fn vault(device: u32) -> Vault {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    Vault { _dir: dir, root, device: DeviceId(device) }
+}
+
+impl Vault {
+    pub fn bundles(&self) -> Bundles {
+        Bundles::open(&self.root, self.device).unwrap()
+    }
+
+    /// Makes a Work at `path` (from the Vault's folder, without `.db`) with `text`, as the app
+    /// does: given a Work ID first.
+    pub fn make_work(&self, path: &str, id: &str, text: &str) {
+        let mut doc = Doc::new(self.device);
+        let mut changes = vec![doc.set_field_local(storage::WORK_RECORD, storage::WORK_ID_FIELD, id, 1_000)];
+        changes.extend(doc.type_text(0, text, 2_000));
+        changes.extend(doc.close_burst(3_000));
+        let db = self.db(path);
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        storage::save(&db, &changes, &doc).unwrap();
+    }
+
+    /// Makes Changes in the Work at `path` and saves them, as the app would.
+    pub fn edit(&self, path: &str, make: impl FnOnce(&mut Doc) -> Vec<Change>) {
+        let db = self.db(path);
+        let (_, mut doc) = storage::load(&db, self.device).unwrap();
+        let changes = make(&mut doc);
+        storage::save(&db, &changes, &doc).unwrap();
+    }
+
+    pub fn db(&self, path: &str) -> PathBuf {
+        self.root.join(format!("{path}.db"))
+    }
+
+    pub fn text(&self, path: &str) -> String {
+        text_of(&self.db(path), self.device)
+    }
+}
+
+pub fn text_of(db: &Path, device: DeviceId) -> String {
+    storage::load(db, device).unwrap().1.text()
+}

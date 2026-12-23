@@ -137,6 +137,8 @@ export type Vault = {
   syncthingFolders: string[];
   /** How the Vault syncs through Device sync, as device_sync_status answers. */
   deviceSync: DeviceSyncView;
+  /** Why what's added next won't reach the other Devices (null: it will). */
+  wontSync: string | null;
   /** The Invite make_invite makes (Device sync). */
   invite: InviteView;
   /** Invite links join_vault refuses, with why (as Rust says it); any other Invite link joins. */
@@ -193,7 +195,8 @@ export function emptyVault(): Vault {
     folders: {},
     vaults: [],
     syncthingFolders: [],
-    deviceSync: { state: "off", line: "Device sync is off", devices: [] },
+    deviceSync: { state: "off", line: "Device sync is off", devices: [], notSynced: [], full: false },
+    wontSync: null,
     joinRefusals: {},
     invite: { link: "wrtier://join/00", qr: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"240\"></svg>", expiresMs: 0 },
     window: { decorated: true, maximized: false, minimized: false, closed: false, title: "", drags: 0 },

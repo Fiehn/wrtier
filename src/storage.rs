@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::path::Path;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use crate::change::{Change, ChangeKind, CharRange, InsertRun, NoticeKey, Span};
 use crate::doc::Doc;
 use crate::typst_body::{How, Inclusions, Read, Text, TypstBody};
@@ -89,7 +89,19 @@ pub fn probe(path: &Path) -> Probe {
 
 // Inner functions take a connection
 fn migrate(conn: &Connection) -> Result<()> {
+    if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == STORAGE_VERSION {
+        return Ok(());
+    }
+    // One at a time: a sync session may open a Work the app is just making.
+    static MIGRATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _migrating = MIGRATING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     migrate_to(conn, STORAGE_VERSION)
+}
+
+/// A transaction that writes. It waits for its turn to write before it reads anything: one that
+/// read first and wrote later is refused at once ("database is locked") if another writes then.
+pub(crate) fn writing(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
 }
 
 /// Brings a History up to storage version `target` (never past it): `STORAGE_VERSION` for real,
@@ -786,16 +798,25 @@ fn parse_optional<T: std::str::FromStr<Err = String>>(s: Option<&str>) -> Result
 /// copy of this History that went its own way, and mixing the two would break it (later Changes
 /// would build on text the file doesn't have).
 pub fn save(path: &Path, changes: &[Change], doc: &Doc) -> Result<()> {
+    save_with_pictures(path, changes, doc, &[])
+}
+
+/// `save`, with the pictures its Changes give Images (each by hash), all or nothing: the History
+/// file never names a picture that was at hand but isn't in it.
+pub fn save_with_pictures(path: &Path, changes: &[Change], doc: &Doc, pictures: &[(String, Vec<u8>)]) -> Result<()> {
     // Open the database, migrate if necessary, and write all changes.
-    let mut conn = Connection::open(path)?;
+    let conn = Connection::open(path)?;
     migrate(&conn)?;
-    let tx = conn.transaction()?;
+    let tx = writing(&conn)?;
     let differing = differing_ids(&tx, changes)?;
     if !differing.is_empty() {
         return Err(Box::new(SameIdDifferentContent { ids: differing }));
     }
     for change in changes {
         write_change(&tx, change, doc)?;
+    }
+    for (hash, bytes) in pictures {
+        tx.execute("INSERT OR IGNORE INTO pictures (hash, bytes) VALUES (?1, ?2)", params![hash, bytes])?;
     }
     tx.commit()?;
     Ok(())
@@ -826,7 +847,8 @@ pub fn agrees_with(db: &Path, changes: &[Change]) -> Result<bool> {
 pub fn read_all(path: &Path) -> Result<Vec<Change>> {
     let conn = Connection::open(path)?;
     migrate(&conn)?;
-    read_changes(&conn)
+    let as_one = conn.unchecked_transaction()?; // the file as it is at one moment
+    read_changes(&as_one)
 }
 
 /// What taking in another Device's writes needs: the ID and time of every Change in a History
@@ -836,6 +858,7 @@ pub fn read_all(path: &Path) -> Result<Vec<Change>> {
 pub fn read_new(path: &Path, known: impl Fn(ChangeId) -> bool) -> Result<(Vec<(ChangeId, Hlc)>, Vec<Change>)> {
     let conn = Connection::open(path)?;
     migrate(&conn)?;
+    let _as_one = conn.unchecked_transaction()?; // the file as it is at one moment
     let mut all = Vec::new();
     {
         let mut stmt = conn.prepare("SELECT id, hlc FROM changes")?;
@@ -863,7 +886,8 @@ pub fn read_new(path: &Path, known: impl Fn(ChangeId) -> bool) -> Result<(Vec<(C
 pub fn load(path: &Path, device: DeviceId) -> Result<(Vec<Change>, Doc)> {
     let conn = Connection::open(path)?;
     migrate(&conn)?;
-    let changes = read_changes(&conn)?;
+    // The file as it is at one moment: a sync session may be writing it.
+    let changes = read_changes(&*conn.unchecked_transaction()?)?;
     let mut doc = Doc::new(device);
     doc.apply_all(&changes); // works out the text once, not after every Change
     Ok((changes, doc))
@@ -988,7 +1012,7 @@ fn merge_attached(conn: &Connection) -> Result<()> {
 
     // 2. Copy everything `main` doesn't have yet, in one transaction. (Text file records too:
     //    the same contents may be recorded by both, with any version that produced them.)
-    let tx = conn.unchecked_transaction()?;
+    let tx = writing(&conn)?;
     for (table, _, _, columns) in TABLES {
         tx.execute(&format!("INSERT OR IGNORE INTO main.{table} ({columns}) SELECT {columns} FROM other.{table}"), [])?;
     }
@@ -1038,9 +1062,9 @@ pub fn drop_pictures(db: &Path, hashes: &[String]) -> Result<()> {
     if hashes.is_empty() {
         return Ok(());
     }
-    let mut conn = Connection::open(db)?;
+    let conn = Connection::open(db)?;
     migrate(&conn)?;
-    let tx = conn.transaction()?;
+    let tx = writing(&conn)?;
     for hash in hashes {
         tx.execute("DELETE FROM pictures WHERE hash = ?1", [hash])?;
     }
@@ -1209,9 +1233,8 @@ pub fn import_text_file(db: &Path, text_file: &Path, doc: &mut Doc, now_ms: u64)
 }
 
 /// A History's first Change, in the fixed Change order, and its time. None for a History with
-/// no Changes. Read-only.
-pub fn first_change(db: &Path) -> Result<Option<(ChangeId, Hlc)>> {
-    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+/// no Changes.
+fn first_change(conn: &Connection) -> Result<Option<(ChangeId, Hlc)>> {
     let first: Option<(String, i64)> = conn
         .query_row("SELECT id, hlc FROM changes ORDER BY hlc, device LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
@@ -1228,9 +1251,14 @@ pub const WORK_ID_FIELD: &str = "id";
 /// Work a Device makes starts with the same one). None for a History with no Changes. Read-only.
 pub fn identity(db: &Path) -> Result<Option<String>> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    let has_fields: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fields')", [], |r| r.get(0))?;
-    if has_fields {
+    // The file as it is at one moment: a Work just being made has no Changes, then has its ID.
+    let conn = conn.unchecked_transaction()?;
+    let has = |table: &str| conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [table], |r| r.get::<_, bool>(0));
+    if !has("changes")? {
+        return Ok(None);
+    }
+    if has("fields")? {
         let given: Option<String> = conn
             .query_row("SELECT value FROM fields WHERE record = ?1 AND field = ?2 ORDER BY rowid LIMIT 1",
                        [WORK_RECORD, WORK_ID_FIELD], |r| r.get(0))
@@ -1239,8 +1267,7 @@ pub fn identity(db: &Path) -> Result<Option<String>> {
             return Ok(given);
         }
     }
-    drop(conn);
-    Ok(first_change(db)?.map(|(id, hlc)| format!("{id}@{hlc}")))
+    Ok(first_change(&conn)?.map(|(id, hlc)| format!("{id}@{hlc}")))
 }
 
 /// `identity`, kept for each file while it's unchanged (the same time and size), so that what
@@ -1267,7 +1294,10 @@ pub fn identity_cached(db: &Path) -> Result<Option<String>> {
             }
         }
     }
-    let id = identity(db)?;
+    let Some(id) = identity(db)? else {
+        return Ok(None); // not kept: a Work just being made gets its ID any moment
+    };
+    let id = Some(id);
     let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let known = known.get_or_insert_with(HashMap::new);
     if known.len() > 10_000 {

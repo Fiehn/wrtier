@@ -9,7 +9,7 @@ use typst::foundations::Bytes;
 use wrtier::doc::Doc;
 use wrtier::images::{self as stored, ImageValue, Kind};
 use wrtier::storage;
-use crate::images::{clean_name, kind_label, File, Files, IncludedCopy};
+use crate::images::{clean_name, kind_label, Absent, File, Files, IncludedCopy};
 use super::inclusions::Shown;
 use super::{err, Vault};
 
@@ -54,6 +54,8 @@ pub struct KeptPicture {
     pub other_name: String,
     /// That Image already has exactly this picture: there's nothing to replace.
     pub same: bool,
+    /// Why it won't reach the Vault's other Devices, if there are any and it won't.
+    pub wont_sync: Option<String>,
 }
 
 /// One Image, as the Images tab lists it.
@@ -181,6 +183,7 @@ impl Vault {
             same: clash.as_ref().is_some_and(|c| c.hash == value.hash),
             clash: clash.map(|c| c.name),
             other_name,
+            wont_sync: self.wont_sync(|| wrtier::carried::check_picture(&value.name, bytes)),
             kind: kind_label(kind), size: value.size, hash: value.hash, name: value.name,
         })
     }
@@ -279,11 +282,22 @@ impl Vault {
 /// The pictures a compile of `doc` can use (the Work whose History is `db`, as it is now or at
 /// a Milestone): its Images', and those of the Works `shown` includes, at the versions shown.
 /// `current`: the Work as it is now, whose pictures stand in for any that are gone (`doc`
-/// itself if None). A free function, so the caller can lend a Work's `Doc` and the cache at once.
-pub(super) fn image_files(cache: &mut PictureCache, device: wrtier::ids::DeviceId, db: &Path, doc: &Doc, current: Option<&Doc>, shown: &[std::sync::Arc<Shown>]) -> Files {
+/// itself if None). `missing`: the pictures Device sync knows are elsewhere, by hash. A free
+/// function, so the caller can lend a Work's `Doc` and the cache at once.
+pub(super) fn image_files(cache: &mut PictureCache, missing: &HashMap<String, Absent>, device: wrtier::ids::DeviceId, db: &Path, doc: &Doc, current: Option<&Doc>, shown: &[std::sync::Arc<Shown>]) -> Files {
     let mut files = BTreeMap::new();
+    let mut absent = BTreeMap::new();
+    let mut note = |path: &str, hash: &str, file: &Option<File>| {
+        if file.as_ref().is_none_or(|f| f.stand_in) {
+            if let Some(why) = missing.get(hash) {
+                absent.insert(path.to_string(), why.clone());
+            }
+        }
+    };
     for value in stored::images_of(doc) {
-        if let Some(file) = picture_file(cache, db, current.unwrap_or(doc), &value) {
+        let file = picture_file(cache, db, current.unwrap_or(doc), &value);
+        note(&value.name.to_lowercase(), &value.hash, &file);
+        if let Some(file) = file {
             files.insert(value.name.to_lowercase(), file);
         }
     }
@@ -300,11 +314,12 @@ pub(super) fn image_files(cache: &mut PictureCache, device: wrtier::ids::DeviceI
                 now.as_ref().and_then(|now| picture_file(cache, &image.db, now, &image.value))
             }
         };
+        note(&image.path, &image.value.hash, &file);
         if let Some(file) = file {
             files.insert(image.path.clone(), file);
         }
     }
-    Files::new(files)
+    Files::new(files, absent)
 }
 
 /// One Image's picture for a compile (see `image_files`).

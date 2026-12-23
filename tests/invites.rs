@@ -240,8 +240,8 @@ fn joining_through_one_device_introduces_the_newcomer_to_the_others_and_uses_its
     let ((read_l, write_l), (read_p, write_p)) = connection(None, None);
     std::thread::scope(|s| {
         let (mut l, mut p) = (laptop.bundles(), phone.bundles());
-        let left = s.spawn(move || wrtier::sync::session(&mut l, read_l, write_l).map_err(|e| e.to_string()));
-        let right = s.spawn(move || wrtier::sync::session(&mut p, read_p, write_p).map_err(|e| e.to_string()));
+        let left = s.spawn(move || wrtier::sync::session(&mut l, read_l, write_l).map(|_| ()).map_err(|e| e.to_string()));
+        let right = s.spawn(move || wrtier::sync::session(&mut p, read_p, write_p).map(|_| ()).map_err(|e| e.to_string()));
         assert_eq!((left.join().unwrap(), right.join().unwrap()), (Ok(()), Ok(())));
     });
     let everyone = vec![member(&laptop), member(&phone), member(&desktop)];

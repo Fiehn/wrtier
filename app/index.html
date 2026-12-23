@@ -582,8 +582,13 @@
       <section id="ds" class="device-sync">
         <h3>Device sync</h3>
         <p id="ds-line" class="sync-status"></p>
+        <p id="ds-full" class="sync-explain" hidden>This Device's disk is nearly full, so not everything the other Devices have was taken in. Once there's space, it goes on by itself.</p>
         <ul id="ds-devices" class="sync-list" hidden></ul>
-        <p class="muted">Wrtier's own sync, beside Syncthing: this Vault's Devices send each other what changed directly, across the internet too.</p>
+        <section id="ds-not-synced" hidden>
+          <h4>Not synced</h4>
+          <ul class="sync-files"></ul>
+        </section>
+        <p class="muted">Wrtier's own sync, beside Syncthing: this Vault's Devices send each other what changed directly, across the internet too. It carries Works with their pictures, Styles, Looks, themes, fonts and Dictionaries. Other files in the Vault's folder aren't synced.</p>
         <p class="row"><button type="button" id="ds-invite">Invite a Device…</button></p>
         <div id="ds-invite-shown" hidden>
           <div id="ds-invite-qr" class="ds-qr"></div>

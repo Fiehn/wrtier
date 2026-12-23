@@ -10,8 +10,8 @@
 //! - Taking one in is all or nothing: its Changes go into its Work's History in one transaction.
 //! - What a Vault folder holds is kept in its sync file, beside `vault.db`.
 //!
-//! For now a bundle carries one Work's Changes, or `vault.db`'s. Text files are never sent:
-//! each Device writes its own from the History.
+//! A bundle carries one Work's Changes, or `vault.db`'s. Text files are never sent: each Device
+//! writes its own from the History. The files that travel whole are `files`'.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -21,8 +21,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::change::{Change, ChangeKind, CharRange, InsertRun, NoticeKey, Span};
+use crate::change::{Change, ChangeKind, CharRange, InsertRun, NoticeKey, Span, image_record, IMAGE_FIELD, IMAGE_PREFIX};
 use crate::doc::Doc;
+use crate::files::{self, Entry, Files, Works, CHUNK};
+use crate::images::{self, ImageValue};
 use crate::ids::{ChangeId, CharId, DeviceId, Hlc, Side};
 use crate::storage;
 
@@ -37,12 +39,50 @@ pub const BUNDLE_FORMAT: u64 = 1;
 /// How a bundle names `vault.db` instead of a Work ID.
 const VAULT_KEY: &str = "vault";
 
-/// Held while bundling or taking a bundle in: two sync sessions at once (one each way, or with
-/// two Devices) mustn't give two bundles one number, or write one History together.
-static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Held while bundling, looking at files or taking something in: two sync sessions at once in
+/// one Vault folder (one each way, or with two Devices) mustn't give two bundles one number, or
+/// write one History together. One lock for each Vault folder, for as long as the app runs.
+fn writing(root: &Path) -> std::sync::MutexGuard<'static, ()> {
+    static LOCKS: std::sync::Mutex<BTreeMap<PathBuf, &'static std::sync::Mutex<()>>> = std::sync::Mutex::new(BTreeMap::new());
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let lock = *LOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(root).or_insert_with(|| Box::leak(Box::new(std::sync::Mutex::new(()))));
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
-fn writing() -> std::sync::MutexGuard<'static, ()> {
-    WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+/// Contents being fetched into a Vault folder: by one session at a time, so that two at once
+/// (one each way, or with two Devices) don't both send a large file. If the session fetching it
+/// ends early, the next one asks for the rest.
+struct Fetching {
+    root: PathBuf,
+    hashes: Vec<String>,
+}
+
+static BEING_FETCHED: std::sync::Mutex<std::collections::BTreeSet<(PathBuf, String)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+impl Fetching {
+    fn new(root: &Path) -> Fetching {
+        Fetching { root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()), hashes: Vec::new() }
+    }
+
+    /// False if another session is fetching it.
+    fn start(&mut self, hash: &str) -> bool {
+        let mut all = BEING_FETCHED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let free = all.insert((self.root.clone(), hash.to_string()));
+        if free {
+            self.hashes.push(hash.to_string());
+        }
+        free
+    }
+}
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        let mut all = BEING_FETCHED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for hash in self.hashes.drain(..) {
+            all.remove(&(self.root.clone(), hash));
+        }
+    }
 }
 
 /// What a Vault folder holds: the highest bundle it has from each Device. It has every bundle
@@ -66,16 +106,47 @@ pub enum TakeIn {
 /// A Work this Vault folder can't take in yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncProblem {
-    /// The Work's path in the Vault, without `.db`, as the Device that sent it had it.
+    /// The Work's path in the Vault, without `.db`, as the Device that sent it had it; or a
+    /// file's path.
     pub work: String,
     /// It was sent in a newer format: updating the app takes it in.
     pub newer: bool,
+}
+
+/// A picture an Image was given that this Vault folder doesn't have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingPicture {
+    /// The Work's path in the Vault, without `.db`.
+    pub work: String,
+    /// The Image's name.
+    pub name: String,
+    pub hash: String,
+    /// The Device that gave it: the likeliest to have it.
+    pub from: DeviceId,
+    /// Why it isn't sent, if it never will be.
+    pub reason: Option<String>,
 }
 
 /// One Vault folder's side of Device sync, as `device`.
 pub struct Bundles {
     root: PathBuf,
     device: DeviceId,
+    peer: Option<DeviceId>,
+    space: Space,
+    /// The sync file, open for as long as this is: opening it takes longer than most of what's done in it.
+    conn: Connection,
+}
+
+/// How much space is free where a folder is, and how much there is in all, in bytes.
+type Space = fn(&Path) -> Option<(u64, u64)>;
+
+fn disk_space(folder: &Path) -> Option<(u64, u64)> {
+    Some((fs4::available_space(folder).ok()?, fs4::total_space(folder).ok()?))
+}
+
+/// What must stay free on a disk of `total` bytes: 1 GiB, or 5% if that's less.
+fn margin(total: u64) -> u64 {
+    (total / 20).min(1 << 30)
 }
 
 /// The part of a bundle every format keeps the same, so that an app can pass on, and report,
@@ -143,13 +214,58 @@ const SCHEMA: &str = "
         change TEXT NOT NULL,
         PRIMARY KEY (work, change)
     );
+    -- Holds a row while the disk is too full to take anything in.
+    CREATE TABLE IF NOT EXISTS short_of_space (yes INTEGER);
 ";
 
 impl Bundles {
     pub fn open(root: &Path, device: DeviceId) -> Result<Bundles> {
-        let bundles = Bundles { root: root.to_path_buf(), device };
-        bundles.conn()?;
-        Ok(bundles)
+        let conn = Connection::open(root.join(SYNC_FILE))?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?; // two sessions at once
+        conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL")?; // for a new file: contents come and go
+        conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(files::SCHEMA)?;
+        Ok(Bundles { root: root.to_path_buf(), device, peer: None, space: disk_space, conn })
+    }
+
+    /// Says which Device the next sessions are with, as the connection knows it (never as the
+    /// peer says): a file refused is listed under it.
+    pub fn with_peer(mut self, peer: DeviceId) -> Bundles {
+        self.peer = Some(peer);
+        self
+    }
+
+    /// Asks `space` how much space is left, instead of the disk.
+    pub fn with_space(mut self, space: Space) -> Bundles {
+        self.space = space;
+        self
+    }
+
+    /// The files other Devices sent that this one refused.
+    pub fn refused(&self) -> Result<Vec<files::RefusedFile>> {
+        self.files(&self.works()?).refused()
+    }
+
+    /// The files here that Device sync knows the folder of but doesn't send, as of the last session.
+    pub fn not_synced(&self) -> Result<Vec<files::NotSynced>> {
+        self.files(&self.works()?).not_synced()
+    }
+
+    /// Did the last session leave something out because the disk is nearly full?
+    pub fn full(&self) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM short_of_space", [], |r| r.get::<_, i64>(0))? > 0)
+    }
+
+    fn set_full(&self, full: bool) -> Result<()> {
+        let conn = &self.conn;
+        if conn.query_row("SELECT COUNT(*) FROM short_of_space", [], |r| r.get::<_, i64>(0))? == full as i64 {
+            return Ok(());
+        }
+        conn.execute("DELETE FROM short_of_space", [])?;
+        if full {
+            conn.execute("INSERT INTO short_of_space VALUES (1)", [])?;
+        }
+        Ok(())
     }
 
     /// The Vault's folder.
@@ -157,15 +273,30 @@ impl Bundles {
         &self.root
     }
 
-    fn conn(&self) -> Result<Connection> {
-        let conn = Connection::open(self.root.join(SYNC_FILE))?;
-        conn.execute_batch(SCHEMA)?;
-        Ok(conn)
+    /// The files carried whole, with where the Vault folder's Works are now.
+    fn files<'a>(&'a self, works: &'a Works) -> Files<'a> {
+        Files { root: &self.root, device: self.device, conn: &self.conn, works, peer: self.peer }
+    }
+
+    fn works(&self) -> Result<Works> {
+        let works = self.histories()?.into_iter().filter(|(key, ..)| key != VAULT_KEY);
+        Ok(Works::new(works.map(|(key, path, db)| (key, (path, db))).collect()))
+    }
+
+    /// The pictures Images here were given that haven't arrived: each shows a placeholder, or
+    /// the picture it had before.
+    pub fn missing_pictures(&self) -> Result<Vec<MissingPicture>> {
+        if self.conn.query_row("SELECT COUNT(*) FROM missing", [], |r| r.get::<_, i64>(0))? == 0 {
+            return Ok(Vec::new()); // as usual: no need to look at the Vault's Works
+        }
+        let works = self.works()?;
+        let missing = self.files(&works).missing()?;
+        Ok(missing.into_iter().map(|m| MissingPicture { work: works.by_id[&m.work].0.clone(), name: m.name, hash: m.hash, from: m.from, reason: m.reason }).collect())
     }
 
     /// What this Vault folder holds.
     pub fn holds(&self) -> Result<Holdings> {
-        let conn = self.conn()?;
+        let conn = &self.conn;
         let mut stmt = conn.prepare("SELECT device, MAX(number) FROM bundles WHERE state != 'waiting' GROUP BY device")?;
         let rows = stmt.query_map([], |r| Ok((DeviceId(r.get::<_, i64>(0)? as u32), r.get::<_, i64>(1)? as u64)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -173,7 +304,7 @@ impl Bundles {
 
     /// The bundles a Vault folder holding `theirs` lacks, in an order it can take them in.
     pub fn lacking(&self, theirs: &Holdings) -> Result<Vec<Vec<u8>>> {
-        let conn = self.conn()?;
+        let conn = &self.conn;
         let mut stmt = conn.prepare("SELECT device, number, bytes FROM bundles WHERE state != 'waiting' ORDER BY held")?;
         let rows = stmt.query_map([], |r| Ok((DeviceId(r.get::<_, i64>(0)? as u32), r.get::<_, i64>(1)? as u64, r.get::<_, Vec<u8>>(2)?)))?;
         let mut lacking = Vec::new();
@@ -188,8 +319,8 @@ impl Bundles {
 
     /// Turns this Device's Changes that aren't in a bundle yet into bundles: one per Work.
     pub fn bundle_new(&mut self) -> Result<()> {
-        let _writing = writing();
-        let conn = self.conn()?;
+        let _writing = writing(&self.root);
+        let conn = &self.conn;
         for (key, path, db) in self.histories()? {
             let changes = storage::read_all(&db).map_err(|e| e.to_string())?;
             let bundled: std::collections::HashSet<String> = {
@@ -218,21 +349,28 @@ impl Bundles {
             for change in &new {
                 body.change(change);
             }
-            let tx = conn.unchecked_transaction()?;
+            let tx = storage::writing(conn)?;
             store(&tx, &header, "taken", &header.encode(&body.0))?;
             for change in &new {
                 tx.execute("INSERT OR IGNORE INTO bundled (work, change) VALUES (?1, ?2)", params![key, change.id.to_string()])?;
             }
             tx.commit()?;
+            let given = pictures_given(&new);
+            if !given.is_empty() {
+                let works = self.works()?;
+                for value in &given {
+                    self.files(&works).note_withheld(&key, value)?;
+                }
+            }
         }
         Ok(())
     }
 
     /// Takes in a bundle that arrived, and any waiting one it lets through.
     pub fn take_in(&mut self, bytes: &[u8]) -> Result<TakeIn> {
-        let _writing = writing();
+        let _writing = writing(&self.root);
         let (header, _) = Header::decode(bytes)?;
-        let conn = self.conn()?;
+        let conn = &self.conn;
         let state: Option<String> = conn
             .query_row("SELECT state FROM bundles WHERE device = ?1 AND number = ?2",
                        params![header.device.0 as i64, header.number as i64], |r| r.get(0))
@@ -242,17 +380,18 @@ impl Bundles {
             Some(_) => return Ok(TakeIn::AlreadyHad),
             None => {}
         }
-        let outcome = self.take_in_ready(&conn, &header, bytes)?;
+        let outcome = self.take_in_ready( &header, bytes)?;
         if outcome == TakeIn::Waiting {
-            store(&conn, &header, "waiting", bytes)?;
+            store(conn, &header, "waiting", bytes)?;
         } else {
-            self.take_in_waiting(&conn)?;
+            self.take_in_waiting()?;
         }
         Ok(outcome)
     }
 
     /// Takes in the waiting bundles that can be now, until none can.
-    fn take_in_waiting(&mut self, conn: &Connection) -> Result<()> {
+    fn take_in_waiting(&self) -> Result<()> {
+        let conn = &self.conn;
         loop {
             let waiting: Vec<Vec<u8>> = {
                 let mut stmt = conn.prepare("SELECT bytes FROM bundles WHERE state = 'waiting' ORDER BY device, number")?;
@@ -262,7 +401,7 @@ impl Bundles {
             let mut progress = false;
             for bytes in waiting {
                 let (header, _) = Header::decode(&bytes)?;
-                if self.take_in_ready(conn, &header, &bytes)? != TakeIn::Waiting {
+                if self.take_in_ready( &header, &bytes)? != TakeIn::Waiting {
                     progress = true;
                 }
             }
@@ -274,7 +413,8 @@ impl Bundles {
 
     /// Takes a bundle in if what it builds on is here, and records it as held. Waiting if not
     /// (nothing recorded).
-    fn take_in_ready(&mut self, conn: &Connection, header: &Header, bytes: &[u8]) -> Result<TakeIn> {
+    fn take_in_ready(&self, header: &Header, bytes: &[u8]) -> Result<TakeIn> {
+        let conn = &self.conn;
         let holds = self.holds()?;
         let held = |device: DeviceId| holds.get(&device).copied().unwrap_or(0);
         let ready = held(header.device) + 1 == header.number
@@ -299,12 +439,14 @@ impl Bundles {
             if new.iter().any(|c| refers_to(c).into_iter().any(|id| !here(id))) {
                 return Ok(false);
             }
+            let images_before = images::images_of(&doc);
             new.sort_by_key(|c| c.order_key()); // what `apply_all` needs, whatever the sender did
             doc.apply_all(&new);
             if let Some(parent) = db.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            storage::save(&db, &new, &doc).map_err(|e| e.to_string())?;
+            let pictures = self.pictures_for(header, &db, &images_before, &doc).map_err(|e| e.to_string())?;
+            storage::save_with_pictures(&db, &new, &doc, &pictures).map_err(|e| e.to_string())?;
             Ok(true)
         }));
         match written {
@@ -315,6 +457,33 @@ impl Bundles {
         }
         store(conn, header, "taken", bytes)?;
         Ok(TakeIn::Taken)
+    }
+
+    /// The pictures the Images of `doc` need that its History (`db`) lacks, to go into it with
+    /// the Changes just taken in: given by them, or brought back by a Revert. One that isn't
+    /// here is noted as missing. `before`: the Images as they were.
+    fn pictures_for(&self, header: &Header, db: &Path, before: &[ImageValue], doc: &Doc) -> Result<Vec<(String, Vec<u8>)>> {
+        let now = images::images_of(doc);
+        if now == before {
+            return Ok(Vec::new());
+        }
+        let works = self.works()?;
+        let files = self.files(&works);
+        files.note_unsettled(&header.work)?;
+        let held = if db.exists() { storage::picture_hashes(db).map_err(|e| e.to_string())? } else { Vec::new() };
+        let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
+        for value in now {
+            if held.contains(&value.hash) || pictures.iter().any(|(hash, _)| *hash == value.hash) {
+                continue;
+            }
+            let history = doc.field_history(&image_record(&value.name), IMAGE_FIELD);
+            let given_by = history.iter().rev().find(|(_, _, v)| ImageValue::parse(v).is_some_and(|v| v.hash == value.hash));
+            let from = given_by.map_or(header.device, |(id, ..)| id.device);
+            if let Some(bytes) = files.picture_for(&header.work, &header.path, &value, from)? {
+                pictures.push((value.hash, bytes));
+            }
+        }
+        Ok(pictures)
     }
 
     /// Does this bundle build on one for the same Work that this app couldn't read? Then it may
@@ -334,13 +503,13 @@ impl Bundles {
     /// The Works with bundles this app couldn't read: each is a Sync problem until the app is
     /// updated.
     pub fn problems(&self) -> Result<Vec<SyncProblem>> {
-        let conn = self.conn()?;
+        let conn = &self.conn;
         let kept: Vec<(String, String)> = {
             let mut stmt = conn.prepare("SELECT DISTINCT work, path FROM bundles WHERE state = 'kept' ORDER BY work")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        let here = self.histories()?;
+        let here = if kept.is_empty() { Vec::new() } else { self.histories()? };
         let mut problems: Vec<SyncProblem> = Vec::new();
         for (work, sent_as) in kept {
             // Its place here if this Vault folder has it, else where the sender had it.
@@ -350,6 +519,7 @@ impl Bundles {
                 problems.push(problem);
             }
         }
+        problems.extend(self.files(&Works::default()).newer()?.into_iter().map(|path| SyncProblem { work: path, newer: true }));
         Ok(problems)
     }
 
@@ -475,6 +645,16 @@ fn refers_to(change: &Change) -> Vec<ChangeId> {
     ids
 }
 
+/// The pictures these Changes give Images.
+fn pictures_given(changes: &[Change]) -> Vec<ImageValue> {
+    changes.iter().filter_map(|change| match &change.kind {
+        ChangeKind::SetField { record, field, value, .. } if record.starts_with(IMAGE_PREFIX) && field == IMAGE_FIELD => {
+            ImageValue::parse(value)
+        }
+        _ => None,
+    }).collect()
+}
+
 fn decode_changes(body: &[u8]) -> Result<Vec<Change>> {
     let mut r = Reader { bytes: body, at: 0 };
     let n = r.len()?;
@@ -487,58 +667,315 @@ fn decode_changes(body: &[u8]) -> Result<Vec<Change>> {
 
 // ---- The sync session ----
 
+/// The session's own version: two apps that don't share it can't sync until both are updated.
+const PROTOCOL: u64 = 2;
+
 const FRAME_HOLDS: u8 = 1;
 const FRAME_BUNDLE: u8 = 2;
 const FRAME_DONE: u8 = 3;
+const FRAME_OFFER: u8 = 4;
+const FRAME_WANT: u8 = 5;
+const FRAME_CHUNK: u8 = 6;
+
+/// Something for the peer, in the order it's to be sent.
+enum Out {
+    Frame(u8, Vec<u8>),
+    /// A file's contents from this byte on, read only when their turn comes.
+    Contents(String, u64),
+}
+
+/// How a session ended, when it went well.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Synced {
+    /// It made something the peer doesn't have yet (a Conflict copy): another session sends it.
+    pub again: bool,
+}
 
 /// One sync session with a peer: each side states what it holds, then sends what the other
 /// lacks, and takes in what arrives. `read` and `write` are the two halves of one connection.
 /// A connection cut off mid-way leaves every bundle taken in so far, and none half taken in;
 /// the next session picks up from there.
-pub fn session(bundles: &mut Bundles, mut read: impl Read, mut write: impl Write + Send) -> Result<()> {
+///
+/// Each side sends, in this order: what it holds; what it offers (its files, only when the two
+/// sides' differ, and the pictures the bundles it's about to send use); which contents it wants,
+/// once it has read the peer's offer; the contents the peer wants; and that it's done. The
+/// bundles go right after the offer if they use no pictures, else after the pictures.
+pub fn session(bundles: &mut Bundles, mut read: impl Read, write: impl Write + Send) -> Result<Synced> {
     bundles.bundle_new()?;
+    let works = bundles.works()?;
+    let index = {
+        let _writing = writing(&bundles.root);
+        bundles.files(&works).look()?;
+        bundles.files(&works).index()?
+    };
+    let index = files::encode_index(&index);
+    let digest = crate::images::hash_of(&index)[..32].to_string();
+
     let mut holds = Writer(Vec::new());
+    holds.uint(PROTOCOL);
+    holds.str(&digest);
+    // Too full to take anything in: the peer needn't send it.
+    let room = (bundles.space)(&bundles.root).map(|(free, total)| free.saturating_sub(margin(total)));
+    bundles.set_full(room == Some(0))?;
+    holds.uint((room == Some(0)) as u64);
     let mine = bundles.holds()?;
     holds.uint(mine.len() as u64);
     for (device, number) in &mine {
         holds.uint(device.0 as u64);
         holds.uint(*number);
     }
-    write_frame(&mut write, FRAME_HOLDS, &holds.0)?;
-    let (kind, body) = read_frame(&mut read)?;
+
+    let (out, queue) = std::sync::mpsc::channel::<Out>();
+    let source = Bundles::open(&bundles.root, bundles.device)?;
+    std::thread::scope(|s| {
+        // Writing has a thread of its own, so this one always reads: neither side can wait for
+        // the other to read first.
+        let sending = s.spawn(move || send(&source, queue, write));
+        let received = receive(bundles, &mut read, out, holds.0, &index, &digest, room);
+        let sent = sending.join().map_err(|_| "sending panicked")?;
+        received.and_then(|synced| sent.map(|()| synced))
+    })
+}
+
+/// Sends what's queued, until the queue ends.
+fn send(source: &Bundles, queue: std::sync::mpsc::Receiver<Out>, mut write: impl Write) -> Result<()> {
+    let works = source.works()?;
+    for out in queue {
+        match out {
+            Out::Frame(kind, body) => write_frame(&mut write, kind, &body)?,
+            Out::Contents(hash, from) => {
+                // Gone since it was offered: the peer asks again next time.
+                let Some(bytes) = source.files(&works).contents(&hash)? else { continue };
+                if images::Kind::of_bytes(&bytes).is_some_and(|kind| crate::carried::check_picture(&format!("x.{}", kind.extension()), &bytes).is_err()) {
+                    continue; // asked for by a Device that doesn't know it's too large
+                }
+                let from = usize::try_from(from)?.min(bytes.len());
+                for chunk in bytes[from..].chunks(CHUNK) {
+                    let mut w = Writer(Vec::new());
+                    w.str(&hash);
+                    let small = zstd::bulk::compress(chunk, 3).ok().filter(|c| c.len() < chunk.len());
+                    w.uint(small.is_some() as u64);
+                    w.0.extend_from_slice(small.as_deref().unwrap_or(chunk));
+                    write_frame(&mut write, FRAME_CHUNK, &w.0)?;
+                }
+            }
+        }
+    }
+    write.flush()?;
+    Ok(())
+}
+
+/// The reading side of a session, which decides what to send. `room` is how much it may take in.
+fn receive(bundles: &mut Bundles, read: &mut impl Read, out: std::sync::mpsc::Sender<Out>,
+           holds: Vec<u8>, index: &[u8], digest: &str, mut room: Option<u64>) -> Result<Synced> {
+    // An error in sending ends the queue: reading then ends too, with the connection.
+    let send = |kind: u8, body: Vec<u8>| out.send(Out::Frame(kind, body)).map_err(|_| "the connection ended");
+    send(FRAME_HOLDS, holds)?;
+    let (kind, body) = read_frame(read)?;
     if kind != FRAME_HOLDS {
         return Err("the peer didn't say what it holds".into());
     }
-    let theirs: Holdings = {
-        let mut r = Reader { bytes: &body, at: 0 };
-        let n = r.len()?;
-        (0..n).map(|_| Ok((DeviceId(r.u32()?), r.uint()?))).collect::<Result<_>>()?
-    };
-    let lacking = bundles.lacking(&theirs)?;
-    std::thread::scope(|s| {
-        let sending = s.spawn(move || -> Result<()> {
-            for bundle in &lacking {
-                write_frame(&mut write, FRAME_BUNDLE, bundle)?;
+    let mut r = Reader { bytes: &body, at: 0 };
+    if r.uint()? != PROTOCOL {
+        return Err("the other Device's wrtier syncs in another way: update wrtier on both".into());
+    }
+    let same_files = r.str()? == digest;
+    let peer_full = r.uint()? != 0;
+    let n = r.len()?;
+    let theirs: Holdings = (0..n).map(|_| Ok((DeviceId(r.u32()?), r.uint()?))).collect::<Result<_>>()?;
+
+    let mut offer = Writer(Vec::new());
+    offer.uint(!same_files as u64);
+    if !same_files {
+        offer.0.extend_from_slice(index);
+    }
+    let mut lacking = if peer_full { Vec::new() } else { bundles.lacking(&theirs)? };
+    let works = bundles.works()?;
+    let mut pictures: BTreeMap<String, (u64, bool)> = BTreeMap::new();
+    for bundle in &lacking {
+        for value in pictures_in(bundle)? {
+            if pictures.contains_key(&value.hash) || crate::carried::check_picture_size(value.size).is_err() {
+                continue; // the peer can tell that it's too large from its Change
             }
-            write_frame(&mut write, FRAME_DONE, &[])?;
-            write.flush()?;
-            Ok(())
-        });
-        let receiving = (|| -> Result<()> {
-            loop {
-                let (kind, body) = read_frame(&mut read)?;
-                match kind {
-                    FRAME_BUNDLE => {
-                        bundles.take_in(&body)?;
+            let too_large = bundles.files(&works).withheld(&value)?.is_some();
+            if too_large || bundles.files(&works).contents(&value.hash)?.is_some() {
+                pictures.insert(value.hash, (value.size, too_large));
+            }
+        }
+    }
+    offer.uint(pictures.len() as u64);
+    for (hash, (size, too_large)) in &pictures {
+        offer.str(hash);
+        offer.uint(*size);
+        offer.uint(*too_large as u64);
+    }
+    send(FRAME_OFFER, offer.0)?;
+    if pictures.is_empty() {
+        for bundle in lacking.drain(..) {
+            send(FRAME_BUNDLE, bundle)?;
+        }
+    }
+
+    let mut offered: Vec<Entry> = Vec::new();
+    let mut arriving = Arriving::default();
+    let mut fetching = Fetching::new(&bundles.root);
+    let done = (|| -> Result<()> {
+        loop {
+            let (kind, body) = read_frame(read)?;
+            let mut r = Reader { bytes: &body, at: 0 };
+            match kind {
+                FRAME_OFFER => {
+                    if r.uint()? != 0 {
+                        offered = files::decode_index(&mut r)?;
                     }
-                    FRAME_DONE => return Ok(()),
-                    other => return Err(format!("unknown frame {other}").into()),
+                    let files = bundles.files(&works);
+                    let mut want = Writer(Vec::new());
+                    let _writing = writing(&bundles.root);
+                    offered = files.sift(std::mem::take(&mut offered))?;
+                    if room == Some(0) {
+                        offered.clear();
+                    }
+                    let mut left_out = false;
+                    let mut wanted = files.wanted(&offered)?;
+                    let n = r.len()?;
+                    for _ in 0..n {
+                        let (hash, size, too_large) = (files::hash(r.str()?)?, r.uint()?, r.uint()? != 0);
+                        if too_large {
+                            files.note_checked(&hash, true)?;
+                        } else if files.contents(&hash)?.is_none() {
+                            wanted.push((hash, size));
+                        }
+                    }
+                    // Asked for again every time, of whichever Device: one of them may have it.
+                    wanted.extend(files.missing()?.into_iter().filter(|m| m.reason.is_none()).map(|m| (m.hash, m.size)));
+                    for (hash, size) in wanted {
+                        if arriving.wanted.iter().any(|(h, _)| *h == hash) || crate::carried::check_picture_size(size).is_err() {
+                            continue;
+                        }
+                        let fits = room.is_none_or(|room| size <= room);
+                        if fits && fetching.start(&hash) {
+                            room = room.map(|room| room - size);
+                            arriving.wanted.push((hash, size));
+                        }
+                        left_out |= !fits;
+                    }
+                    if left_out {
+                        bundles.set_full(true)?;
+                    }
+                    want.uint(arriving.wanted.len() as u64);
+                    for (hash, _) in &arriving.wanted {
+                        want.str(hash);
+                        want.uint(files.arrived(hash)?);
+                    }
+                    send(FRAME_WANT, want.0)?;
                 }
+                FRAME_WANT => {
+                    let n = r.len()?;
+                    for _ in 0..n {
+                        out.send(Out::Contents(files::hash(r.str()?)?, r.uint()?)).map_err(|_| "the connection ended")?;
+                    }
+                    for bundle in lacking.drain(..) {
+                        send(FRAME_BUNDLE, bundle)?;
+                    }
+                    send(FRAME_DONE, Vec::new())?;
+                }
+                FRAME_CHUNK => arriving.chunk(&bundles.conn, &mut r)?,
+                FRAME_BUNDLE => {
+                    bundles.take_in(&body)?;
+                }
+                FRAME_DONE => return Ok(()),
+                other => return Err(format!("unknown frame {other}").into()),
             }
-        })();
-        let sent = sending.join().map_err(|_| "sending panicked")?;
-        receiving.and(sent)
-    })
+        }
+    })();
+    // Cut off or not, what arrived is kept: the next session goes on from there.
+    arriving.keep(&bundles.conn)?;
+    done?;
+    let _writing = writing(&bundles.root);
+    // Where the Works are now, with those that arrived.
+    let works = bundles.works()?;
+    let files = bundles.files(&works);
+    files.fill_missing()?;
+    files.settle()?;
+    if !offered.is_empty() {
+        files.look()?; // what settling set aside
+    }
+    let again = files.take_in(&offered)?;
+    let works = bundles.works()?;
+    bundles.files(&works).drop_placed(&arriving.wanted)?;
+    bundles.conn.execute_batch("PRAGMA incremental_vacuum")?;
+    Ok(Synced { again })
+}
+
+/// The pictures a bundle's Changes give Images (none if this app can't read it).
+fn pictures_in(bundle: &[u8]) -> Result<Vec<ImageValue>> {
+    let (header, body_at) = Header::decode(bundle)?;
+    if header.format > BUNDLE_FORMAT {
+        return Ok(Vec::new());
+    }
+    Ok(pictures_given(&decode_changes(&bundle[body_at..])?))
+}
+
+/// Contents arriving, chunk by chunk.
+#[derive(Default)]
+struct Arriving {
+    /// What was asked for: only that is taken.
+    wanted: Vec<(String, u64)>,
+    hash: String,
+    /// How much of `hash` is kept already, and what arrived since.
+    kept: u64,
+    fresh: Vec<u8>,
+}
+
+impl Arriving {
+    /// How much arrives between writes to the sync file.
+    const KEEP_EVERY: usize = 1024 * 1024;
+
+    fn chunk(&mut self, conn: &Connection, r: &mut Reader) -> Result<()> {
+        let hash = r.str()?;
+        if hash != self.hash {
+            self.keep(conn)?;
+            self.kept = conn.query_row("SELECT COALESCE(SUM(LENGTH(bytes)), 0) FROM chunks WHERE hash = ?1", [&hash], |r| r.get::<_, i64>(0))? as u64;
+            self.hash = hash;
+        }
+        let size = self.wanted.iter().find(|(h, _)| *h == self.hash).ok_or("contents nobody asked for")?.1;
+        let packed = r.uint()? != 0;
+        let bytes = &r.bytes[r.at..];
+        // Never unpacked to more than a chunk, whatever it says it is.
+        let bytes = if packed { zstd::bulk::decompress(bytes, CHUNK)? } else { bytes.to_vec() };
+        self.fresh.extend_from_slice(&bytes);
+        let arrived = self.kept + self.fresh.len() as u64;
+        if arrived > size {
+            self.drop(conn)?;
+            return Err("more contents than the file has".into());
+        }
+        if arrived == size {
+            self.keep(conn)?;
+            if !files::arrived_whole(conn, &self.hash)? {
+                self.drop(conn)?; // not what the peer said it is
+            }
+        } else if self.fresh.len() >= Self::KEEP_EVERY {
+            self.keep(conn)?;
+        }
+        Ok(())
+    }
+
+    fn drop(&mut self, conn: &Connection) -> Result<()> {
+        self.fresh.clear();
+        self.kept = 0;
+        conn.execute("DELETE FROM chunks WHERE hash = ?1", [&self.hash])?;
+        Ok(())
+    }
+
+    fn keep(&mut self, conn: &Connection) -> Result<()> {
+        if !self.fresh.is_empty() {
+            conn.execute("INSERT OR IGNORE INTO chunks (hash, at, bytes, added_ms) VALUES (?1, ?2, ?3, ?4)",
+                         params![self.hash, self.kept as i64, self.fresh, files::now_ms() as i64])?;
+            self.kept += self.fresh.len() as u64;
+            self.fresh.clear();
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn write_frame(write: &mut impl Write, kind: u8, body: &[u8]) -> Result<()> {
@@ -549,6 +986,9 @@ pub(crate) fn write_frame(write: &mut impl Write, kind: u8, body: &[u8]) -> Resu
     Ok(())
 }
 
+/// The largest frame taken: a Work's first bundle holds its whole History.
+const MOST_IN_A_FRAME: usize = 1 << 30;
+
 pub(crate) fn read_frame(read: &mut impl Read) -> Result<(u8, Vec<u8>)> {
     let mut len = [0u8; 4];
     read.read_exact(&mut len)?;
@@ -556,8 +996,14 @@ pub(crate) fn read_frame(read: &mut impl Read) -> Result<(u8, Vec<u8>)> {
     if len == 0 {
         return Err("an empty frame".into());
     }
-    let mut frame = vec![0u8; len];
-    read.read_exact(&mut frame)?;
+    if len > MOST_IN_A_FRAME {
+        return Err("a frame larger than any should be".into());
+    }
+    // Memory grows with what really arrives, not with what the peer says is coming.
+    let mut frame = Vec::with_capacity(len.min(2 * CHUNK));
+    if read.take(len as u64).read_to_end(&mut frame)? < len {
+        return Err("the connection ended".into());
+    }
     let body = frame.split_off(1);
     Ok((frame[0], body))
 }
@@ -758,7 +1204,7 @@ impl Reader<'_> {
         Ok(u32::try_from(self.uint()?).map_err(|_| "a number too large")?)
     }
     /// A count, refused when it couldn't possibly fit in what's left (each item takes a byte).
-    fn len(&mut self) -> Result<usize> {
+    pub(crate) fn len(&mut self) -> Result<usize> {
         let n = self.uint()? as usize;
         if n > self.bytes.len() - self.at {
             return Err("a count larger than the bundle".into());

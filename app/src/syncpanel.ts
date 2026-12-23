@@ -8,6 +8,7 @@
 import { backend } from "./backend";
 import { dayOf } from "./historypanel";
 import type { DeviceSyncView } from "./bindings/DeviceSyncView";
+import type { FileNote } from "./bindings/FileNote";
 import type { Peer } from "./bindings/Peer";
 import type { SyncStatus } from "./bindings/SyncStatus";
 
@@ -53,11 +54,20 @@ export function explanation(status: SyncStatus): string {
 }
 
 /** Device sync's state when it can't be asked: off, as for a Vault that doesn't use it. */
-const OFF: DeviceSyncView = { state: "off", line: "Device sync is off", devices: [] };
+const OFF: DeviceSyncView = { state: "off", line: "Device sync is off", devices: [], notSynced: [], full: false };
 
 /** The status line: Syncthing's state, then Device sync's when it's on. */
 export function statusLine(syncthing: string, deviceSync: DeviceSyncView): string {
   return deviceSync.state === "off" ? syncthing : `${syncthing} · ${deviceSync.line}`;
+}
+
+/** "fonts/x.ttf: not a font", one to a line. */
+function fileNotes(notes: FileNote[]): HTMLLIElement[] {
+  return notes.map((note) => {
+    const li = document.createElement("li");
+    li.textContent = `${note.path}: ${note.reason}`;
+    return li;
+  });
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -209,8 +219,21 @@ export class SyncPanel {
       about.textContent = device.connected ? "Connected" : "Not connected";
       li.dataset.connected = String(device.connected);
       li.append(name, about);
+      if (device.refused.length > 0) {
+        const refused = document.createElement("div");
+        refused.className = "sync-refused";
+        const files = document.createElement("ul");
+        files.className = "sync-files";
+        files.append(...fileNotes(device.refused));
+        refused.append(device.refused.length === 1 ? "Refused a file it sent:" : `Refused ${device.refused.length} files it sent:`, files);
+        li.append(refused);
+      }
       list.append(li);
     }
+    $("ds-full").hidden = !ds.full;
+    const notSynced = $("ds-not-synced");
+    notSynced.hidden = ds.notSynced.length === 0;
+    notSynced.querySelector("ul")!.replaceChildren(...fileNotes(ds.notSynced));
   }
 
   /** Makes an Invite and shows it: its QR code (an SVG made by Rust, from the link alone), and the link. */
@@ -235,10 +258,11 @@ export class SyncPanel {
     if (!status) return;
     const line = $("sync-status");
     line.textContent = statusLine(status.line, this.deviceSync);
-    line.dataset.state = status.kind === "folder" ? status.state : status.kind === "notInFolder" ? "alone" : "off";
+    const syncthing = status.kind === "folder" ? status.state : status.kind === "notInFolder" ? "alone" : "off";
+    line.dataset.state = this.deviceSync.state === "problem" ? "problem" : syncthing;
     line.title = "How this Vault syncs through Syncthing. Click for the Sync dialog.";
     $("sync-line").textContent = status.line;
-    $("sync-line").dataset.state = line.dataset.state;
+    $("sync-line").dataset.state = syncthing;
     this.drawDeviceSync();
 
     const text = explanation(status);

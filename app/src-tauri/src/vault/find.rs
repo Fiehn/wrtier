@@ -84,8 +84,8 @@ impl TextSource {
 /// whenever its content is. None if there's no such file.
 fn stamp_of(path: &Path) -> Option<String> {
     let part = |path: &Path| {
-        let (modified, len) = crate::stamps::file_stamp(path)?;
-        Some(format!("{}:{len}", modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos()))
+        let (modified, len, writes) = crate::stamps::file_stamp(path)?;
+        Some(format!("{}:{len}:{writes}", modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos()))
     };
     let main = part(path)?;
     let mut wal = path.as_os_str().to_owned();

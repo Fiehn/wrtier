@@ -300,6 +300,11 @@ export const handlers: Handlers = {
     return settings;
   },
   list_themes: (_, vault) => ({ themes: Object.entries(vault.themes).map(([file, t]) => ({ file, name: t.name, dark: t.dark })), problems: [] }),
+  pick_theme_file: () => "/Downloads/sepia.css",
+  import_theme: (_, vault) => {
+    vault.themes["sepia.css"] = { name: "Sepia", dark: false, css: "/* Theme: Sepia, light */" };
+    return { status: "imported", file: "sepia.css", name: "Sepia", wontSync: vault.wontSync };
+  },
   read_theme: ({ file }, vault) => {
     const theme = vault.themes[file];
     if (!theme) throw `No theme ${file} in the Vault`;
@@ -531,7 +536,7 @@ export const handlers: Handlers = {
   pick_image: ({ id }, vault) => {
     const had = vault.images[id]?.["map.png"];
     const hash = String(++vault.picked).padStart(64, "0");
-    return { hash, name: "map.png", kind: "PNG", size: 77, clash: had ? had.name : null, otherName: "map 2.png", same: had?.hash === hash };
+    return { hash, name: "map.png", kind: "PNG", size: 77, clash: had ? had.name : null, otherName: "map 2.png", same: had?.hash === hash, wontSync: vault.wontSync };
   },
   // A picture file dropped on the text: kept by the name it came with (a PNG's, by its first bytes).
   keep_image_bytes: ({ work, name, bytes }, vault) => {
@@ -539,7 +544,7 @@ export const handlers: Handlers = {
     const had = vault.images[work]?.[name.toLowerCase()];
     const hash = String(++vault.picked).padStart(64, "0");
     const dot = name.lastIndexOf(".");
-    return { hash, name, kind: "PNG", size: bytes.length, clash: had ? had.name : null, otherName: `${name.slice(0, dot)} 2${name.slice(dot)}`, same: false };
+    return { hash, name, kind: "PNG", size: bytes.length, clash: had ? had.name : null, otherName: `${name.slice(0, dot)} 2${name.slice(dot)}`, same: false, wontSync: vault.wontSync };
   },
   image_picture: () => picture(),
   past_picture: () => picture(),

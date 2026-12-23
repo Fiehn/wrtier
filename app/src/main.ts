@@ -41,7 +41,7 @@ import { UninstallDialog } from "./uninstall";
 import { FindBar } from "./findbar";
 import { FindInVault, type VaultWork } from "./findinvault";
 import { ReadingPanel } from "./reading";
-import { $, act, ask, askText, clearError, confirmAsk, offer, onUpdatesAsked, showError, showProblems, SYMBOLS, symbolButton, wireCloseButtons, closeDialogsOnClickOutside } from "./ui";
+import { $, act, ask, askText, clearError, confirmAsk, offer, onUpdatesAsked, sayWontSync, showError, showProblems, SYMBOLS, symbolButton, wireCloseButtons, closeDialogsOnClickOutside } from "./ui";
 import { PreambleActions } from "./preambleactions";
 import { WorkSetup } from "./worksetup";
 import { VaultBrowser } from "./vaultbrowser";
@@ -495,7 +495,7 @@ function insertImage(id: string) {
   act(async () => {
     if (tabs.includedSelectionOf(id)) throw new Error("An Image can't go in an Inclusion's text: that's changed in its own Work.");
     const kept = await backend.pick_image({ id });
-    if (kept) await placeImage(id, kept, null);
+    if (kept && (await placeImage(id, kept, null)) !== undefined) sayWontSync([kept]);
   });
 }
 
@@ -503,12 +503,16 @@ function insertImage(id: string) {
 function dropPictures(id: string, files: File[], pos: number) {
   act(async () => {
     let at = pos;
+    const added: KeptPicture[] = [];
     for (const file of files) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const kept = await backend.keep_image_bytes({ work: id, name: file.name, bytes });
       const after = await placeImage(id, kept, at);
-      if (after !== undefined) at = after;
+      if (after === undefined) continue;
+      at = after;
+      added.push(kept);
     }
+    sayWontSync(added);
   });
 }
 
@@ -532,6 +536,7 @@ function replaceImage(id: string, image: ImageRow) {
       tabs.image(id, { op: "setImage", name, hash: kept.hash });
     }
     await imagesChanged(id);
+    sayWontSync([kept]);
   });
 }
 

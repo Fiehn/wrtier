@@ -238,7 +238,7 @@ pub fn past_file_name(value: &ImageValue, given_ms: u64) -> String {
 }
 
 /// A time (ms since 1970) as a date in UTC (Howard Hinnant's algorithm).
-fn utc_date(ms: u64) -> (i64, u32, u32) {
+pub(crate) fn utc_date(ms: u64) -> (i64, u32, u32) {
     let days = ((ms / 1000) as i64).div_euclid(86_400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

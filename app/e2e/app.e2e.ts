@@ -2173,11 +2173,56 @@ test("the status line and the Sync dialog show Device sync's state beside Syncth
     b.vault.deviceSync = {
       state: "synced",
       line: "Device sync: synced",
-      devices: [{ name: "Phone", connected: true }, { name: "Desktop", connected: false }],
+      devices: [{ name: "Phone", connected: true, refused: [] }, { name: "Desktop", connected: false, refused: [] }],
+      notSynced: [],
+      full: false,
     };
   });
   await app.locator("#sync-status").click();
   await expect(app.locator("#sync-status")).toHaveText("Syncthing isn't running · Device sync: synced");
   await expect(app.locator("#ds-line")).toHaveText("Device sync: synced");
   await expect(app.locator("#ds-devices li")).toHaveText([/Phone\s*Connected/, /Desktop\s*Not connected/]);
+});
+
+test("the Sync dialog lists Refused files under the Device that sent them, and files that don't sync", async ({ app }) => {
+  // Whatever syncs, it says what doesn't.
+  await app.locator("#sync-status").click();
+  await expect(app.locator("#ds")).toContainText("Other files in the Vault's folder aren't synced.");
+  await expect(app.locator("#ds-not-synced")).toBeHidden();
+  await expect(app.locator("#ds-full")).toBeHidden();
+
+  await onBackend(app, (b) => {
+    b.vault.deviceSync = {
+      state: "problem",
+      line: "Device sync: refused a file from Phone",
+      devices: [
+        { name: "Phone", connected: true, refused: [{ path: "fonts/<b>Garamond</b>.ttf", reason: "not a font" }] },
+        { name: "Desktop", connected: false, refused: [] },
+      ],
+      notSynced: [{ path: "Rain.images/map.png", reason: "larger than 50 megapixels" }],
+      full: true,
+    };
+  });
+  await expect(app.locator("#sync-status")).toHaveText("Syncthing isn't running · Device sync: refused a file from Phone");
+  await expect(app.locator("#sync-status")).toHaveAttribute("data-state", "problem");
+  const devices = app.locator("#ds-devices > li");
+  await expect(devices.nth(0)).toContainText("Refused");
+  await expect(devices.nth(0).locator("li")).toHaveText(["fonts/<b>Garamond</b>.ttf: not a font"]);
+  await expect(devices.nth(1).locator("li")).toHaveCount(0);
+  await expect(app.locator("#ds-not-synced li")).toHaveText(["Rain.images/map.png: larger than 50 megapixels"]);
+  await expect(app.locator("#ds-full")).toContainText("disk is nearly full");
+  await app.locator("#ds").screenshot({ path: process.env.SHOTS ? `${process.env.SHOTS}/device-sync.png` : undefined });
+});
+
+test("adding a picture or a theme too large to sync says so", async ({ app }) => {
+  await onBackend(app, (b) => { b.vault.wontSync = "larger than 50 megapixels"; });
+  await endOf(app, "She walked home.");
+  await app.keyboard.press("Control+Alt+i");
+  await expect(app.locator("#info")).toHaveText("“map.png” won't reach your other Devices: larger than 50 megapixels.");
+  await expect.poll(() => textOf(app)).toContain('#image("map.png")'); // it's added all the same
+
+  await onBackend(app, (b) => { b.vault.wontSync = "larger than 1 MiB"; });
+  await app.locator("#open-settings").click();
+  await app.locator("#import-theme").click();
+  await expect(app.locator("#info")).toHaveText("“Sepia” won't reach your other Devices: larger than 1 MiB.");
 });

@@ -999,7 +999,7 @@ async fn pick_theme_file(app: AppHandle) -> Result<Option<String>, String> {
 /// Copies a theme into the Vault's `themes/`; one with the same name is replaced only with `replace`.
 #[tauri::command]
 fn import_theme(state: State<AppState>, path: String, replace: bool) -> Result<themes::Imported, String> {
-    with_app(&state, |app| themes::import(&open_vault_of(app)?.root, std::path::Path::new(&path), replace))
+    with_app(&state, |app| open_vault_of(app)?.import_theme(std::path::Path::new(&path), replace))
 }
 
 // ---- Device sync (ADR 0026; see `devicesync`): the node is started only when needed ----
@@ -1090,9 +1090,14 @@ async fn answer_join(handle: AppHandle, accept: bool) -> Result<(), String> {
 #[tauri::command]
 async fn device_sync_status(handle: AppHandle) -> Result<devicesync::DeviceSyncView, String> {
     let root = vault_root(&handle)?;
-    let state = handle.state::<DeviceSyncState>();
-    let sync = state.0.lock().await;
-    Ok(devicesync::view(sync.node.as_ref(), &root))
+    let node = handle.state::<DeviceSyncState>().0.lock().await.node.clone();
+    let Some(node) = node.filter(|node| node.syncs(&root)) else {
+        return Ok(devicesync::view(None, devicesync::Notes::default()));
+    };
+    let device = with_app(&handle.state::<AppState>(), |app| Ok(app.device.device))?;
+    let status = node.status(&root);
+    let notes = tauri::async_runtime::spawn_blocking(move || devicesync::Notes::read(&root, device)).await.map_err(|e| e.to_string())??;
+    Ok(devicesync::view(Some(status), notes))
 }
 
 // ---- Syncthing (see `syncthing`): asked without holding the app's lock, so typing never waits ----

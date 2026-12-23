@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use crate::change::Change;
 use crate::doc::Doc;
+use crate::ids::DeviceId;
 use crate::storage;
 
 /// Every Conflict copy of `path`, next to it, oldest name first.
@@ -68,6 +69,18 @@ pub fn main_of(copy: &Path) -> Option<PathBuf> {
     let stem = &name[..name.find(".sync-conflict-")?];
     let (_, ext) = name.rsplit_once('.')?;
     (!stem.is_empty() && is_conflict_name(name, stem, ext)).then(|| copy.with_file_name(format!("{stem}.{ext}")))
+}
+
+/// The name of a Conflict copy of `path`, for the version `device` made at `ms`: like
+/// Syncthing's, so it's found and handled the same. Every Device names the same version alike.
+pub fn copy_name(path: &str, ms: u64, device: DeviceId) -> String {
+    let (year, month, day) = crate::images::utc_date(ms);
+    let s = ms / 1000 % 86_400;
+    let mark = format!("sync-conflict-{year:04}{month:02}{day:02}-{:02}{:02}{:02}-{:07X}", s / 3600, s / 60 % 60, s % 60, device.0);
+    match path.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem}.{mark}.{ext}"),
+        None => format!("{path}.{mark}"),
+    }
 }
 
 /// What absorbing the Conflict copies did.
@@ -147,7 +160,6 @@ pub fn absorb_conflict_copies(db: &Path, text_file: &Path, doc: &mut Doc, now_ms
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::DeviceId;
 
     #[test]
     fn syncthing_names_are_recognised_exactly() {

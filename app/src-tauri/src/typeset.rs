@@ -220,7 +220,16 @@ impl Preview {
                 Some(rest) => (rest.split_once('/').map_or(rest, |(_, n)| n), "the included Work"),
                 None => (name, "this Work"),
             };
-            let message = match self.world.images.get(name) {
+            let file = self.world.images.get(name);
+            let absent = self.world.images.absent(name).map(|absent| {
+                let why = match &absent.too_large {
+                    Some(reason) => format!("The picture \"{shown}\" is too large to sync ({reason}). It's on {}.", absent.device),
+                    None => format!("The picture \"{shown}\" hasn't arrived from {} yet.", absent.device),
+                };
+                format!("{why} {} stands in for it.", if file.is_some() { "The one on hand" } else { "A grey box" })
+            });
+            let message = match file {
+                _ if absent.is_some() => absent.unwrap_or_default(),
                 None if crate::images::Kind::of_name(name).is_none() => format!(
                     "\"{shown}\" isn't an Image's name: an Image's name ends in .png, .jpg, .gif, .webp, .svg or .pdf."),
                 None => format!("No Image called \"{shown}\" in {whose}: a grey box stands in for it."),

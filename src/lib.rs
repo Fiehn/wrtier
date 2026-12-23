@@ -11,6 +11,8 @@ pub mod images;
 pub mod paragraphs;
 pub mod typst_body;
 pub mod sync;
+pub mod carried;
+pub mod files;
 pub mod places;
 pub mod invite;
 #[doc(hidden)]

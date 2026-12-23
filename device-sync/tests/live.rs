@@ -171,14 +171,14 @@ async fn the_state_says_waiting_for_a_device_until_one_is_connected_and_synced()
     make_work(&laptop.root, 1, "Rain", "work-rain", "The rain had stopped.");
     eventually(5, "synced", || {
         let status = laptop.node.status(&laptop.root);
-        status.state == State::Synced && status.peers == vec![Peer { name: "Phone".into(), connected: true }]
+        status.state == State::Synced && status.peers == vec![Peer { device: DeviceId(2), name: "Phone".into(), connected: true }]
     }).await;
     assert_eq!(text(&phone.root, "Rain").as_deref(), Some("The rain had stopped."));
 
     close(&[&phone]).await;
     eventually(5, "waiting, the phone gone", || {
         let status = laptop.node.status(&laptop.root);
-        status.state == State::Waiting && status.peers == vec![Peer { name: "Phone".into(), connected: false }]
+        status.state == State::Waiting && status.peers == vec![Peer { device: DeviceId(2), name: "Phone".into(), connected: false }]
     }).await;
     close(&[&laptop]).await;
 }
@@ -189,4 +189,36 @@ async fn a_devices_key_can_be_told_from_its_secret_without_starting_it() {
     let node = Node::start(secret, DeviceId(1), "Laptop", Network::Local(MemoryLookup::new())).await.unwrap();
     assert_eq!(device_sync::public_key(&secret), node.key());
     node.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_style_or_theme_reaches_the_other_by_itself_and_so_does_its_conflict_copy() {
+    let lookup = MemoryLookup::new();
+    let laptop = device(1, "Laptop", &lookup, true).await;
+    let phone = device(2, "Phone", &lookup, false).await;
+    std::fs::create_dir_all(laptop.root.join("styles")).unwrap();
+    // Both have the Style already, differing: joining makes a Conflict copy of the older.
+    std::fs::write(laptop.root.join("styles/A5.typ"), "the laptop's").unwrap();
+    laptop.node.add_vault(&laptop.root).unwrap();
+    let invite = laptop.node.make_invite(&laptop.root).unwrap();
+    syncthing(&laptop.root, &phone.root);
+    std::fs::write(phone.root.join("styles/A5.typ"), "the phone's, later").unwrap();
+    let asks = laptop.node.clone();
+    let accepting = tokio::spawn(async move { asks.next_ask().await.unwrap().answer(true) });
+    within(10, "joining", phone.node.join(&invite.link(), &[phone.root.clone()])).await.unwrap();
+    accepting.await.unwrap();
+    let styles = |d: &Device| {
+        let mut found: Vec<String> = std::fs::read_dir(d.root.join("styles")).unwrap().flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect();
+        found.sort();
+        found
+    };
+    eventually(5, "both have both", || styles(&laptop) == ["the laptop's", "the phone's, later"] && styles(&phone) == styles(&laptop)).await;
+
+    // Nothing else changes: the theme alone starts a session.
+    std::fs::create_dir_all(phone.root.join("themes")).unwrap();
+    std::fs::write(phone.root.join("themes/Sepia.css"), "/* Theme: Sepia, light */").unwrap();
+    eventually(5, "the theme reaches the laptop", || laptop.root.join("themes/Sepia.css").exists()).await;
+    close(&[&laptop, &phone]).await;
 }
